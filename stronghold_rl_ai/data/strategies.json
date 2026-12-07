@@ -1,0 +1,698 @@
+{
+  "_modificationNotice": "Current-season strategy data extracted from PRTS game data; see NOTICE. Game assets belong to their respective owners.",
+  "source": "https://torappu.prts.wiki/gamedata/latest/excel/activity_table.json",
+  "reference": "https://prts.wiki/w/卫戍协议·规程/PRTS盟约记录",
+  "season": "act3autochess/V3_1_1",
+  "strategies": [
+    {
+      "id": "band_amiya",
+      "name": "众志合一",
+      "initiator": "阿米娅",
+      "iconPath": "icons/strategies/band_amiya.png",
+      "description": "被动效果：场上存在3、4或5种以上激活盟约时，所有干员攻击力、生命上限分别+20%/30%/40%",
+      "unlockRequirement": "",
+      "initialHp": 25,
+      "inactiveModes": []
+    },
+    {
+      "id": "band_sarkazb",
+      "name": "坚不可摧",
+      "initiator": "歌利亚",
+      "iconPath": "icons/strategies/band_sarkazb.png",
+      "description": "被动效果：初始目标生命值为40点",
+      "unlockRequirement": "",
+      "initialHp": 40,
+      "inactiveModes": []
+    },
+    {
+      "id": "band_emperor",
+      "name": "加急调派",
+      "initiator": "大帝",
+      "iconPath": "icons/strategies/band_emperor.png",
+      "description": "被动效果：我方干员每次部署后都会使自身在本场战斗内的再部署时间-50%",
+      "unlockRequirement": "",
+      "initialHp": 26,
+      "inactiveModes": []
+    },
+    {
+      "id": "band_qalaisa",
+      "name": "食腐之蝶",
+      "initiator": "卡莱莎",
+      "iconPath": "icons/strategies/band_qalaisa.png",
+      "description": "被动效果：我方干员被击倒时，场上剩余我方单位攻击力+20%（最大+200%，持续至被击倒或战斗结束）",
+      "unlockRequirement": "",
+      "initialHp": 26,
+      "inactiveModes": []
+    },
+    {
+      "id": "band_ioleta",
+      "name": "统御号令",
+      "initiator": "伊奥莱塔·罗素",
+      "iconPath": "icons/strategies/band_ioleta.png",
+      "description": "被动效果：战斗开始时，场上每有1名精锐干员，精锐干员的攻击力、生命上限+10%",
+      "unlockRequirement": "",
+      "initialHp": 29,
+      "inactiveModes": []
+    },
+    {
+      "id": "band_survive",
+      "name": "意志鼓舞",
+      "initiator": "百炼嘉维尔",
+      "iconPath": "icons/strategies/band_survive.png",
+      "description": "拖拽使用（消耗0）：选择一名我方干员，下次战斗开始时立即击倒并复活，并获得额外2次复活次数",
+      "unlockRequirement": "",
+      "initialHp": 27,
+      "inactiveModes": []
+    },
+    {
+      "id": "band_price",
+      "name": "内部货源",
+      "initiator": "天空盒",
+      "iconPath": "icons/strategies/band_price.png",
+      "description": "点击使用（消耗0）：下一件购买的装备价格-1（最多减至0）",
+      "unlockRequirement": "",
+      "initialHp": 28,
+      "inactiveModes": []
+    },
+    {
+      "id": "band_transfer",
+      "name": "纸片替身",
+      "initiator": "风丸",
+      "iconPath": "icons/strategies/band_transfer.png",
+      "description": "拖拽使用（消耗0）：选择一名调度中心内的干员，使其变为相同等阶的随机干员（每回合限2次）",
+      "unlockRequirement": "",
+      "initialHp": 25,
+      "inactiveModes": []
+    },
+    {
+      "id": "band_dance",
+      "name": "溃心领域",
+      "initiator": "妮芙",
+      "iconPath": "icons/strategies/band_dance.png",
+      "description": "拖拽使用（消耗0）：选择一个可用地块，战斗开始后首次经过该地块的敌人获得恐惧，持续3秒（每回合限1次）\n第4、8、12回合时升级，增加使用次数",
+      "unlockRequirement": "",
+      "initialHp": 28,
+      "inactiveModes": [
+        "mode_single_funny"
+      ]
+    },
+    {
+      "id": "band_copy",
+      "name": "幻画为真",
+      "initiator": "夕",
+      "iconPath": "icons/strategies/band_copy.png",
+      "description": "拖拽使用（消耗0）：选择一名我方干员，获得他的复制体，包括精锐状态和携带的装备（每场模拟限1次）",
+      "unlockRequirement": "",
+      "initialHp": 28,
+      "inactiveModes": []
+    },
+    {
+      "id": "band_jenga",
+      "name": "条文修正",
+      "initiator": "但书",
+      "iconPath": "icons/strategies/band_jenga.png",
+      "description": "第4回合解锁\n拖拽使用（消耗0）：选择一名我方干员，使该干员已激活的所有盟约层数+9（冷却3回合）",
+      "unlockRequirement": "",
+      "initialHp": 26,
+      "inactiveModes": [
+        "mode_single_funny"
+      ]
+    },
+    {
+      "id": "band_evolve",
+      "name": "全场聚焦",
+      "initiator": "大嘴莫布",
+      "iconPath": "icons/strategies/band_evolve.png",
+      "description": "拖拽使用（消耗1）：选择一名我方干员，下次战斗开始时变为精锐干员，持续至战斗结束",
+      "unlockRequirement": "",
+      "initialHp": 26,
+      "inactiveModes": []
+    },
+    {
+      "id": "band_jesica",
+      "name": "集结指示",
+      "initiator": "杰西卡",
+      "iconPath": "icons/strategies/band_jesica.png",
+      "description": "被动效果：在第4、7、10、13回合进入休整期时获得1个<寻呼模块>\n<寻呼模块>：装备时销毁，在调度中心出现至多3名拥有该干员第一盟约的其他干员，免费获取其中1名（等阶不高于当前调度中心）",
+      "unlockRequirement": "",
+      "initialHp": 22,
+      "inactiveModes": [
+        "mode_single_funny"
+      ]
+    },
+    {
+      "id": "band_takecare",
+      "name": "重点监护",
+      "initiator": "华法琳",
+      "iconPath": "icons/strategies/band_takecare.png",
+      "description": "被动效果：战斗开始时，使场上每个不同等阶的1个随机我方干员所属的已激活盟约层数+1\n调度中心等级达到3级、5级时升级使盟约层数额外+1",
+      "unlockRequirement": "",
+      "initialHp": 24,
+      "inactiveModes": []
+    },
+    {
+      "id": "band_shield",
+      "name": "药枚实验",
+      "initiator": "桑葚",
+      "iconPath": "icons/strategies/band_shield.png",
+      "description": "拖拽使用（消耗0）：选择一名我方干员，在下次战斗开始时获得效果：每次攻击时有20%的概率获得1层护盾（最多1层）\n第7回合时效果升级",
+      "unlockRequirement": "",
+      "initialHp": 24,
+      "inactiveModes": []
+    },
+    {
+      "id": "band_smith",
+      "name": "全力熔铸",
+      "initiator": "奥达",
+      "iconPath": "icons/strategies/band_smith.png",
+      "description": "被动效果：在第3、6、9、12、14回合进入休整期时获得1件当前调度中心等级的随机装备",
+      "unlockRequirement": "",
+      "initialHp": 26,
+      "inactiveModes": [
+        "mode_single_funny"
+      ]
+    },
+    {
+      "id": "band_weakness",
+      "name": "以己之长",
+      "initiator": "陈",
+      "iconPath": "icons/strategies/band_weakness.png",
+      "description": "被动效果：所有干员造成的物理和法术伤害变为弱点伤害（根据敌人的防御力和法术抗性变更伤害类型），精锐干员额外获得攻击力+16%，攻击速度+16",
+      "unlockRequirement": "通关任意模拟1次解锁",
+      "initialHp": 26,
+      "inactiveModes": []
+    },
+    {
+      "id": "band_lmlee",
+      "name": "得闲饮茶",
+      "initiator": "老鲤",
+      "iconPath": "icons/strategies/band_lmlee.png",
+      "description": "被动效果：第1、2回合的资金暂存至第3回合发放；第3回合进入休整期时，获得2、4阶随机干员各1名",
+      "unlockRequirement": "通关任意模拟2次解锁",
+      "initialHp": 27,
+      "inactiveModes": []
+    },
+    {
+      "id": "band_fang",
+      "name": "协力共进",
+      "initiator": "芬",
+      "iconPath": "icons/strategies/band_fang.png",
+      "description": "被动效果：第8、10、12、14回合进入休整期时获得1个<信标>\n<信标>：装备时销毁携带干员，在调度中心出现2名同等阶干员，免费获得其中1名；被销毁干员在下回合传递给对应盟约人数最多的队友",
+      "unlockRequirement": "通关任意模拟3次解锁",
+      "initialHp": 24,
+      "inactiveModes": [
+        "mode_single_funny"
+      ]
+    },
+    {
+      "id": "band_amedic",
+      "name": "外勤医疗",
+      "initiator": "Touch",
+      "iconPath": "icons/strategies/band_amedic.png",
+      "description": "被动效果：所有玩家场上出现一名<预备干员-医疗>；战斗开始时，若场上至少有2名精锐干员，则替换为<Touch>",
+      "unlockRequirement": "通关任意模拟3次解锁",
+      "initialHp": 28,
+      "inactiveModes": []
+    },
+    {
+      "id": "band_mech",
+      "name": "暴躁铁皮",
+      "initiator": "森蚺",
+      "iconPath": "icons/strategies/band_mech.png",
+      "description": "被动效果：第1回合获得1名可以装备4件装备的特殊干员<“暴躁铁皮”>",
+      "unlockRequirement": "通关任意模拟5次解锁",
+      "initialHp": 29,
+      "inactiveModes": [
+        "mode_single_funny"
+      ]
+    },
+    {
+      "id": "band_treasure",
+      "name": "宝藏探机",
+      "initiator": "寻宝人",
+      "iconPath": "icons/strategies/band_treasure.png",
+      "description": "拖拽使用（消耗1）：选择一个可用地块，部署1个<“模拟宝藏”>（冷却3回合）\n<“模拟宝藏”>：被敌人触碰就会永久消失，战斗结束时若仍存在则获得额外1资金",
+      "unlockRequirement": "通关任意模拟5次解锁",
+      "initialHp": 22,
+      "inactiveModes": [
+        "mode_single_funny"
+      ]
+    },
+    {
+      "id": "band_upgrade",
+      "name": "至纯凝结",
+      "initiator": "缪尔赛思",
+      "iconPath": "icons/strategies/band_upgrade.png",
+      "description": "拖拽使用（消耗0）：选择一名我方干员，立即使该干员晋升为精锐干员（每场模拟限1次）",
+      "unlockRequirement": "通关任意模拟8次解锁",
+      "initialHp": 28,
+      "inactiveModes": []
+    },
+    {
+      "id": "band_breakaway",
+      "name": "消解空间",
+      "initiator": "Misery",
+      "iconPath": "icons/strategies/band_breakaway.png",
+      "description": "拖拽使用（消耗0）：选择一名我方干员，下场战斗开始后首次受到伤害时使其击倒，并召唤整备区最右侧干员",
+      "unlockRequirement": "通关任意模拟8次解锁",
+      "initialHp": 27,
+      "inactiveModes": [
+        "mode_single_funny"
+      ]
+    },
+    {
+      "id": "band_damaztic",
+      "name": "变形同构",
+      "initiator": "“变形者集群”",
+      "iconPath": "icons/strategies/band_damaztic.png",
+      "description": "被动效果：每5回合获得1件特殊装备<变形同构体>\n<变形同构体>：与特定装备一同装备时装备者将视为特定盟约成员",
+      "unlockRequirement": "通关任意模拟10次解锁",
+      "initialHp": 22,
+      "inactiveModes": [
+        "mode_single_funny"
+      ]
+    },
+    {
+      "id": "band_fund",
+      "name": "私募基金",
+      "initiator": "小贾斯汀",
+      "iconPath": "icons/strategies/band_fund.png",
+      "description": "点击使用（消耗0）：随机获得1-6资金（冷却回合数等同于获得资金）",
+      "unlockRequirement": "通关【标准模拟】解锁",
+      "initialHp": 23,
+      "inactiveModes": []
+    },
+    {
+      "id": "band_gain",
+      "name": "御守之力",
+      "initiator": "铃兰",
+      "iconPath": "icons/strategies/band_gain.png",
+      "description": "拖拽使用（消耗0）：选择一名我方干员，触发该干员的<获得时>类特质",
+      "unlockRequirement": "通关【绝境模拟】解锁",
+      "initialHp": 20,
+      "inactiveModes": []
+    },
+    {
+      "id": "band_prepfin",
+      "name": "强制休整",
+      "initiator": "苏苏洛",
+      "iconPath": "icons/strategies/band_prepfin.png",
+      "description": "拖拽使用（消耗0）：选择一名我方干员，使该干员的<休整期结束时>类特质本回合可以额外触发一次",
+      "unlockRequirement": "通关【绝境模拟】解锁",
+      "initialHp": 21,
+      "inactiveModes": []
+    },
+    {
+      "id": "band_mess",
+      "name": "不稳定要素",
+      "initiator": "昆图斯",
+      "iconPath": "icons/strategies/band_mess.png",
+      "description": "第4回合解锁\n拖拽使用（消耗0）：选择一名我方干员，立即使其变为更高一阶的随机干员（最高不超过6阶）",
+      "unlockRequirement": "通关【险境模拟】解锁",
+      "initialHp": 24,
+      "inactiveModes": [
+        "mode_single_funny"
+      ]
+    },
+    {
+      "id": "band_protect",
+      "name": "献身护卫",
+      "initiator": "信仰搅拌机",
+      "iconPath": "icons/strategies/band_protect.png",
+      "description": "第4回合解锁\n点击使用（消耗0）：自身目标生命值降至与场上最低的玩家相同并获得等同损失生命值的资金（至多10资金），在<休整期结束时>为该玩家回复等额目标生命值",
+      "unlockRequirement": "通关任意联合模拟5次解锁",
+      "initialHp": 27,
+      "inactiveModes": [
+        "mode_single_funny",
+        "mode_single_1",
+        "mode_single_2",
+        "mode_single_3",
+        "mode_single_4",
+        "mode_single_5",
+        "mode_single_6",
+        "mode_single_7",
+        "mode_single_8",
+        "mode_single_9",
+        "mode_single_10",
+        "mode_single_11",
+        "mode_single_12",
+        "mode_single_13",
+        "mode_single_14",
+        "mode_single_15",
+        "mode_single_16",
+        "mode_single_17",
+        "mode_single_18",
+        "mode_single_19",
+        "mode_single_20"
+      ]
+    },
+    {
+      "id": "band_random",
+      "name": "好多委托！",
+      "initiator": "“追随者们”",
+      "iconPath": "icons/strategies/band_random.png",
+      "description": "被动效果：每次进入休整期时，从2个随机指令中选择1个并替换当前指令",
+      "unlockRequirement": "通关任意联合模拟10次解锁",
+      "initialHp": 21,
+      "inactiveModes": [
+        "mode_single_funny"
+      ]
+    },
+    {
+      "id": "band_cannot",
+      "name": "利滚利",
+      "initiator": "坎诺特",
+      "iconPath": "icons/strategies/band_cannot.png",
+      "description": "被动效果：每回合剩余的资金可以继承，剩余至少5资金时，每回合额外获得1资金",
+      "unlockRequirement": "消耗资金累计达到100时解锁",
+      "initialHp": 27,
+      "inactiveModes": []
+    },
+    {
+      "id": "band_ducklord",
+      "name": "“神秘顾客”",
+      "initiator": "鸭爵",
+      "iconPath": "icons/strategies/band_ducklord.png",
+      "description": "被动效果：从第5回合起，你和队友遭遇的部分敌人可能会替换为<鸭爵>、<高普尼克>、<流泪小子>、<圆仔>，击倒这些敌人可以获得1资金奖励（包括联防阶段）",
+      "unlockRequirement": "消耗资金累计达到200时解锁",
+      "initialHp": 29,
+      "inactiveModes": [
+        "mode_single_funny"
+      ]
+    },
+    {
+      "id": "band_rich",
+      "name": "最佳品味",
+      "initiator": "琳琅诗怀雅",
+      "iconPath": "icons/strategies/band_rich.png",
+      "description": "消耗资金达到60时解锁\n点击使用（消耗0）：随机获取当前调度中心内的1名干员\n消耗资金达到120时升级为获取2名",
+      "unlockRequirement": "消耗资金累计达到1000时解锁",
+      "initialHp": 24,
+      "inactiveModes": [
+        "mode_single_funny"
+      ]
+    },
+    {
+      "id": "band_substitute",
+      "name": "替身娃娃",
+      "initiator": "巫恋",
+      "iconPath": "icons/strategies/band_substitute.png",
+      "description": "被动效果：每回合首次出售初始干员时，改为与调度中心中随机1名干员交换",
+      "unlockRequirement": "累计出售任意干员达到50个解锁",
+      "initialHp": 25,
+      "inactiveModes": [
+        "mode_single_funny"
+      ]
+    },
+    {
+      "id": "band_sell",
+      "name": "东之极道",
+      "initiator": "三船光平",
+      "iconPath": "icons/strategies/band_sell.png",
+      "description": "拖拽使用（消耗0）：选择一名我方干员，将其出售并为所有已激活盟约叠加等同于该干员等阶的层数",
+      "unlockRequirement": "累计出售任意干员达到100个解锁",
+      "initialHp": 22,
+      "inactiveModes": [
+        "mode_single_funny"
+      ]
+    },
+    {
+      "id": "band_support",
+      "name": "人才锁定",
+      "initiator": "雅拉",
+      "iconPath": "icons/strategies/band_support.png",
+      "description": "点击使用（消耗1）：刷新调度中心，必定包含1名比当前调度中心等级更高一阶（最高不超过6阶）的干员（每回合限3次）",
+      "unlockRequirement": "累计刷新调度中心100次解锁",
+      "initialHp": 24,
+      "inactiveModes": [
+        "mode_single_funny"
+      ]
+    },
+    {
+      "id": "band_high",
+      "name": "专享情报",
+      "initiator": "渡桥",
+      "iconPath": "icons/strategies/band_high.png",
+      "description": "点击使用（消耗3）：进行一次特殊刷新：此次刷新出现的干员优先为已部署在场上的干员（每场模拟限1次）",
+      "unlockRequirement": "累计刷新调度中心200次解锁",
+      "initialHp": 30,
+      "inactiveModes": [
+        "mode_single_funny"
+      ]
+    },
+    {
+      "id": "band_equipment",
+      "name": "精巧设计",
+      "initiator": "Mechanist",
+      "iconPath": "icons/strategies/band_equipment.png",
+      "description": "被动效果：每回合首次装备合并进阶时，在调度中心出现3件装备（可能出现更高一阶的装备）免费获取其中1件\n点击使用（消耗0）：使调度中心出现1件新的装备并替换（每回合限2次）",
+      "unlockRequirement": "累计获得任意装备50个解锁",
+      "initialHp": 29,
+      "inactiveModes": [
+        "mode_single_funny"
+      ]
+    },
+    {
+      "id": "band_pudd",
+      "name": "电气化！",
+      "initiator": "布丁",
+      "iconPath": "icons/strategies/band_pudd.png",
+      "description": "拖拽使用（消耗1）：选择调度中心的一件装备使其立刻销毁，并在下次战斗开始时使场上所有还有空栏位的干员暂时获得该装备直到战斗结束（无法对<装备时销毁>的装备使用）",
+      "unlockRequirement": "累计获得任意装备100个解锁",
+      "initialHp": 23,
+      "inactiveModes": [
+        "mode_single_funny"
+      ]
+    },
+    {
+      "id": "band_closeout",
+      "name": "打包速递",
+      "initiator": "拜松",
+      "iconPath": "icons/strategies/band_closeout.png",
+      "description": "点击使用（消耗9）：获得当前调度中心中的所有干员，每回合休整期结束时指令消耗资金-1，使用后指令重置并可再次使用",
+      "unlockRequirement": "累计升级调度中心30次解锁",
+      "initialHp": 23,
+      "inactiveModes": [
+        "mode_single_funny"
+      ]
+    },
+    {
+      "id": "band_pith",
+      "name": "优等生",
+      "initiator": "Pith",
+      "iconPath": "icons/strategies/band_pith.png",
+      "description": "被动效果：第1回合获得1名可以造成神经、灼燃、凋亡损伤的特殊干员，其属于【调和】盟约\n【调和】：激活时使场上核心盟约的激活人数+1，【调和】干员享受已激活的核心盟约的效果",
+      "unlockRequirement": "通关时的结算阵容中，包含任意【调和】干员解锁",
+      "initialHp": 24,
+      "inactiveModes": []
+    },
+    {
+      "id": "band_limit",
+      "name": "正直教官",
+      "initiator": "坚雷",
+      "iconPath": "icons/strategies/band_limit.png",
+      "description": "拖拽使用（消耗0）：选择一名我方干员，使其在下场战斗中卫戍能力的叠层上限提升，数量等同于当前回合数",
+      "unlockRequirement": "通关时的结算阵容中，包含任意3名【助力】干员解锁",
+      "initialHp": 25,
+      "inactiveModes": [
+        "mode_single_funny"
+      ]
+    },
+    {
+      "id": "band_bonus",
+      "name": "二重奏",
+      "initiator": "复奏",
+      "iconPath": "icons/strategies/band_bonus.png",
+      "description": "被动效果：每回合首次晋升精锐干员时，获得1次额外的晋升奖励",
+      "unlockRequirement": "通关时的结算阵容中，包含任意2名【奇迹】干员解锁",
+      "initialHp": 18,
+      "inactiveModes": [
+        "mode_single_funny"
+      ]
+    },
+    {
+      "id": "band_yan2",
+      "name": "黑白相易",
+      "initiator": "望",
+      "iconPath": "icons/strategies/band_yan2.png",
+      "description": "拖拽使用（消耗1）：选择一名我方干员移除，获得1名不高于该干员等阶的【炎】干员\n<在场6名不同【炎】干员> 效果替换为战斗开始时收集【炎】干员部分属性召唤“炎佑”\n<在场9名不同【炎】干员> 效果改为召唤两只“炎佑”",
+      "unlockRequirement": "累计获得50名【炎】干员解锁",
+      "initialHp": 23,
+      "inactiveModes": [
+        "mode_single_funny"
+      ]
+    },
+    {
+      "id": "band_yan",
+      "name": "广交豪杰",
+      "initiator": "杜遥夜",
+      "iconPath": "icons/strategies/band_yan.png",
+      "description": "点击使用（消耗1）：刷新调度中心，优先刷新出1名【炎】干员（每回合限2次）",
+      "unlockRequirement": "通关时的结算阵容中，包含6名【炎】干员解锁",
+      "initialHp": 26,
+      "inactiveModes": []
+    },
+    {
+      "id": "band_sargon",
+      "name": "沙洲梦魇",
+      "initiator": "娜仁图亚",
+      "iconPath": "icons/strategies/band_sargon.png",
+      "description": "被动效果：获得3名【萨尔贡】干员后使当前调度中心升级消耗资金-3，调度中心每个等级至多生效1次\n<在场6名不同【萨尔贡】干员> 效果替换为【萨尔贡】干员开启技能会使所有【萨尔贡】干员攻击力增加",
+      "unlockRequirement": "累计获得50名【萨尔贡】干员解锁",
+      "initialHp": 24,
+      "inactiveModes": [
+        "mode_single_funny"
+      ]
+    },
+    {
+      "id": "band_pepe",
+      "name": "博学多通",
+      "initiator": "佩佩",
+      "iconPath": "icons/strategies/band_pepe.png",
+      "description": "被动效果：升级调度中心至2、4和6级后，获得1次特殊刷新：此次刷新出现的干员优先为【萨尔贡】干员",
+      "unlockRequirement": "通关时的结算阵容中，包含6名【萨尔贡】干员解锁",
+      "initialHp": 23,
+      "inactiveModes": []
+    },
+    {
+      "id": "band_victoria",
+      "name": "自发制造",
+      "initiator": "洛洛",
+      "iconPath": "icons/strategies/band_victoria.png",
+      "description": "被动效果：每购买3名【维多利亚】干员，获得1件随机装备（等阶不高于当前调度中心）\n<在场6名不同【维多利亚】干员> 效果替换为【维多利亚】干员技能开启后，周围八格干员同时享受该干员携带的装备效果，持续一定时间",
+      "unlockRequirement": "多场模拟中【维多利亚】盟约累计200层解锁",
+      "initialHp": 25,
+      "inactiveModes": [
+        "mode_single_funny"
+      ]
+    },
+    {
+      "id": "band_harold",
+      "name": "人才盲盒",
+      "initiator": "哈洛德",
+      "iconPath": "icons/strategies/band_harold.png",
+      "description": "被动效果：从第4回合开始每2回合获得1名【维多利亚】干员（等阶不高于当前调度中心）",
+      "unlockRequirement": "通关时的结算阵容中，包含6名【维多利亚】干员解锁",
+      "initialHp": 23,
+      "inactiveModes": []
+    },
+    {
+      "id": "band_egir",
+      "name": "猎人战法",
+      "initiator": "歌蕾蒂娅",
+      "iconPath": "icons/strategies/band_egir.png",
+      "description": "调度中心等级达到4级解锁\n点击使用（消耗1）：获得1名【阿戈尔】干员（等阶不高于当前调度中心）\n<在场6名不同【阿戈尔】干员> 效果替换为前3名【阿戈尔】干员首次被击倒时召唤整备区最右侧一名可部署至当前位置的【阿戈尔】干员",
+      "unlockRequirement": "多场模拟中【阿戈尔】盟约累计200层解锁",
+      "initialHp": 23,
+      "inactiveModes": [
+        "mode_single_funny"
+      ]
+    },
+    {
+      "id": "band_clementia",
+      "name": "崇高牺牲",
+      "initiator": "克莱门莎",
+      "iconPath": "icons/strategies/band_clementia.png",
+      "description": "被动效果：【阿戈尔】干员被击倒时，使已激活的【阿戈尔】盟约叠加等同于该干员等阶的层数",
+      "unlockRequirement": "通关时的结算阵容中，包含5名【阿戈尔】干员解锁",
+      "initialHp": 26,
+      "inactiveModes": []
+    },
+    {
+      "id": "band_kazimier",
+      "name": "骑士团长",
+      "initiator": "焰尾",
+      "iconPath": "icons/strategies/band_kazimier.png",
+      "description": "点击使用（消耗6）：获得1名【卡西米尔】干员（等阶不高于当前调度中心），每回合休整期结束时指令消耗资金-2，使用后指令重置并可再次使用\n<在场6名不同【卡西米尔】干员> 效果替换为【卡西米尔】干员阻挡时每2秒对周围敌人造成真实伤害并晕眩，未阻挡时攻击附带真实伤害",
+      "unlockRequirement": "累计获得50名【卡西米尔】干员解锁",
+      "initialHp": 25,
+      "inactiveModes": [
+        "mode_single_funny"
+      ]
+    },
+    {
+      "id": "band_mlynar",
+      "name": "业务指标",
+      "initiator": "玛恩纳",
+      "iconPath": "icons/strategies/band_mlynar.png",
+      "description": "被动效果：每购买1名【卡西米尔】干员，下回合开始时资金+1，每回合至多3资金",
+      "unlockRequirement": "通关时的结算阵容中，包含6名【卡西米尔】干员解锁",
+      "initialHp": 28,
+      "inactiveModes": []
+    },
+    {
+      "id": "band_kjerag2",
+      "name": "不融信念",
+      "initiator": "耶拉",
+      "iconPath": "icons/strategies/band_kjerag2.png",
+      "description": "被动效果：在第4、7、10、13回合进入休整期时获得1名【谢拉格】干员<耶拉>\n<在场6名不同【谢拉格】干员> 效果替换为战斗开始时召唤可自主行动的“不眠雪山”，其攻击力和生命值随谢拉格层数提升而提升",
+      "unlockRequirement": "累计获得50名【谢拉格】干员解锁",
+      "initialHp": 23,
+      "inactiveModes": [
+        "mode_single_funny"
+      ]
+    },
+    {
+      "id": "band_kjerag",
+      "name": "雪域礼赠",
+      "initiator": "休露丝",
+      "iconPath": "icons/strategies/band_kjerag.png",
+      "description": "被动效果：每回合首次购买的【谢拉格】干员消耗资金为1",
+      "unlockRequirement": "通关时的结算阵容中，包含6名【谢拉格】干员解锁",
+      "initialHp": 23,
+      "inactiveModes": []
+    },
+    {
+      "id": "band_siracusa",
+      "name": "量体裁衣",
+      "initiator": "裁度",
+      "iconPath": "icons/strategies/band_siracusa.png",
+      "description": "被动效果：每回合首次主动刷新后获得1资金\n<在场6名不同【叙拉古】干员> 效果替换为【叙拉古】干员每次攻击时有一定概率为敌人随机附加一个异常状态，持续一定时间（受层数影响）；敌人存在2种或以上异常状态时，每秒对自身及周围的敌人造成真实伤害",
+      "unlockRequirement": "累计获得50名【叙拉古】干员解锁",
+      "initialHp": 26,
+      "inactiveModes": [
+        "mode_single_funny"
+      ]
+    },
+    {
+      "id": "band_bond",
+      "name": "团伙行动",
+      "initiator": "贾维",
+      "iconPath": "icons/strategies/band_bond.png",
+      "description": "被动效果：每回合内主动刷新4次调度中心后，获得1名【叙拉古】干员（等阶不高于当前调度中心），每回合至多触发1次",
+      "unlockRequirement": "通关时的结算阵容中，包含6名【叙拉古】干员解锁",
+      "initialHp": 24,
+      "inactiveModes": []
+    },
+    {
+      "id": "band_lethania",
+      "name": "流动乐章",
+      "initiator": "车尔尼",
+      "iconPath": "icons/strategies/band_lethania.png",
+      "description": "点击使用（消耗1）：获得1名【莱塔尼亚】干员（等阶不高于当前调度中心），每次使用后指令消耗资金永久+1",
+      "unlockRequirement": "通关时的结算阵容中，包含6名【莱塔尼亚】干员解锁",
+      "initialHp": 24,
+      "inactiveModes": []
+    },
+    {
+      "id": "band_ursus",
+      "name": "无惧风雪",
+      "initiator": "怒潮凛冬",
+      "iconPath": "icons/strategies/band_ursus.png",
+      "description": "点击使用（消耗5）：获得1名【乌萨斯】干员（等阶不高于当前调度中心），每次购买【乌萨斯】干员时指令消耗资金-1，使用后指令重置并可再次使用",
+      "unlockRequirement": "通关时的结算阵容中，包含6名【乌萨斯】干员解锁",
+      "initialHp": 26,
+      "inactiveModes": []
+    },
+    {
+      "id": "band_iberia",
+      "name": "出航时刻",
+      "initiator": "引星棘刺",
+      "iconPath": "icons/strategies/band_iberia.png",
+      "description": "拖拽使用（消耗1）：选择一名调度中心内的干员，使其替换为不高于该干员等阶的【伊比利亚】干员（每回合限2次）",
+      "unlockRequirement": "通关时的结算阵容中，包含6名【伊比利亚】干员解锁",
+      "initialHp": 23,
+      "inactiveModes": []
+    }
+  ]
+}

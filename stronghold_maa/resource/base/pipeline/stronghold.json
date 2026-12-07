@@ -1,0 +1,369 @@
+{
+  "Stronghold_AutoPlay": {
+    "doc": "卫戍协议全自动主循环：优先响应人工接管/手动纠正热指令 → 自动选奖励道具/悬赏 → 休整期 AI 运营与穿装 → 开局自动识图选策略 → 战斗等待",
+    "recognition": "DirectHit",
+    "action": "DoNothing",
+    "next": [
+      "Stronghold_HandleManualControl",
+      "Stronghold_PickReward",
+      "Stronghold_PickBounty",
+      "Stronghold_RecordBanCovenants",
+      "Stronghold_ConfirmReadyPopup",
+      "Stronghold_ExecuteRestTurn",
+      "Stronghold_FlowReturnHome",
+      "Stronghold_FlowReconnect",
+      "Stronghold_FlowEnterQuickSim",
+      "Stronghold_FlowStartSimulation",
+      "Stronghold_PickStrategy",
+      "Stronghold_AutoStrategyConfirm",
+      "Stronghold_FlowConfirmInfo",
+      "Stronghold_FlowConfirmSquad",
+      "Stronghold_FlowReturnHomeOcr",
+      "Stronghold_FlowConfirmInfoOcr",
+      "Stronghold_WaitRestPhase"
+    ]
+  },
+  "Stronghold_HandleManualControl": {
+    "doc": "响应控制台实时人工接管暂停与手动纠正热指令（点图穿装、立刻穿装、重置棋盘记忆、确认开打），全程无需重启",
+    "recognition": "Custom",
+    "custom_recognition": "Stronghold_CheckManualControl",
+    "action": "Custom",
+    "custom_action": "Stronghold_HandleManualControl",
+    "custom_action_param": {
+      "brain": "onnx",
+      "model_path": "models/best.onnx",
+      "dry_run": false
+    },
+    "post_delay": 350,
+    "next": [
+      "Stronghold_AutoPlay"
+    ]
+  },
+  "Stronghold_PickReward": {
+    "doc": "自动识别『战术决策 / 请选择奖励 / 装备补给 / 悬赏决策』三选一弹窗，智能评估最优奖励道具并点击确认选择",
+    "recognition": "Custom",
+    "custom_recognition": "Stronghold_DetectRewardScreen",
+    "action": "Custom",
+    "custom_action": "Stronghold_PickReward",
+    "custom_action_param": {
+      "brain": "onnx",
+      "model_path": "models/best.onnx",
+      "dry_run": false
+    },
+    "post_delay": 900,
+    "next": [
+      "Stronghold_AutoPlay"
+    ]
+  },
+  "Stronghold_PickStrategy": {
+    "doc": "检测到开局『2/3选择策略』界面时，自动识别候选策略并交给当前 AI 大脑自主选出它最想玩的开局策略",
+    "recognition": "Custom",
+    "custom_recognition": "Stronghold_DetectStrategyScreen",
+    "action": "Custom",
+    "custom_action": "Stronghold_PickStrategy",
+    "custom_action_param": {
+      "brain": "onnx",
+      "model_path": "models/best.onnx",
+      "dry_run": false
+    },
+    "post_delay": 1000,
+    "next": [
+      "Stronghold_AutoPlay"
+    ]
+  },
+  "Stronghold_PickBounty": {
+    "doc": "检测到『悬赏决策』三选一弹窗时，先点击中间悬赏卡选中，再自动查找确认按钮或二次点击确认",
+    "recognition": "OCR",
+    "expected": "悬赏决策",
+    "roi": [120, 15, 360, 90],
+    "action": "Click",
+    "target": [560, 300, 160, 120],
+    "post_delay": 600,
+    "next": [
+      "Stronghold_ConfirmBountyBtn",
+      "Stronghold_PickBountySecondTap",
+      "Stronghold_AutoPlay"
+    ]
+  },
+  "Stronghold_ConfirmBountyBtn": {
+    "doc": "仅在命中悬赏决策后检查下半屏确认/选定按钮，严格限定文案防止误点底部商店『确认升级』",
+    "recognition": "OCR",
+    "expected": "^(确认|确认选择|确定|选定|选择)$",
+    "roi": [200, 460, 880, 240],
+    "action": "Click",
+    "post_delay": 1000,
+    "next": [
+      "Stronghold_AutoPlay"
+    ]
+  },
+  "Stronghold_PickBountySecondTap": {
+    "doc": "若悬赏决策为双击确认模式（未弹出独立确认按钮），再次点击中间悬赏卡完成确认",
+    "recognition": "OCR",
+    "expected": "悬赏决策",
+    "roi": [120, 15, 360, 90],
+    "action": "Click",
+    "target": [560, 300, 160, 120],
+    "post_delay": 1200,
+    "next": [
+      "Stronghold_AutoPlay"
+    ]
+  },
+  "Stronghold_RecordBanCovenants": {
+    "doc": "开局若处于盟约禁选/禁用展示页，自动识别本局 Ban 掉的核心阵营并同步给 ONNX 大脑",
+    "recognition": "Custom",
+    "custom_recognition": "Stronghold_DetectBanScreen",
+    "action": "DoNothing",
+    "post_delay": 1000,
+    "next": [
+      "Stronghold_AutoPlay"
+    ]
+  },
+  "Stronghold_ConfirmReadyPopup": {
+    "doc": "若弹出『确认准备』二次弹窗，优先 OCR 点击右侧『确认/确定』，无文字（如可露希尔皮肤✓图标）时由弹窗二次校验后点击右侧确认按钮，弹窗消失则 3 秒后安全返回主循环",
+    "recognition": "OCR",
+    "expected": "确认准备",
+    "roi": [380, 220, 520, 180],
+    "action": "DoNothing",
+    "timeout": 3000,
+    "next": [
+      "Stronghold_ClickConfirmBtn",
+      "Stronghold_ClickConfirmIconFallback"
+    ],
+    "on_error": [
+      "Stronghold_AutoPlay"
+    ]
+  },
+  "Stronghold_ClickConfirmBtn": {
+    "recognition": "OCR",
+    "expected": "^(确认|确定)$",
+    "roi": [620, 400, 620, 140],
+    "action": "Click",
+    "post_delay": 1200,
+    "next": [
+      "Stronghold_AutoPlay"
+    ]
+  },
+  "Stronghold_ClickConfirmIconFallback": {
+    "doc": "针对右侧为纯对勾图标无文字的确认准备弹窗，先复核『确认准备』仍在屏再点击右侧确认区（720p 坐标系，对齐 MAA-AutoPick [860,420,160,120]）",
+    "recognition": "OCR",
+    "expected": "确认准备",
+    "roi": [380, 220, 520, 180],
+    "action": "Click",
+    "target": [880, 450, 120, 60],
+    "post_delay": 1200,
+    "next": [
+      "Stronghold_AutoPlay"
+    ]
+  },
+  "Stronghold_ExecuteRestTurn": {
+    "doc": "检测到休整期主界面后，交由 Python Agent（ONNX 小模型 + 战术摆位器）执行整回合操作",
+    "recognition": "Custom",
+    "custom_recognition": "Stronghold_CheckRestPhase",
+    "action": "Custom",
+    "custom_action": "Stronghold_ExecuteRestTurn",
+    "custom_action_param": {
+      "brain": "onnx",
+      "model_path": "models/best.onnx",
+      "dry_run": false,
+      "auto_ready": true,
+      "max_actions_per_round": 28
+    },
+    "post_delay": 1000,
+    "next": [
+      "Stronghold_AutoPlay"
+    ]
+  },
+  "Stronghold_WaitRestPhase": {
+    "doc": "当前处于战斗中、加载中或结算过渡，静默等待 1.8 秒后继续轮询（降低战斗期截屏与 OCR 负载，防 MuMu 卡顿）",
+    "recognition": "DirectHit",
+    "action": "DoNothing",
+    "post_delay": 1800,
+    "next": [
+      "Stronghold_AutoPlay"
+    ]
+  },
+  "Stronghold_FlowReturnHome": {
+    "doc": "检测到结算页『返回主页』模板按钮，记录本局战绩并清空记忆后返回主页准备下一局",
+    "recognition": "TemplateMatch",
+    "template": "stronghold_flow/ReturnHome.png",
+    "roi": [940, 570, 340, 150],
+    "threshold": 0.75,
+    "action": "Custom",
+    "custom_action": "Stronghold_MatchFlow",
+    "custom_action_param": {
+      "step": "settlement",
+      "label": "返回主页"
+    },
+    "post_delay": 3000,
+    "next": [
+      "Stronghold_AutoPlay"
+    ]
+  },
+  "Stronghold_FlowReturnHomeOcr": {
+    "doc": "结算页『返回主页』按钮 OCR 兜底识别，防止皮肤差异漏过模板匹配",
+    "recognition": "OCR",
+    "expected": "返回主页",
+    "roi": [940, 570, 340, 150],
+    "action": "Custom",
+    "custom_action": "Stronghold_MatchFlow",
+    "custom_action_param": {
+      "step": "settlement",
+      "label": "返回主页"
+    },
+    "post_delay": 3000,
+    "next": [
+      "Stronghold_AutoPlay"
+    ]
+  },
+  "Stronghold_FlowReconnect": {
+    "doc": "主页检测到『断线重连』按钮时优先点击重连回到对局",
+    "recognition": "OCR",
+    "expected": "^断线重连$",
+    "roi": [990, 600, 290, 110],
+    "action": "Custom",
+    "custom_action": "Stronghold_MatchFlow",
+    "custom_action_param": {
+      "step": "reconnect",
+      "label": "断线重连"
+    },
+    "post_delay": 4000,
+    "next": [
+      "Stronghold_AutoPlay"
+    ]
+  },
+  "Stronghold_FlowEnterQuickSim": {
+    "doc": "活动主页识别『极速模拟』入口图标并点击进入开局准备页",
+    "recognition": "TemplateMatch",
+    "template": "stronghold_flow/EnterQuickly.png",
+    "roi": [690, 530, 200, 190],
+    "threshold": 0.8,
+    "action": "Custom",
+    "custom_action": "Stronghold_MatchFlow",
+    "custom_action_param": {
+      "step": "enter_quick",
+      "label": "极速模拟"
+    },
+    "post_delay": 2500,
+    "next": [
+      "Stronghold_AutoPlay"
+    ]
+  },
+  "Stronghold_FlowStartSimulation": {
+    "doc": "识别极速模拟主界面的『开始模拟』按钮并点击启动新一局",
+    "recognition": "TemplateMatch",
+    "template": "stronghold_flow/StartSimulation.png",
+    "roi": [950, 535, 200, 185],
+    "threshold": 0.8,
+    "action": "Custom",
+    "custom_action": "Stronghold_MatchFlow",
+    "custom_action_param": {
+      "step": "start_sim",
+      "label": "开始模拟"
+    },
+    "post_delay": 2500,
+    "next": [
+      "Stronghold_AutoPlay"
+    ]
+  },
+  "Stronghold_FlowConfirmInfo": {
+    "doc": "『确认本局信息』界面先强制读取 Ban 表再点击『准备就绪』进入策略选择",
+    "recognition": "TemplateMatch",
+    "template": "stronghold_flow/ReadyScreen.png",
+    "roi": [930, 560, 350, 160],
+    "threshold": 0.8,
+    "action": "Custom",
+    "custom_action": "Stronghold_MatchFlow",
+    "custom_action_param": {
+      "step": "confirm_info",
+      "label": "准备就绪"
+    },
+    "post_delay": 2500,
+    "next": [
+      "Stronghold_AutoPlay"
+    ]
+  },
+  "Stronghold_FlowConfirmSquad": {
+    "doc": "『确定自选编队』界面点击『准备就绪』正式进入第 1 回合休整期",
+    "recognition": "TemplateMatch",
+    "template": "stronghold_flow/CustomOpersConfirm.png",
+    "roi": [930, 560, 350, 160],
+    "threshold": 0.8,
+    "action": "Custom",
+    "custom_action": "Stronghold_MatchFlow",
+    "custom_action_param": {
+      "step": "confirm_info",
+      "label": "准备就绪"
+    },
+    "post_delay": 2500,
+    "next": [
+      "Stronghold_AutoPlay"
+    ]
+  },
+  "Stronghold_FlowConfirmInfoOcr": {
+    "doc": "『准备就绪』按钮 OCR 兜底识别（兼顾确认本局信息与自选编队确认页）",
+    "recognition": "OCR",
+    "expected": "^准备就绪$",
+    "roi": [930, 560, 350, 160],
+    "action": "Custom",
+    "custom_action": "Stronghold_MatchFlow",
+    "custom_action_param": {
+      "step": "confirm_info",
+      "label": "准备就绪"
+    },
+    "post_delay": 2500,
+    "next": [
+      "Stronghold_AutoPlay"
+    ]
+  },
+  "Stronghold_AutoStrategyConfirm": {
+    "doc": "由策略选择页『确认选择』模板门控触发自动选策与确认",
+    "recognition": "TemplateMatch",
+    "template": "stronghold_flow/ConfirmSelect.png",
+    "roi": [930, 560, 350, 160],
+    "threshold": 0.8,
+    "action": "Custom",
+    "custom_action": "Stronghold_PickStrategy",
+    "custom_action_param": {
+      "brain": "onnx",
+      "model_path": "models/best.onnx",
+      "dry_run": false
+    },
+    "post_delay": 2000,
+    "next": [
+      "Stronghold_AutoPlay"
+    ]
+  },
+  "Stronghold_SingleRestTurn": {
+    "doc": "仅执行当前休整期一回合（不自动点就绪）",
+    "recognition": "DirectHit",
+    "action": "DoNothing",
+    "next": [
+      "Stronghold_ExecuteSingleTurn"
+    ]
+  },
+  "Stronghold_ExecuteSingleTurn": {
+    "recognition": "Custom",
+    "custom_recognition": "Stronghold_CheckRestPhase",
+    "action": "Custom",
+    "custom_action": "Stronghold_ExecuteRestTurn",
+    "custom_action_param": {
+      "brain": "onnx",
+      "model_path": "models/best.onnx",
+      "dry_run": false,
+      "auto_ready": false,
+      "max_actions_per_round": 28
+    }
+  },
+  "Stronghold_ScreenSelfCheck": {
+    "doc": "一键画面与 OCR 坐标自检（不产生任何触控点击）",
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "Stronghold_ScreenSelfCheck"
+  },
+  "Stronghold_OCR_ROI": {
+    "doc": "供 Python Agent 通过 pipeline_override 复用的通用 MaaFramework 原生 OCR 节点",
+    "recognition": "OCR",
+    "roi": [0, 0, 0, 0],
+    "action": "DoNothing"
+  }
+}

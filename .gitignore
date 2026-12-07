@@ -1,0 +1,59 @@
+# ==============================================================================
+# arknights-stronghold-ai (.gitignore)
+# ==============================================================================
+
+# Python / 虚拟环境 / 缓存
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+env/
+
+# IDE / 系统临时文件
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+*.tmp
+*.bak
+*.log
+
+# 第三方参考仓库（体积庞大且归属独立上游，不纳入本仓库）
+/StrongholdAssistant/
+/MAA-AutoPick-Release/
+
+# 非核心工作区模块与旧版脚本/文档
+/auto_stronghold/
+/video_showcase/
+/docs/
+/交接文档_StrongholdMAA实机托管.md
+/一键启动全自动.bat
+/一键更新并启动全自动.bat
+/一键试运行预览.bat
+/一键运行15回合休整模拟.bat
+/.agents/
+
+# 打包压缩包与训练产物
+*.zip
+*.7z
+*.rar
+*.tar.gz
+*.pt
+*.pth
+*.ckpt
+*.onnx.data
+/stronghold_rl_ai/runs/
+
+# 大体积 ONNX 模型与 OCR 权重（请从 GitHub Release v7.0-2.8.01 下载并解压到仓库根目录）
+*.onnx
+
+# 运行时调试截图、日志、记忆快照与本地个人预设
+/stronghold_maa/debug/
+/stronghold_maa/presets/
+/stronghold_maa/data/operator_avatars/

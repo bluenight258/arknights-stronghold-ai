@@ -1,0 +1,5068 @@
+{
+  "_modificationNotice": "Modified for ASP Assistant Regulation on 2026-11-09; see NOTICE.",
+  "operators": [
+    {
+      "name": "折光",
+      "iconPath": "icons/operators/折光.png",
+      "tier": 2,
+      "coreCovenants": [
+        "莱塔尼亚"
+      ],
+      "additionalCovenants": [
+        "精准"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>使已激活的【莱塔尼亚】【精准】层数+3"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>使已激活的【莱塔尼亚】【精准】层数+6"
+          }
+        ]
+      }
+    },
+    {
+      "name": "车尔尼",
+      "iconPath": "icons/operators/车尔尼.png",
+      "tier": 3,
+      "coreCovenants": [
+        "莱塔尼亚"
+      ],
+      "additionalCovenants": [
+        "坚守"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "<获得时>获得一件“莱塔尼亚小鼓”"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "<获得时>获得两件“莱塔尼亚小鼓”"
+          }
+        ]
+      }
+    },
+    {
+      "name": "黑键",
+      "iconPath": "icons/operators/黑键.png",
+      "tier": 4,
+      "coreCovenants": [
+        "莱塔尼亚"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>攻击范围内每有一名敌人被击倒使已激活的【莱塔尼亚】层数+1（每回合至多叠加14层）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>攻击范围内每有一名敌人被击倒使已激活的【莱塔尼亚】层数+2（每回合至多叠加28层）"
+          }
+        ]
+      },
+      "previousCovenants": [
+        "精准"
+      ]
+    },
+    {
+      "name": "卡涅利安",
+      "iconPath": "icons/operators/卡涅利安.png",
+      "tier": 3,
+      "coreCovenants": [
+        "莱塔尼亚",
+        "萨尔贡"
+      ],
+      "additionalCovenants": [
+        "迅捷"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "<获得时>获得一件“迅捷作战粮”"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "<获得时>获得两件“迅捷作战粮”"
+          }
+        ]
+      }
+    },
+    {
+      "name": "艾雅法拉",
+      "iconPath": "icons/operators/艾雅法拉.png",
+      "tier": 4,
+      "coreCovenants": [
+        "莱塔尼亚"
+      ],
+      "additionalCovenants": [
+        "奥术"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>【莱塔尼亚】【奥术】每叠加2层，本干员技力自然回复速度+0.02/秒，攻击力+1%"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>【莱塔尼亚】【奥术】每叠加1层，本干员技力自然回复速度+0.02/秒，攻击力+1%"
+          }
+        ]
+      }
+    },
+    {
+      "name": "纯烬艾雅法拉",
+      "iconPath": "icons/operators/纯烬艾雅法拉.png",
+      "tier": 5,
+      "coreCovenants": [
+        "莱塔尼亚"
+      ],
+      "additionalCovenants": [
+        "聚合",
+        "远见"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>攻击范围内每有一名敌人被击倒使已激活的【莱塔尼亚】【聚合】层数+2（每场战斗至多叠加20层）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>攻击范围内每有一名敌人被击倒使已激活的【莱塔尼亚】【聚合】层数+4（每场战斗至多叠加40层）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "折桠",
+      "iconPath": "icons/operators/折桠.png",
+      "tier": 1,
+      "coreCovenants": [
+        "乌萨斯"
+      ],
+      "additionalCovenants": [
+        "不屈"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<进入休整期时>转化2层【乌萨斯】临时层数为固定层数"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<进入休整期时>转化4层【乌萨斯】临时层数为固定层数"
+          }
+        ]
+      }
+    },
+    {
+      "name": "乌啾",
+      "iconPath": "icons/operators/乌啾.png",
+      "tier": 3,
+      "coreCovenants": [
+        "乌萨斯"
+      ],
+      "additionalCovenants": [
+        "聚合"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<进入休整期时>场上每有一名【乌萨斯】干员，转化1层【乌萨斯】临时层数为固定层数"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<进入休整期时>场上每有一名【乌萨斯】干员，转化2层【乌萨斯】临时层数为固定层数"
+          }
+        ]
+      }
+    },
+    {
+      "name": "赫拉格",
+      "iconPath": "icons/operators/赫拉格.png",
+      "tier": 4,
+      "coreCovenants": [
+        "乌萨斯"
+      ],
+      "additionalCovenants": [
+        "突袭"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>部署时使已激活的【乌萨斯】【突袭】层数+4（每场战斗至多叠加12层）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>部署时使已激活的【乌萨斯】【突袭】层数+8（每场战斗至多叠加24层）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "维伊",
+      "iconPath": "icons/operators/维伊.png",
+      "tier": 4,
+      "coreCovenants": [
+        "乌萨斯"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>【乌萨斯】每叠加2层，本干员攻击速度+1"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>【乌萨斯】每叠加1层，本干员攻击速度+1"
+          }
+        ]
+      },
+      "previousCovenants": [
+        "奥术"
+      ]
+    },
+    {
+      "name": "怒潮凛冬",
+      "iconPath": "icons/operators/怒潮凛冬.png",
+      "tier": 5,
+      "coreCovenants": [
+        "乌萨斯"
+      ],
+      "additionalCovenants": [
+        "奇迹"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>【乌萨斯】【奇迹】每叠加10层，本干员技力自然回复速度+0.1/秒，攻击力+1%"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>【乌萨斯】【奇迹】每叠加10层，本干员技力自然回复速度+0.2/秒，攻击力+2%"
+          }
+        ]
+      }
+    },
+    {
+      "name": "蓝毒",
+      "iconPath": "icons/operators/蓝毒.png",
+      "tier": 2,
+      "coreCovenants": [
+        "伊比利亚"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>【伊比利亚】每叠加2层，本干员攻击力+1%"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>【伊比利亚】每叠加1层，本干员攻击力+1%"
+          }
+        ]
+      }
+    },
+    {
+      "name": "海沫",
+      "iconPath": "icons/operators/海沫.png",
+      "tier": 3,
+      "coreCovenants": [
+        "伊比利亚"
+      ],
+      "additionalCovenants": [
+        "灵巧"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "<休整期结束时>自身售出价格+1（自身售出价格至多为4）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "<休整期结束时>自身售出价格+2（自身售出价格至多为8）"
+          }
+        ]
+      },
+      "previousCovenants": [
+        "不屈"
+      ]
+    },
+    {
+      "name": "旅骨",
+      "iconPath": "icons/operators/旅骨.png",
+      "tier": 3,
+      "coreCovenants": [
+        "伊比利亚"
+      ],
+      "additionalCovenants": [
+        "精准"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>使自身及身前一格干员已激活的盟约叠加等同于其售出价格的层数"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>使自身及身前一格干员已激活的盟约叠加等同于其售出价格2倍的层数"
+          }
+        ]
+      }
+    },
+    {
+      "name": "艾丽妮",
+      "iconPath": "icons/operators/艾丽妮.png",
+      "tier": 5,
+      "coreCovenants": [
+        "伊比利亚"
+      ],
+      "additionalCovenants": [
+        "独行"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>【伊比利亚】每叠加2层，本干员攻击力+1%"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>【伊比利亚】每叠加1层，本干员攻击力+1%"
+          }
+        ]
+      }
+    },
+    {
+      "name": "温蒂",
+      "iconPath": "icons/operators/温蒂.png",
+      "tier": 4,
+      "coreCovenants": [
+        "伊比利亚"
+      ],
+      "additionalCovenants": [
+        "坚守"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "售出价格为3"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "售出价格为6"
+          }
+        ]
+      }
+    },
+    {
+      "name": "流明",
+      "iconPath": "icons/operators/流明.png",
+      "tier": 4,
+      "coreCovenants": [
+        "伊比利亚"
+      ],
+      "additionalCovenants": [
+        "聚合"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗结束时>每有一名存活的我方干员，使已激活的【伊比利亚】【聚合】层数+1"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗结束时>每有一名存活的我方干员，使已激活的【伊比利亚】【聚合】层数+2"
+          }
+        ]
+      }
+    },
+    {
+      "name": "棘刺",
+      "iconPath": "icons/operators/棘刺.png",
+      "tier": 5,
+      "coreCovenants": [
+        "伊比利亚"
+      ],
+      "additionalCovenants": [
+        "奥术"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>使已激活的【伊比利亚】【奥术】叠加等同于场上所有干员售出价格的层数（每回合至多叠加16层）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>使已激活的【伊比利亚】【奥术】叠加等同于场上所有干员售出价格2倍的层数（每回合至多叠加32层）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "引星棘刺",
+      "iconPath": "icons/operators/引星棘刺.png",
+      "tier": 6,
+      "coreCovenants": [
+        "伊比利亚"
+      ],
+      "additionalCovenants": [
+        "迅捷"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>使已激活的【伊比利亚】【迅捷】层数+16"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>使已激活的【伊比利亚】【迅捷】层数+32"
+          }
+        ]
+      }
+    },
+    {
+      "name": "风絮",
+      "iconPath": "icons/operators/风絮.png",
+      "tier": 3,
+      "coreCovenants": [
+        "炎"
+      ],
+      "additionalCovenants": [
+        "聚合"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>本回合每获得过一名干员，使已激活的【炎】【聚合】层数+2（每回合至多叠加16层）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>本回合每获得过一名干员，使已激活的【炎】【聚合】层数+4（每回合至多叠加32层）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "余",
+      "iconPath": "icons/operators/余.png",
+      "tier": 4,
+      "coreCovenants": [
+        "炎"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>周围八格每有一名敌人触发元素损伤爆发使自身已激活的盟约层数+1（每回合至多叠加8层）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>周围八格每有一名敌人触发元素损伤爆发使自身已激活的盟约层数+2（每回合至多叠加16层）"
+          }
+        ]
+      },
+      "previousCovenants": [
+        "坚守"
+      ]
+    },
+    {
+      "name": "黍",
+      "iconPath": "icons/operators/黍.png",
+      "tier": 5,
+      "coreCovenants": [
+        "炎"
+      ],
+      "additionalCovenants": [
+        "远见"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "单次叠加",
+            "traitDescription": "<获得时>【炎】层数+8，【远见】层数+4"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "单次叠加",
+            "traitDescription": "<获得时>【炎】层数+16，【远见】层数+8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "烛煌",
+      "iconPath": "icons/operators/烛煌.png",
+      "tier": 6,
+      "coreCovenants": [
+        "炎",
+        "维多利亚"
+      ],
+      "additionalCovenants": [
+        "迅捷"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>攻击范围内每有一名敌人触发元素损伤爆发使已激活的【炎】【维多利亚】层数+1（每回合至多叠加12层）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>攻击范围内每有一名敌人触发元素损伤爆发使已激活的【炎】【维多利亚】层数+2（每回合至多叠加24层）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "艾丝黛尔",
+      "iconPath": "icons/operators/艾丝黛尔.png",
+      "tier": 1,
+      "coreCovenants": [
+        "萨尔贡"
+      ],
+      "additionalCovenants": [
+        "独行"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>每次开启技能时使已激活的【萨尔贡】层数+3（每回合至多叠加3层）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>每次开启技能时使已激活的【萨尔贡】层数+6（每回合至多叠加6层）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "泡泡",
+      "iconPath": "icons/operators/泡泡.png",
+      "tier": 2,
+      "coreCovenants": [
+        "萨尔贡"
+      ],
+      "additionalCovenants": [
+        "坚守"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>每次开启技能时使已激活的【萨尔贡】【坚守】层数+5（每回合至多叠加5层）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>每次开启技能时使已激活的【萨尔贡】【坚守】层数+10（每回合至多叠加10层）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "莎草",
+      "iconPath": "icons/operators/莎草.png",
+      "tier": 2,
+      "coreCovenants": [
+        "萨尔贡"
+      ],
+      "additionalCovenants": [
+        "聚合"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>每次开启技能时使身前一格干员回复2点技力"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>每次开启技能时使身前一格干员回复4点技力"
+          }
+        ]
+      }
+    },
+    {
+      "name": "森蚺",
+      "iconPath": "icons/operators/森蚺.png",
+      "tier": 4,
+      "coreCovenants": [
+        "萨尔贡"
+      ],
+      "additionalCovenants": [
+        "不屈"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>部署时使已激活的【萨尔贡】【不屈】盟约层数+6（每回合至多叠加12层）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>部署时使已激活的【萨尔贡】【不屈】盟约层数+12（每回合至多叠加24层）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "佩佩",
+      "iconPath": "icons/operators/佩佩.png",
+      "tier": 5,
+      "coreCovenants": [
+        "萨尔贡"
+      ],
+      "additionalCovenants": [
+        "灵巧"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>周围八格每有一名敌人或干员进入沉睡或眩晕时使自身及身后一格干员已激活的盟约层数+1（每回合至多叠加9层）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>周围八格每有一名敌人或干员进入沉睡或眩晕时使自身及身后一格干员已激活的盟约层数+2（每回合至多叠加18层）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "极光",
+      "iconPath": "icons/operators/极光.png",
+      "tier": 3,
+      "coreCovenants": [
+        "谢拉格"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>对每名敌人首次造成伤害时使目标陷入4秒寒冷"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>对每名敌人首次造成伤害时使目标陷入8秒寒冷"
+          }
+        ]
+      }
+    },
+    {
+      "name": "雪猎",
+      "iconPath": "icons/operators/雪猎.png",
+      "tier": 2,
+      "coreCovenants": [
+        "谢拉格"
+      ],
+      "additionalCovenants": [
+        "精准"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "单次叠加",
+            "traitDescription": "<获得时>【谢拉格】【精准】层数+4"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "单次叠加",
+            "traitDescription": "<获得时>【谢拉格】【精准】层数+8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "耶拉",
+      "iconPath": "icons/operators/耶拉.png",
+      "tier": 3,
+      "coreCovenants": [
+        "谢拉格"
+      ],
+      "additionalCovenants": [
+        "奇迹"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "<获得时>获得一件“谢拉格不融冰”"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "<获得时>获得两件“谢拉格不融冰”"
+          }
+        ]
+      }
+    },
+    {
+      "name": "初雪",
+      "iconPath": "icons/operators/初雪.png",
+      "tier": 3,
+      "coreCovenants": [
+        "谢拉格"
+      ],
+      "additionalCovenants": [
+        "协防干员",
+        "迅捷"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>攻击范围内每有一名敌人进入冻结使已激活的【谢拉格】层数+1（每回合至多叠加16层）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>攻击范围内每有一名敌人进入冻结使已激活的【谢拉格】层数+2（每回合至多叠加32层）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "灵知",
+      "iconPath": "icons/operators/灵知.png",
+      "tier": 4,
+      "coreCovenants": [
+        "谢拉格"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "<获得时>获得一次特殊刷新，下次刷新至少出现一名谢拉格干员"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "<获得时>获得一次特殊刷新，下次刷新至少出现两名谢拉格干员"
+          }
+        ]
+      },
+      "previousCovenants": [
+        "迅捷"
+      ]
+    },
+    {
+      "name": "圣聆初雪",
+      "iconPath": "icons/operators/圣聆初雪.png",
+      "tier": 5,
+      "coreCovenants": [
+        "谢拉格"
+      ],
+      "additionalCovenants": [
+        "奥术"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>攻击范围内每有一名敌人陷入冻结自身回复1点技力，并使已激活的【谢拉格】层数+1（每回合至多叠加24层）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>攻击范围内每有一名敌人冻结自身回复2点技力，并使已激活的【谢拉格】层数+2（每回合至多叠加48层）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "凛御银灰",
+      "iconPath": "icons/operators/凛御银灰.png",
+      "tier": 5,
+      "coreCovenants": [
+        "谢拉格"
+      ],
+      "additionalCovenants": [
+        "灵巧",
+        "投资人"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>自身及身前一格【谢拉格】【灵巧】干员每场战斗的叠层上限+75%"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>自身及身前一格【谢拉格】【灵巧】干员每场战斗的叠层上限+150%"
+          }
+        ]
+      }
+    },
+    {
+      "name": "幽灵鲨",
+      "iconPath": "icons/operators/幽灵鲨.png",
+      "tier": 1,
+      "coreCovenants": [
+        "阿戈尔"
+      ],
+      "additionalCovenants": [
+        "不屈"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>部署时使已激活的【阿戈尔】层数+1（每回合至多叠加1层）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>部署时使已激活的【阿戈尔】层数+2（每回合至多叠加2层）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "深巡",
+      "iconPath": "icons/operators/深巡.png",
+      "tier": 3,
+      "coreCovenants": [
+        "阿戈尔"
+      ],
+      "additionalCovenants": [
+        "坚守"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>部署时【阿戈尔】盟约每叠加20层，使自身及周围四格的干员攻击速度+1，持续30秒"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>部署时【阿戈尔】盟约每叠加10层，使自身及周围四格的干员攻击速度+1，持续30秒"
+          }
+        ]
+      }
+    },
+    {
+      "name": "斯卡蒂",
+      "iconPath": "icons/operators/斯卡蒂.png",
+      "tier": 3,
+      "coreCovenants": [
+        "阿戈尔"
+      ],
+      "additionalCovenants": [
+        "突袭"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>部署时使已激活的【阿戈尔】层数+4（每场战斗至多叠加8层）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>部署时使已激活的【阿戈尔】层数+8（每场战斗至多叠加16层）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "歌蕾蒂娅",
+      "iconPath": "icons/operators/歌蕾蒂娅.png",
+      "tier": 5,
+      "coreCovenants": [
+        "阿戈尔"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "<进入休整期时>若同一行有3名干员，获得1个幽灵鲨、安哲拉、深巡或斯卡蒂\n"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "<进入休整期时>获得1个幽灵鲨、安哲拉、深巡或斯卡蒂\n"
+          }
+        ]
+      }
+    },
+    {
+      "name": "归溟幽灵鲨",
+      "iconPath": "icons/operators/归溟幽灵鲨.png",
+      "tier": 4,
+      "coreCovenants": [
+        "阿戈尔"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>自身被击倒或与替身发生替换时使周围八格的【阿戈尔】干员回复5点技力"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>自身被击倒或与替身发生替换时使周围八格的【阿戈尔】干员回复10点技力"
+          }
+        ]
+      },
+      "previousCovenants": [
+        "不屈"
+      ]
+    },
+    {
+      "name": "乌尔比安",
+      "iconPath": "icons/operators/乌尔比安.png",
+      "tier": 5,
+      "coreCovenants": [
+        "阿戈尔"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>部署时【阿戈尔】盟约每叠加20层，使自身及周围四格的干员攻击力+1%，持续30秒"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>部署时【阿戈尔】盟约每叠加10层，使自身及周围四格的干员攻击力+1%，持续30秒"
+          }
+        ]
+      }
+    },
+    {
+      "name": "浊心斯卡蒂",
+      "iconPath": "icons/operators/浊心斯卡蒂.png",
+      "tier": 6,
+      "coreCovenants": [
+        "阿戈尔"
+      ],
+      "additionalCovenants": [
+        "聚合"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>攻击范围内每有一名我方干员部署使已激活的【阿戈尔】层数+2（每场战斗至多叠加20层）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>攻击范围内每有一名我方干员部署使已激活的【阿戈尔】层数+4（每场战斗至多叠加40层）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "克莱门莎",
+      "iconPath": "icons/operators/克莱门莎.png",
+      "tier": 6,
+      "coreCovenants": [
+        "阿戈尔"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗开始时>【阿戈尔】盟约每叠加20层，使场上所有敌人侵蚀损伤冷却恢复速度+1%"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗开始时>【阿戈尔】盟约每叠加10层，使场上所有敌人侵蚀损伤冷却恢复速度+1%"
+          }
+        ]
+      }
+    },
+    {
+      "name": "水月",
+      "iconPath": "icons/operators/水月.png",
+      "tier": 4,
+      "coreCovenants": [
+        "阿戈尔"
+      ],
+      "additionalCovenants": [
+        "灵巧"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>【阿戈尔】盟约每叠加20层，自身及周围四格干员每次造成伤害时使目标移动速度-1%，持续3秒"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>【阿戈尔】盟约每叠加10层，自身及周围四格干员每次造成伤害时使目标移动速度-1%，持续3秒"
+          }
+        ]
+      }
+    },
+    {
+      "name": "砾",
+      "iconPath": "icons/operators/砾.png",
+      "tier": 2,
+      "coreCovenants": [
+        "卡西米尔"
+      ],
+      "additionalCovenants": [
+        "不屈"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>部署时使已激活的【卡西米尔】【不屈】层数+2（每场战斗至多叠加12层）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>部署时使已激活的【卡西米尔】【不屈】层数+4（每场战斗至多叠加24层）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "野鬃",
+      "iconPath": "icons/operators/野鬃.png",
+      "tier": 1,
+      "coreCovenants": [
+        "卡西米尔"
+      ],
+      "additionalCovenants": [
+        "助力"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>部署时使已激活的【卡西米尔】层数+1（每回合至多叠加2层）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>部署时使已激活的【卡西米尔】层数+2（每回合至多叠加4层）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "瑕光",
+      "iconPath": "icons/operators/瑕光.png",
+      "tier": 3,
+      "coreCovenants": [
+        "卡西米尔"
+      ],
+      "additionalCovenants": [
+        "突袭"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>部署时使自身已激活的盟约层数+3（每场战斗至多叠加9层）\n"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>部署时使自身已激活的盟约层数+6（每场战斗至多叠加18层）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "远牙",
+      "iconPath": "icons/operators/远牙.png",
+      "tier": 4,
+      "coreCovenants": [
+        "卡西米尔"
+      ],
+      "additionalCovenants": [
+        "精准"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>攻击范围内每有一名敌人被击倒使攻击范围内及整备区中的干员再部署时间-3秒"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>攻击范围内每有一名敌人被击倒使攻击范围内及整备区中的干员再部署时间-6秒"
+          }
+        ]
+      }
+    },
+    {
+      "name": "玛恩纳",
+      "iconPath": "icons/operators/玛恩纳.png",
+      "tier": 4,
+      "coreCovenants": [
+        "卡西米尔"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>【卡西米尔】每叠加5层，本干员部署后100秒内基础攻击力+10、基础生命上限+50"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>【卡西米尔】每叠加5层，本干员部署后100秒内基础攻击力+20、基础生命上限+100"
+          }
+        ]
+      }
+    },
+    {
+      "name": "耀骑士临光",
+      "iconPath": "icons/operators/耀骑士临光.png",
+      "tier": 6,
+      "coreCovenants": [
+        "卡西米尔"
+      ],
+      "additionalCovenants": [
+        "突袭"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>被击倒时召唤整备区最右侧的【卡西米尔】【突袭】干员上场，并使自身及被召唤干员已激活的盟约层数+6（每名干员每回合至多叠加12层）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>被击倒时召唤整备区最右侧的【卡西米尔】【突袭】干员上场，并使自身及被召唤干员已激活的盟约层数+12（每名干员每回合至多叠加24层）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "薇薇安娜",
+      "iconPath": "icons/operators/薇薇安娜.png",
+      "tier": 5,
+      "coreCovenants": [
+        "莱塔尼亚",
+        "卡西米尔"
+      ],
+      "additionalCovenants": [
+        "奥术"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>场上其他与自身拥有相同盟约的干员在本回合战斗期的叠层上限+7"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>场上其他与自身拥有相同盟约的干员在本回合战斗期的叠层上限+14"
+          }
+        ]
+      }
+    },
+    {
+      "name": "复奏",
+      "iconPath": "icons/operators/复奏.png",
+      "tier": 2,
+      "coreCovenants": [
+        "莱塔尼亚",
+        "叙拉古"
+      ],
+      "additionalCovenants": [
+        "奇迹"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<刷新时>若为本回合首次主动刷新，使已激活的【莱塔尼亚】【叙拉古】层数+3（此干员在整备区也生效）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<刷新时>若为本回合首次主动刷新，使已激活的【叙拉古】【莱塔尼亚】层数+6（此干员在整备区也生效）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "奥斯塔",
+      "iconPath": "icons/operators/奥斯塔.png",
+      "tier": 2,
+      "coreCovenants": [
+        "叙拉古"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "<获得时>获得1次免费刷新（触发2次后升级，至多获得3次免费刷新）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "<获得时>获得1次免费刷新（触发2次后升级，至多获得3次免费刷新）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "忍冬",
+      "iconPath": "icons/operators/忍冬.png",
+      "tier": 3,
+      "coreCovenants": [
+        "叙拉古"
+      ],
+      "additionalCovenants": [
+        "迅捷"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "单次叠加",
+            "traitDescription": "<获得时>自身所属盟约层数+6（无需激活盟约）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "单次叠加",
+            "traitDescription": "<获得时>自身所属盟约层数+12（无需激活盟约）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "伺夜",
+      "iconPath": "icons/operators/伺夜.png",
+      "tier": 3,
+      "coreCovenants": [
+        "叙拉古"
+      ],
+      "additionalCovenants": [
+        "精准"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>造成的伤害变为弱点伤害（根据敌人的防御力与法术抗性变换伤害类型）；\n每击倒一名敌人使已激活的【叙拉古】【精准】层数+2（每回合至多叠加8层）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>造成的伤害变为弱点伤害（根据敌人的防御力与法术抗性变换伤害类型）；\n每击倒一名敌人使已激活的【叙拉古】【精准】层数+4（每回合至多叠加16层）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "铃兰",
+      "iconPath": "icons/operators/铃兰.png",
+      "tier": 5,
+      "coreCovenants": [
+        "叙拉古"
+      ],
+      "additionalCovenants": [
+        "聚合"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "特异化",
+            "traitDescription": "<进入休整期时>触发身前一格的其他干员的“获得时”类效果"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "特异化",
+            "traitDescription": "<进入休整期时>触发身前两格的其他干员的“获得时”类效果"
+          }
+        ]
+      }
+    },
+    {
+      "name": "贝洛内",
+      "iconPath": "icons/operators/贝洛内.png",
+      "tier": 5,
+      "coreCovenants": [
+        "叙拉古"
+      ],
+      "additionalCovenants": [
+        "突袭"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>【叙拉古】【突袭】每叠加2层，本干员攻击力+1%"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>【叙拉古】【突袭】每叠加2层，本干员攻击力+2%"
+          }
+        ]
+      }
+    },
+    {
+      "name": "荒芜拉普兰德",
+      "iconPath": "icons/operators/荒芜拉普兰德.png",
+      "tier": 6,
+      "coreCovenants": [
+        "叙拉古"
+      ],
+      "additionalCovenants": [
+        "奥术"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>每击倒一名敌人使已激活的【叙拉古】层数+2（每场战斗至多叠加20层）\n（晋升为精锐状态时，使所有【叙拉古】干员获得此效果）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>所有【叙拉古】干员每击倒一名敌人使已激活的【叙拉古】层数+4（每场战斗至多叠加40层）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "慕斯",
+      "iconPath": "icons/operators/慕斯.png",
+      "tier": 1,
+      "coreCovenants": [
+        "维多利亚"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>使已激活的【维多利亚】层数+3"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>使已激活的【维多利亚】层数+6"
+          }
+        ]
+      }
+    },
+    {
+      "name": "水灯心",
+      "iconPath": "icons/operators/水灯心.png",
+      "tier": 3,
+      "coreCovenants": [
+        "维多利亚"
+      ],
+      "additionalCovenants": [
+        "独行",
+        "灵巧"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>造成的伤害变为弱点伤害（根据敌人的防御力与法术抗性变换伤害类型） "
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>造成的伤害变为弱点伤害（根据敌人的防御力与法术抗性变换伤害类型） "
+          }
+        ]
+      }
+    },
+    {
+      "name": "Miss.Christine",
+      "iconPath": "icons/operators/Miss.Christine.png",
+      "tier": 2,
+      "coreCovenants": [
+        "维多利亚"
+      ],
+      "additionalCovenants": [
+        "奥术"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>使已激活的【维多利亚】【奥术】层数+3"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>使已激活的【维多利亚】【奥术】层数+6"
+          }
+        ]
+      }
+    },
+    {
+      "name": "涤火杰西卡",
+      "iconPath": "icons/operators/涤火杰西卡.png",
+      "tier": 4,
+      "coreCovenants": [
+        "维多利亚"
+      ],
+      "additionalCovenants": [
+        "坚守"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>场上每有一名携带装备的干员，使已激活的【维多利亚】【坚守】层数+2"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>场上每有一名携带装备的干员，使已激活的【维多利亚】【坚守】层数+4"
+          }
+        ]
+      }
+    },
+    {
+      "name": "白铁",
+      "iconPath": "icons/operators/白铁.png",
+      "tier": 4,
+      "coreCovenants": [
+        "维多利亚"
+      ],
+      "additionalCovenants": [
+        "助力"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "<进入休整期时>使自身携带的装备变为精锐版本"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "<进入休整期时>使自身携带的装备变为精锐版本"
+          }
+        ]
+      }
+    },
+    {
+      "name": "酒神",
+      "iconPath": "icons/operators/酒神.png",
+      "tier": 6,
+      "coreCovenants": [
+        "维多利亚"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "<进入休整期时>获得一件随机装备（不高于当前调度中心等级）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "<进入休整期时>获得两件随机装备（不高于当前调度中心等级）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "维娜·维多利亚",
+      "iconPath": "icons/operators/维娜·维多利亚.png",
+      "tier": 5,
+      "coreCovenants": [
+        "维多利亚"
+      ],
+      "additionalCovenants": [
+        "奇迹"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>场上每有一名不同阶的【维多利亚】干员，使已激活的【维多利亚】【奇迹】层数+2"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>场上每有一名不同阶的【维多利亚】干员，使已激活的【维多利亚】【奇迹】层数+4"
+          }
+        ]
+      }
+    },
+    {
+      "name": "角峰",
+      "iconPath": "icons/operators/角峰.png",
+      "tier": 1,
+      "coreCovenants": [
+        "谢拉格"
+      ],
+      "additionalCovenants": [
+        "坚守"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "单次叠加",
+            "traitDescription": "<获得时>【谢拉格】层数+1（每次触发后升级，至多叠加8层）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "单次叠加",
+            "traitDescription": "<获得时>【谢拉格】层数+1（每次触发后升级，至多叠加8层）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "哈洛德",
+      "iconPath": "icons/operators/哈洛德.png",
+      "tier": 2,
+      "coreCovenants": [
+        "维多利亚",
+        "谢拉格"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<获得时>自身所属盟约层数+4（无需激活盟约）；<战斗中>【维多利亚】【谢拉格】每叠加5层，本干员攻击力+1%"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<获得时>自身所属盟约层数+8（无需激活盟约）；<战斗中>【维多利亚】【谢拉格】每叠加5层，本干员攻击力+2%"
+          }
+        ]
+      }
+    },
+    {
+      "name": "斥罪",
+      "iconPath": "icons/operators/斥罪.png",
+      "tier": 4,
+      "coreCovenants": [
+        "叙拉古"
+      ],
+      "additionalCovenants": [
+        "不屈"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>【叙拉古】【不屈】每叠加3层，本干员攻击力+1%"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>【叙拉古】【不屈】每叠加3层，本干员攻击力+2%"
+          }
+        ]
+      }
+    },
+    {
+      "name": "逻各斯",
+      "iconPath": "icons/operators/逻各斯.png",
+      "tier": 6,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "奥术",
+        "远见"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<获得时>【奥术】层数+10，【远见】层数+5\n<战斗中>【奥术】【远见】每叠加3层，本干员攻击速度+1"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<获得时>【奥术】层数+20，【远见】层数+10\n<战斗中>【奥术】【远见】每叠加3层，本干员攻击速度+2"
+          }
+        ]
+      }
+    },
+    {
+      "name": "空弦",
+      "iconPath": "icons/operators/空弦.png",
+      "tier": 3,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "精准",
+        "远见"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<进入休整期时>使自身及身前一格干员已激活的盟约层数+3"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<进入休整期时>使自身及身前一格干员已激活的盟约层数+6"
+          }
+        ]
+      }
+    },
+    {
+      "name": "迷迭香",
+      "iconPath": "icons/operators/迷迭香.png",
+      "tier": 5,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "精准",
+        "助力"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>使已激活的【精准】【助力】层数+10"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>使已激活的【精准】【助力】层数+20"
+          }
+        ]
+      }
+    },
+    {
+      "name": "真言",
+      "iconPath": "icons/operators/真言.png",
+      "tier": 6,
+      "coreCovenants": [
+        "萨尔贡"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>【萨尔贡】每叠加5层，本干员攻击力+1%"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>【萨尔贡】每叠加5层，本干员攻击力+2%"
+          }
+        ]
+      }
+    },
+    {
+      "name": "灰喉",
+      "iconPath": "icons/operators/灰喉.png",
+      "tier": 1,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "精准"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "单次叠加",
+            "traitDescription": "<获得时>【精准】层数+2"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "单次叠加",
+            "traitDescription": "<获得时>【精准】层数+4"
+          }
+        ]
+      }
+    },
+    {
+      "name": "吉星",
+      "iconPath": "icons/operators/吉星.png",
+      "tier": 3,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "奇迹"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "<售出时>进行一次I阶干员的免费特殊招募\n本干员合成为精锐状态后，上述特殊招募变为V阶干员"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "<售出时>进行一次V阶干员的免费特殊招募"
+          }
+        ]
+      }
+    },
+    {
+      "name": "妮芙",
+      "iconPath": "icons/operators/妮芙.png",
+      "tier": 6,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "迅捷",
+        "远见"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>攻击范围内每有一名敌人陷入恐惧使已激活的【迅捷】层数+4（每回合至多叠加20层）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>攻击范围内每有一名敌人陷入恐惧使已激活的【迅捷】层数+8（每回合至多叠加40层）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "W",
+      "iconPath": "icons/operators/W.png",
+      "tier": 4,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "迅捷"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>使已激活的【迅捷】层数+12"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>使已激活的【迅捷】层数+24"
+          }
+        ]
+      }
+    },
+    {
+      "name": "霍尔海雅",
+      "iconPath": "icons/operators/霍尔海雅.png",
+      "tier": 4,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "奥术",
+        "精准"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>每次开启技能时使自身已激活的盟约层数+4（每场战斗至多叠加8层）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>每次开启技能时使自身已激活的盟约层数+8（每场战斗至多叠加16层）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "云迹",
+      "iconPath": "icons/operators/云迹.png",
+      "tier": 2,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "灵巧",
+        "奇迹"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>每次开启技能时使自身已激活的盟约层数+3（每回合至多叠加6层）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>每次开启技能时使自身已激活的盟约层数+6（每回合至多叠加12层）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "隐德来希",
+      "iconPath": "icons/operators/隐德来希.png",
+      "tier": 5,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "灵巧",
+        "不屈"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>使自身已激活的盟约层数+12"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>使自身已激活的盟约层数+24"
+          }
+        ]
+      }
+    },
+    {
+      "name": "伊桑",
+      "iconPath": "icons/operators/伊桑.png",
+      "tier": 3,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "奥术",
+        "突袭"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "<售出时>随机获得一名当前人数最多盟约的干员（不高于当前调度中心等级；无法获得自身）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "<售出时>随机获得一名当前人数最多盟约的干员（不高于当前调度中心等级；无法获得自身）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "深靛",
+      "iconPath": "icons/operators/深靛.png",
+      "tier": 1,
+      "coreCovenants": [
+        "伊比利亚"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>使已激活的【伊比利亚】层数+3"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>使已激活的【伊比利亚】层数+6"
+          }
+        ]
+      }
+    },
+    {
+      "name": "卡达",
+      "iconPath": "icons/operators/卡达.png",
+      "tier": 1,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "奥术",
+        "灵巧"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>使已激活的【奥术】【灵巧】层数+1"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>使已激活的【奥术】【灵巧】层数+2"
+          }
+        ]
+      }
+    },
+    {
+      "name": "蛇屠箱",
+      "iconPath": "icons/operators/蛇屠箱.png",
+      "tier": 2,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "坚守"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>使已激活的【坚守】层数+4"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>使已激活的【坚守】层数+8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "罗比菈塔",
+      "iconPath": "icons/operators/罗比菈塔.png",
+      "tier": 3,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "坚守",
+        "助力"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>同一行每有1名干员，使已激活的【坚守】【助力】层数+2"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>同一行每有1名干员，使已激活的【坚守】【助力】层数+4"
+          }
+        ]
+      }
+    },
+    {
+      "name": "摆渡人",
+      "iconPath": "icons/operators/摆渡人.png",
+      "tier": 1,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "坚守",
+        "不屈"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "单次叠加",
+            "traitDescription": "<获得时>【坚守】【不屈】层数+1"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "单次叠加",
+            "traitDescription": "<获得时>【坚守】【不屈】层数+2"
+          }
+        ]
+      }
+    },
+    {
+      "name": "塞雷娅",
+      "iconPath": "icons/operators/塞雷娅.png",
+      "tier": 5,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "坚守",
+        "协防干员"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "特异化",
+            "traitDescription": "身前一格干员若为“休整期结束时”特质，本干员的特质与其相同"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "特异化",
+            "traitDescription": "身前一格干员若为“休整期结束时”特质，本干员的特质与其相同"
+          }
+        ]
+      }
+    },
+    {
+      "name": "遥",
+      "iconPath": "icons/operators/遥.png",
+      "tier": 6,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "聚合",
+        "奇迹"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>攻击范围内每有一名敌人被击倒使已激活的【聚合】【奇迹】层数+1（每回合至多叠加12层）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>攻击范围内每有一名敌人被击倒使已激活的【聚合】【奇迹】层数+2（每回合至多叠加24层）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "魔王",
+      "iconPath": "icons/operators/魔王.png",
+      "tier": 6,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "调和"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>使已激活的核心盟约层数+10"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>使已激活的核心盟约层数+20"
+          }
+        ]
+      }
+    },
+    {
+      "name": "波登可",
+      "iconPath": "icons/operators/波登可.png",
+      "tier": 2,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "聚合",
+        "迅捷"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "<售出时>下回合额外获得1资金"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "<售出时>下回合额外获得2资金"
+          }
+        ]
+      }
+    },
+    {
+      "name": "史尔特尔",
+      "iconPath": "icons/operators/史尔特尔.png",
+      "tier": 6,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "突袭",
+        "不屈"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>部署时使已激活的【突袭】【不屈】层数+4（每回合至多叠加16层）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>部署时使已激活的【突袭】【不屈】层数+8（每回合至多叠加32层）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "承曦格雷伊",
+      "iconPath": "icons/operators/承曦格雷伊.png",
+      "tier": 2,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "精准",
+        "灵巧"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "<获得时>获得一件灵巧涡轮手套、精准狙击镜或随身身份牌",
+            "equipmentDraw": {
+              "pool": "pool_equip_greyy",
+              "count": 1
+            }
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "<获得时>获得一件灵巧涡轮手套、精准狙击镜或随身身份牌，重复一次",
+            "equipmentDraw": {
+              "pool": "pool_equip_greyy",
+              "count": 2
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "锡人",
+      "iconPath": "icons/operators/锡人.png",
+      "tier": 2,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "投资人"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "单次叠加",
+            "traitDescription": "<获得时>【投资人】层数+4"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "单次叠加",
+            "traitDescription": "<获得时>【投资人】层数+8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "溯光星源",
+      "iconPath": "icons/operators/溯光星源.png",
+      "tier": 5,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "奥术",
+        "迅捷"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>本回合每消耗3资金，使已激活的【奥术】层数+2（每回合至多叠加18层）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>本回合每消耗3资金，使已激活的【奥术】层数+4（每回合至多叠加36层）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "宴",
+      "iconPath": "icons/operators/宴.png",
+      "tier": 2,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "不屈"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "<休整期结束时>自身售出价格+1（自身售出价格至多为3）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "<休整期结束时>自身售出价格+2（自身售出价格至多为6）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "山",
+      "iconPath": "icons/operators/山.png",
+      "tier": 4,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "投资人"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>造成的伤害变为弱点伤害（根据敌人的防御力与法术抗性变换伤害类型）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>造成的伤害变为弱点伤害（根据敌人的防御力与法术抗性变换伤害类型）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "锏",
+      "iconPath": "icons/operators/锏.png",
+      "tier": 6,
+      "coreCovenants": [
+        "卡西米尔",
+        "谢拉格",
+        "莱塔尼亚"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "单次叠加",
+            "traitDescription": "<获得时>自身所属盟约层数+8（无需激活盟约）\n<战斗中>部署时使自身已激活的盟约层数+8（每场战斗至多叠加24层）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "单次叠加",
+            "traitDescription": "<获得时>自身所属盟约层数+16（无需激活盟约）\n<战斗中>部署时使自身已激活的盟约层数+16（每场战斗至多叠加48层）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "老鲤",
+      "iconPath": "icons/operators/老鲤.png",
+      "tier": 5,
+      "coreCovenants": [
+        "炎"
+      ],
+      "additionalCovenants": [
+        "投资人"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "<休整期结束时>使下个休整期额外获得1资金（此特质在整备区也生效）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "<休整期结束时>使下个休整期额外获得2资金（此特质在整备区也生效）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "淬羽赫默",
+      "iconPath": "icons/operators/淬羽赫默.png",
+      "tier": 4,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "助力"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>使整备区每名干员已激活的盟约层数+1"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>使整备区每名干员已激活的盟约层数+2"
+          }
+        ]
+      }
+    },
+    {
+      "name": "夏栎",
+      "iconPath": "icons/operators/夏栎.png",
+      "tier": 1,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "助力"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>使当前已激活且层数最多的盟约层数+1（此干员在整备区也生效）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>使当前已激活且层数最多的盟约层数+2（此干员在整备区也生效）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "杰克",
+      "iconPath": "icons/operators/杰克.png",
+      "tier": 1,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "突袭"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>攻击力和生命上限+25%，造成的伤害变为弱点伤害（根据敌人的防御力与法术抗性变换伤害类型）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>攻击力和生命上限+50%，造成的伤害变为弱点伤害（根据敌人的防御力与法术抗性变换伤害类型）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "赫德雷",
+      "iconPath": "icons/operators/赫德雷.png",
+      "tier": 4,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "突袭"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>部署时使已激活的【突袭】层数+4（每回合至多叠加16层）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>部署时使已激活的【突袭】层数+8（每回合至多叠加32层）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "夜莺",
+      "iconPath": "icons/operators/夜莺.png",
+      "tier": 4,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "聚合",
+        "协防干员"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗结束时>每有一名存活的我方干员，使自身已激活的盟约层数+1"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗结束时>每有一名存活的我方干员，使自身已激活的盟约层数+2"
+          }
+        ]
+      }
+    },
+    {
+      "name": "霜叶",
+      "iconPath": "icons/operators/霜叶.png",
+      "tier": 1,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "灵巧"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "单次叠加",
+            "traitDescription": "<获得时>【灵巧】层数+2"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "单次叠加",
+            "traitDescription": "<获得时>【灵巧】层数+4"
+          }
+        ]
+      }
+    },
+    {
+      "name": "乌有",
+      "iconPath": "icons/operators/乌有.png",
+      "tier": 3,
+      "coreCovenants": [
+        "炎"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "<获得时>获得一枚“盟约之币”"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "<获得时>获得两枚“盟约之币”"
+          }
+        ]
+      },
+      "inShopPool": false,
+      "obtain": "已出商店卡池"
+    },
+    {
+      "name": "历阵锐枪芬",
+      "iconPath": "icons/operators/历阵锐枪芬.png",
+      "tier": 3,
+      "coreCovenants": [
+        "卡西米尔"
+      ],
+      "additionalCovenants": [
+        "远见"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>被击倒时召唤整备区的一名【卡西米尔】干员（优先选择最右侧）上场，并使整备区干员的当前再部署时间-30%"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>被击倒时召唤整备区的一名【卡西米尔】干员（优先选择最右侧）上场，并使整备区干员的当前再部署时间-60%"
+          }
+        ]
+      }
+    },
+    {
+      "name": "渡桥",
+      "iconPath": "icons/operators/渡桥.png",
+      "tier": 2,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "远见"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>使自身及身前一格干员已激活的盟约层数+2"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>使自身及身前一格干员已激活的盟约层数+4"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Mon3tr",
+      "iconPath": "icons/operators/Mon3tr.png",
+      "tier": 5,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>周围八格干员每场战斗的叠层上限+30%"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>周围八格干员每场战斗的叠层上限+60%"
+          }
+        ]
+      }
+    },
+    {
+      "name": "凯瑟琳",
+      "iconPath": "icons/operators/凯瑟琳.png",
+      "tier": 3,
+      "coreCovenants": [
+        "维多利亚"
+      ],
+      "additionalCovenants": [
+        "远见"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "<获得时>获得一件维式重锤，小概率获得特殊维式重锤"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "<获得时>获得一件特殊维式重锤，小概率获得终极维式重锤"
+          }
+        ]
+      }
+    },
+    {
+      "name": "可露希尔",
+      "iconPath": "icons/operators/可露希尔.png",
+      "tier": 5,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "投资人"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>本回合每获得过一名干员，使已激活的【投资人】层数+2（每回合至多叠加16层）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>本回合每获得过一名干员，使已激活的【投资人】层数+4（每回合至多叠加32层）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "矩",
+      "iconPath": "icons/operators/矩.png",
+      "tier": 2,
+      "coreCovenants": [
+        "炎"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "单次叠加",
+            "traitDescription": "<获得时>获得等同于当前调度中心等级的【炎】层数"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "单次叠加",
+            "traitDescription": "<获得时>获得等同于当前调度中心等级两倍的【炎】层数"
+          }
+        ]
+      },
+      "inShopPool": false,
+      "obtain": "已出商店卡池"
+    },
+    {
+      "name": "拜松",
+      "iconPath": "icons/operators/拜松.png",
+      "tier": 1,
+      "coreCovenants": [
+        "炎"
+      ],
+      "additionalCovenants": [
+        "坚守"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "单次叠加",
+            "traitDescription": "<获得时>【炎】【坚守】层数+2"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "单次叠加",
+            "traitDescription": "<获得时>【炎】【坚守】层数+4"
+          }
+        ]
+      }
+    },
+    {
+      "name": "褐果",
+      "iconPath": "icons/operators/褐果.png",
+      "tier": 1,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "聚合"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "<售出时>下回合额外获得1资金"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "<售出时>下回合额外获得2资金"
+          }
+        ]
+      }
+    },
+    {
+      "name": "风丸",
+      "iconPath": "icons/operators/风丸.png",
+      "tier": 3,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "不屈"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>自身被击倒或与傀儡发生替换时使已激活的【不屈】层数+2（每回合至多叠加10层）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>自身被击倒或与傀儡发生替换时使已激活的【不屈】层数+4（每回合至多叠加20层）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "鸿雪",
+      "iconPath": "icons/operators/鸿雪.png",
+      "tier": 5,
+      "coreCovenants": [
+        "萨尔贡"
+      ],
+      "additionalCovenants": [
+        "精准"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>每次开启技能时使已激活的【萨尔贡】【精准】层数+4（每回合至多叠加16层）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>每次开启技能时使已激活的【萨尔贡】【精准】层数+8（每回合至多叠加32层）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "仇白",
+      "iconPath": "icons/operators/仇白.png",
+      "tier": 4,
+      "coreCovenants": [
+        "炎"
+      ],
+      "additionalCovenants": [
+        "灵巧"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "单次叠加",
+            "traitDescription": "<获得时>【炎】【灵巧】层数+6"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "单次叠加",
+            "traitDescription": "<获得时>【炎】【灵巧】层数+12"
+          }
+        ]
+      }
+    },
+    {
+      "name": "星极",
+      "iconPath": "icons/operators/星极.png",
+      "tier": 2,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "奇迹"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "只需两名本干员即可合成精锐"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "只需两名本干员即可合成精锐"
+          }
+        ]
+      }
+    },
+    {
+      "name": "焰尾",
+      "iconPath": "icons/operators/焰尾.png",
+      "tier": 5,
+      "coreCovenants": [
+        "卡西米尔"
+      ],
+      "additionalCovenants": [
+        "迅捷"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>整备区每有一名干员，使已激活的【卡西米尔】层数+2，【迅捷】层数+1"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>整备区每有一名干员，使已激活的【卡西米尔】层数+4，【迅捷】层数+2"
+          }
+        ]
+      }
+    },
+    {
+      "name": "瑰盐",
+      "iconPath": "icons/operators/瑰盐.png",
+      "tier": 2,
+      "coreCovenants": [
+        "伊比利亚"
+      ],
+      "additionalCovenants": [
+        "聚合"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>【伊比利亚】每叠加3层，本干员攻击力+1%"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>【伊比利亚】每叠加3层，本干员攻击力+2%"
+          }
+        ]
+      }
+    },
+    {
+      "name": "烈夏",
+      "iconPath": "icons/operators/烈夏.png",
+      "tier": 1,
+      "coreCovenants": [
+        "乌萨斯"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗开始时>使已激活的【乌萨斯】临时层数+4"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗开始时>使已激活的【乌萨斯】临时层数+8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "至简",
+      "iconPath": "icons/operators/至简.png",
+      "tier": 3,
+      "coreCovenants": [
+        "萨尔贡"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "购买价格为1"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "购买价格为1"
+          }
+        ]
+      }
+    },
+    {
+      "name": "陨星",
+      "iconPath": "icons/operators/陨星.png",
+      "tier": 1,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "迅捷",
+        "灵巧"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>每次开启技能时使已激活的【迅捷】【灵巧】层数+1（每回合至多叠加2层）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>每次开启技能时使已激活的【迅捷】【灵巧】层数+2（每回合至多叠加4层）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "机械师",
+      "iconPath": "icons/operators/机械师.png",
+      "tier": 6,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员",
+        "坚守"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "<进入休整期时>若同一行至少有三名干员，获得一名当前人数最多盟约的干员"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "<进入休整期时>获得一名当前人数最多盟约的干员"
+          }
+        ]
+      }
+    },
+    {
+      "name": "异客",
+      "iconPath": "icons/operators/异客.png",
+      "tier": 4,
+      "coreCovenants": [
+        "萨尔贡"
+      ],
+      "additionalCovenants": [
+        "奥术"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "<进入休整期时>获得1件“盟约之币”或“萨尔贡浓茶”，有小概率发现“拟态物质”"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "<进入休整期时>获得2件“盟约之币”或“萨尔贡浓茶”，有小概率发现“拟态物质”"
+          }
+        ]
+      }
+    },
+    {
+      "name": "塔露拉",
+      "iconPath": "icons/operators/塔露拉.png",
+      "tier": 6,
+      "coreCovenants": [
+        "乌萨斯"
+      ],
+      "additionalCovenants": [
+        "奥术",
+        "协防干员"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>【乌萨斯】盟约获得强化：击倒单位时叠加的临时层数提升至4层；在场6名不同【乌萨斯】干员时，提升至6层"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>【乌萨斯】盟约获得强化：击倒单位时叠加的临时层数提升至6层；在场6名不同【乌萨斯】干员时，提升至8层"
+          }
+        ]
+      }
+    },
+    {
+      "name": "真理",
+      "iconPath": "icons/operators/真理.png",
+      "tier": 2,
+      "coreCovenants": [
+        "乌萨斯"
+      ],
+      "additionalCovenants": [
+        "奥术"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "购买价格为1"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "购买价格为1"
+          }
+        ]
+      }
+    },
+    {
+      "name": "奥尔佳",
+      "iconPath": "icons/operators/奥尔佳.png",
+      "tier": 3,
+      "coreCovenants": [
+        "乌萨斯"
+      ],
+      "additionalCovenants": [
+        "灵巧"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "<获得时>获得一件乌萨斯呼吸器"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "<获得时>获得两件乌萨斯呼吸器"
+          }
+        ]
+      }
+    },
+    {
+      "name": "安洁莉娜",
+      "iconPath": "icons/operators/安洁莉娜.png",
+      "tier": 4,
+      "coreCovenants": [
+        "叙拉古"
+      ],
+      "additionalCovenants": [
+        "奇迹"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>本回合每进行过1次刷新，使已激活的【叙拉古】层数+2（每回合至多叠加8层），【奇迹】层数+1（每回合至多叠加4层）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>本回合每进行过1次刷新，使已激活的【叙拉古】层数+4（每回合至多叠加16层），【奇迹】层数+2（每回合至多叠加8层）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "夕",
+      "iconPath": "icons/operators/夕.png",
+      "tier": 6,
+      "coreCovenants": [
+        "炎"
+      ],
+      "additionalCovenants": [
+        "奥术"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>本回合每获得过一名干员，使已激活的【炎】【奥术】层数+2（每回合至多叠加24层）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>本回合每获得过一名干员，使已激活的【炎】【奥术】层数+4（每回合至多叠加48层）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "冻河",
+      "iconPath": "icons/operators/冻河.png",
+      "tier": 5,
+      "coreCovenants": [
+        "乌萨斯"
+      ],
+      "additionalCovenants": [
+        "迅捷"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>攻击范围内每有一名敌人被击倒使已激活的【乌萨斯】层数+1（每场战斗至多叠加16层），【迅捷】层数+1（每场战斗至多叠加8层）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>攻击范围内每有一名敌人被击倒使已激活的【乌萨斯】层数+2（每场战斗至多叠加32层），【迅捷】层数+2（每场战斗至多叠加16层）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "青枳",
+      "iconPath": "icons/operators/青枳.png",
+      "tier": 3,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "坚守",
+        "迅捷"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<进入休整期时>使自身及身后一格干员已激活的盟约层数+3"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<进入休整期时>使自身及身后一格干员已激活的盟约层数+6"
+          }
+        ]
+      }
+    },
+    {
+      "name": "铸铁",
+      "iconPath": "icons/operators/铸铁.png",
+      "tier": 2,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "突袭"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "售出价格为2"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "售出价格为4"
+          }
+        ]
+      }
+    },
+    {
+      "name": "华法琳",
+      "iconPath": "icons/operators/华法琳.png",
+      "tier": 4,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "灵巧",
+        "聚合"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗开始时>使身前一格干员获得特质“<开启技能时>使自身已激活的盟约层数+1（每回合至多叠加7层）”"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗开始时>使身前一格干员获得特质“<开启技能时>使自身已激活的盟约层数+2（每回合至多叠加14层）”"
+          }
+        ]
+      }
+    },
+    {
+      "name": "拉普兰德",
+      "iconPath": "icons/operators/拉普兰德.png",
+      "tier": 1,
+      "coreCovenants": [
+        "叙拉古"
+      ],
+      "additionalCovenants": [
+        "独行"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "单次叠加",
+            "traitDescription": "<获得时>【叙拉古】层数+3"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "单次叠加",
+            "traitDescription": "<获得时>【叙拉古】层数+6"
+          }
+        ]
+      }
+    },
+    {
+      "name": "蕾缪安",
+      "iconPath": "icons/operators/蕾缪安.png",
+      "tier": 6,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "精准",
+        "迅捷"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>【精准】【迅捷】每叠加5层，本干员攻击力+1%"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>【精准】【迅捷】每叠加5层，本干员攻击力+2%"
+          }
+        ]
+      }
+    },
+    {
+      "name": "星源",
+      "iconPath": "icons/operators/星源.png",
+      "tier": 2,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "助力",
+        "奇迹"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>使当前已激活且层数最多的盟约层数+2（此干员在整备区也生效）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>使当前已激活且层数最多的盟约层数+4（此干员在整备区也生效）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "寒檀",
+      "iconPath": "icons/operators/寒檀.png",
+      "tier": 4,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "远见"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时><休整期开始时>使已激活的【远见】层数+3"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时><休整期开始时>使已激活的【远见】层数+6"
+          }
+        ]
+      }
+    },
+    {
+      "name": "地灵",
+      "iconPath": "icons/operators/地灵.png",
+      "tier": 1,
+      "coreCovenants": [
+        "莱塔尼亚"
+      ],
+      "additionalCovenants": [
+        "独行"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>攻击范围内每有一名敌人被击倒，使已激活的【莱塔尼亚】层数+2（每回合至多叠加4层）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>攻击范围内每有一名敌人被击倒，使已激活的【莱塔尼亚】层数+4（每回合至多叠加8层）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "缪尔赛思",
+      "iconPath": "icons/operators/缪尔赛思.png",
+      "tier": 6,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "<获得时>获得一个“变形同构体” "
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "<获得时>获得两个“变形同构体” "
+          }
+        ]
+      }
+    },
+    {
+      "name": "阿米娅",
+      "iconPath": "icons/operators/阿米娅.png",
+      "tier": 5,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "奇迹"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>身前一格干员提升盟约层数时，每次提升的层数额外+1（不受叠层上限影响）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>身前一格干员提升盟约层数时，每次提升的层数额外+2（不受叠层上限影响）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "安哲拉",
+      "iconPath": "icons/operators/安哲拉.png",
+      "tier": 2,
+      "coreCovenants": [
+        "阿戈尔"
+      ],
+      "additionalCovenants": [
+        "助力"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>每击倒一名敌人或我方干员使已激活的【阿戈尔】【助力】层数+3（每回合至多叠加9层）"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<战斗中>每击倒一名敌人或我方干员使已激活的【阿戈尔】【助力】层数+6（每回合至多叠加18层）"
+          }
+        ]
+      }
+    },
+    {
+      "name": "帕拉斯",
+      "iconPath": "icons/operators/帕拉斯.png",
+      "tier": 6,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "灵巧",
+        "助力"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>使自身以及身前一格干员已激活的盟约层数+9"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>使自身以及身前一格干员已激活的盟约层数+18"
+          }
+        ]
+      }
+    },
+    {
+      "name": "暴躁铁皮",
+      "iconPath": "",
+      "tier": 5,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>攻击力和生命上限+60%"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>攻击力和生命上限+120%"
+          }
+        ]
+      },
+      "obtain": "策略「暴躁铁皮」第 1 回合赠送"
+    },
+    {
+      "name": "凯尔希",
+      "iconPath": "icons/operators/凯尔希.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "陈",
+      "iconPath": "icons/operators/陈.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [
+        "炎"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "煌",
+      "iconPath": "icons/operators/煌.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [
+        "炎"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "假日威龙陈",
+      "iconPath": "icons/operators/假日威龙陈.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [
+        "炎"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "予愿安洁莉娜",
+      "iconPath": "icons/operators/予愿安洁莉娜.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [
+        "叙拉古"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "焰影苇草",
+      "iconPath": "icons/operators/焰影苇草.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "百炼嘉维尔",
+      "iconPath": "icons/operators/百炼嘉维尔.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [
+        "萨尔贡"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "缄默德克萨斯",
+      "iconPath": "icons/operators/缄默德克萨斯.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [
+        "叙拉古"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "麒麟R夜刀",
+      "iconPath": "icons/operators/麒麟R夜刀.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "圣约送葬人",
+      "iconPath": "icons/operators/圣约送葬人.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "琳琅诗怀雅",
+      "iconPath": "icons/operators/琳琅诗怀雅.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [
+        "炎"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "维什戴尔",
+      "iconPath": "icons/operators/维什戴尔.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "能天使",
+      "iconPath": "icons/operators/能天使.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "新约能天使",
+      "iconPath": "icons/operators/新约能天使.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "司霆惊蛰",
+      "iconPath": "icons/operators/司霆惊蛰.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [
+        "炎"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "斩业星熊",
+      "iconPath": "icons/operators/斩业星熊.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [
+        "炎"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "焰狐龙梓兰",
+      "iconPath": "icons/operators/焰狐龙梓兰.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "赤刃明霄陈",
+      "iconPath": "icons/operators/赤刃明霄陈.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [
+        "炎"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "凯尔希·思衡托",
+      "iconPath": "icons/operators/凯尔希·思衡托.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "推进之王",
+      "iconPath": "icons/operators/推进之王.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [
+        "维多利亚"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "伊芙利特",
+      "iconPath": "icons/operators/伊芙利特.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "星熊",
+      "iconPath": "icons/operators/星熊.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [
+        "炎"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "闪灵",
+      "iconPath": "icons/operators/闪灵.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "弑君者",
+      "iconPath": "icons/operators/弑君者.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [
+        "叙拉古"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "银灰",
+      "iconPath": "icons/operators/银灰.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [
+        "谢拉格"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "早露",
+      "iconPath": "icons/operators/早露.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [
+        "乌萨斯"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "提丰",
+      "iconPath": "icons/operators/提丰.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "刻俄柏",
+      "iconPath": "icons/operators/刻俄柏.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "年",
+      "iconPath": "icons/operators/年.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [
+        "炎"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "令",
+      "iconPath": "icons/operators/令.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [
+        "炎"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "重岳",
+      "iconPath": "icons/operators/重岳.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [
+        "炎"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "望",
+      "iconPath": "icons/operators/望.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [
+        "炎"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "莫斯提马",
+      "iconPath": "icons/operators/莫斯提马.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "风笛",
+      "iconPath": "icons/operators/风笛.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [
+        "维多利亚"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "阿",
+      "iconPath": "icons/operators/阿.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [
+        "炎"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "塑心",
+      "iconPath": "icons/operators/塑心.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "麦哲伦",
+      "iconPath": "icons/operators/麦哲伦.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "傀影",
+      "iconPath": "icons/operators/傀影.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [
+        "维多利亚"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "菲亚梅塔",
+      "iconPath": "icons/operators/菲亚梅塔.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "泥岩",
+      "iconPath": "icons/operators/泥岩.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "黑",
+      "iconPath": "icons/operators/黑.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "嵯峨",
+      "iconPath": "icons/operators/嵯峨.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "澄闪",
+      "iconPath": "icons/operators/澄闪.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [
+        "维多利亚"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "止颂",
+      "iconPath": "icons/operators/止颂.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [
+        "莱塔尼亚"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "号角",
+      "iconPath": "icons/operators/号角.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [
+        "维多利亚"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "多萝西",
+      "iconPath": "icons/operators/多萝西.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "缇缇",
+      "iconPath": "icons/operators/缇缇.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [
+        "萨尔贡"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "林",
+      "iconPath": "icons/operators/林.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [
+        "炎"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "伊内丝",
+      "iconPath": "icons/operators/伊内丝.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "莱伊",
+      "iconPath": "icons/operators/莱伊.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "左乐",
+      "iconPath": "icons/operators/左乐.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [
+        "炎"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "艾拉",
+      "iconPath": "icons/operators/艾拉.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "阿斯卡纶",
+      "iconPath": "icons/operators/阿斯卡纶.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "娜仁图亚",
+      "iconPath": "icons/operators/娜仁图亚.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [
+        "萨尔贡"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "玛露西尔",
+      "iconPath": "icons/operators/玛露西尔.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "丰川祥子",
+      "iconPath": "icons/operators/丰川祥子.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "信仰搅拌机",
+      "iconPath": "icons/operators/信仰搅拌机.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "电弧",
+      "iconPath": "icons/operators/电弧.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [
+        "乌萨斯"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "娜斯提",
+      "iconPath": "icons/operators/娜斯提.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "结城理",
+      "iconPath": "icons/operators/结城理.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "谬因",
+      "iconPath": "icons/operators/谬因.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "珊比",
+      "iconPath": "icons/operators/珊比.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "国度",
+      "iconPath": "icons/operators/国度.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [
+        "乌萨斯"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "死芒",
+      "iconPath": "icons/operators/死芒.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "灰烬",
+      "iconPath": "icons/operators/灰烬.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "琴柳",
+      "iconPath": "icons/operators/琴柳.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [
+        "维多利亚"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "郁金香",
+      "iconPath": "icons/operators/郁金香.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "Sharp",
+      "iconPath": "icons/operators/Sharp.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "Mechanist",
+      "iconPath": "icons/operators/Mechanist.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "Stormeye",
+      "iconPath": "icons/operators/Stormeye.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "Pith",
+      "iconPath": "icons/operators/Pith.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "Touch",
+      "iconPath": "icons/operators/Touch.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "Raidian",
+      "iconPath": "icons/operators/Raidian.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "Misery",
+      "iconPath": "icons/operators/Misery.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "领主·Sharp",
+      "iconPath": "icons/operators/领主·Sharp.png",
+      "tier": 5,
+      "diy": true,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": []
+      },
+      "elite": {
+        "traits": []
+      }
+    },
+    {
+      "name": "Pith（优等生）",
+      "iconPath": "icons/operators/Pith（优等生）.png",
+      "tier": 3,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "调和"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>攻击力和生命上限+20%"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "作战能力",
+            "traitDescription": "<战斗中>攻击力和生命上限+40%"
+          }
+        ]
+      },
+      "obtain": "策略「优等生」第 1 回合赠送"
+    },
+    {
+      "name": "截云",
+      "iconPath": "icons/operators/截云.png",
+      "tier": 2,
+      "coreCovenants": [
+        "炎"
+      ],
+      "additionalCovenants": [
+        "精准"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "单次叠加",
+            "traitDescription": "<获得时>获得等同于当前调度中心等级的【炎】层数"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "单次叠加",
+            "traitDescription": "<获得时>获得等同于当前调度中心等级两倍的【炎】层数"
+          }
+        ]
+      }
+    },
+    {
+      "name": "诗怀雅",
+      "iconPath": "icons/operators/诗怀雅.png",
+      "tier": 3,
+      "coreCovenants": [
+        "炎"
+      ],
+      "additionalCovenants": [],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "<获得时>获得一枚“盟约之币”"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "整备能力",
+            "traitDescription": "<获得时>获得两枚“盟约之币”"
+          }
+        ]
+      }
+    },
+    {
+      "name": "镜匠",
+      "iconPath": "icons/operators/镜匠.png",
+      "tier": 1,
+      "coreCovenants": [],
+      "additionalCovenants": [
+        "协防干员"
+      ],
+      "normal": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>使已激活的附加盟约层数+1"
+          }
+        ]
+      },
+      "elite": {
+        "traits": [
+          {
+            "traitType": "持续叠加",
+            "traitDescription": "<休整期结束时>使已激活的附加盟约层数+1（此干员在整备区也生效）"
+          }
+        ]
+      }
+    }
+  ]
+}

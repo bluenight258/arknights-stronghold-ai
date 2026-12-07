@@ -1,0 +1,211 @@
+{
+  "interface_version": 2,
+  "name": "StrongholdMAA",
+  "label": "卫戍协议 · MAA原生强化学习助手",
+  "version": "v1.0.0",
+  "url": "https://github.com/MaaXYZ/MFAAvalonia",
+  "controller": [
+    {
+      "name": "MuMu / 安卓模拟器 (ADB + EmulatorExtras)",
+      "type": "Adb",
+      "adb": {
+        "screencap": "EmulatorExtras",
+        "input": "EmulatorExtras",
+        "config": {}
+      }
+    },
+    {
+      "name": "PC 官服桌面端 (Win32)",
+      "type": "Win32",
+      "win32": {
+        "class_regex": "UnityWndClass",
+        "window_regex": "明日方舟",
+        "screencap": "FramePool",
+        "mouse": "Seize",
+        "keyboard": "Seize"
+      }
+    }
+  ],
+  "resource": [
+    {
+      "name": "卫戍协议标准资源",
+      "path": [
+        "{PROJECT_DIR}/resource/base"
+      ]
+    }
+  ],
+  "agent": {
+    "child_exec": "python",
+    "child_args": [
+      "-X",
+      "utf8",
+      "{PROJECT_DIR}/agent/main.py"
+    ]
+  },
+  "task": [
+    {
+      "name": "全自动卫戍协议（AI 运营 + 原生摆位）",
+      "entry": "Stronghold_AutoPlay",
+      "option": [
+        "决策大脑",
+        "买卖牌操作模式",
+        "执行模式",
+        "自动点击准备就绪"
+      ],
+      "doc": "自动监测每回合休整期 → 原生高速识图 + 满手牌防呆 → 本地 V7(1227/56) / V6 ONNX 强化学习模型决策 → MAA 原生触控/快捷键完成买卡、升本、刷店、卖牌、穿装备与逐格部署定朝向（适配 2.8.01）。"
+    },
+    {
+      "name": "单回合休整辅助（摆完不自动开打）",
+      "entry": "Stronghold_SingleRestTurn",
+      "option": [
+        "决策大脑",
+        "买卖牌操作模式",
+        "执行模式"
+      ],
+      "doc": "仅接管当前这一个休整回合，买牌、穿装并把阵型摆好后自动停止，交由博士人工复核后手动点就绪。"
+    },
+    {
+      "name": "画面与坐标一键自检（不触控游戏）",
+      "entry": "Stronghold_ScreenSelfCheck",
+      "doc": "读取当前画面并输出回合、资金、等级、商店6张卡与棋盘投影校验结果，不点击任何按钮。"
+    }
+  ],
+  "option": {
+    "决策大脑": {
+      "default_case": "V7 强化学习 ONNX 模型（1227/56逐格 · 兼容V6/无模型回退纯规则）",
+      "cases": [
+        {
+          "name": "V7 强化学习 ONNX 模型（1227/56逐格 · 兼容V6/无模型回退纯规则）",
+          "pipeline_override": {
+            "Stronghold_ExecuteRestTurn": {
+              "custom_action_param": {
+                "brain": "onnx",
+                "model_path": "models/best.onnx"
+              }
+            },
+            "Stronghold_ExecuteSingleTurn": {
+              "custom_action_param": {
+                "brain": "onnx",
+                "model_path": "models/best.onnx",
+                "auto_ready": false
+              }
+            }
+          }
+        },
+        {
+          "name": "纯规则专家引擎（全十阵营 · 免 ONNX 模型）",
+          "pipeline_override": {
+            "Stronghold_ExecuteRestTurn": {
+              "custom_action_param": {
+                "brain": "rule",
+                "model_path": "rule:auto"
+              }
+            },
+            "Stronghold_ExecuteSingleTurn": {
+              "custom_action_param": {
+                "brain": "rule",
+                "model_path": "rule:auto",
+                "auto_ready": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "买卖牌操作模式": {
+      "default_case": "快捷键极速模式（D刷店 / X卖牌，模拟器自动回退触控）",
+      "cases": [
+        {
+          "name": "快捷键极速模式（D刷店 / X卖牌，模拟器自动回退触控）",
+          "pipeline_override": {
+            "Stronghold_ExecuteRestTurn": {
+              "custom_action_param": {
+                "prefer_hotkeys": true
+              }
+            },
+            "Stronghold_ExecuteSingleTurn": {
+              "custom_action_param": {
+                "prefer_hotkeys": true
+              }
+            }
+          }
+        },
+        {
+          "name": "纯触控拖拽模式（点击刷新 / 拖拽出售）",
+          "pipeline_override": {
+            "Stronghold_ExecuteRestTurn": {
+              "custom_action_param": {
+                "prefer_hotkeys": false
+              }
+            },
+            "Stronghold_ExecuteSingleTurn": {
+              "custom_action_param": {
+                "prefer_hotkeys": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "执行模式": {
+      "default_case": "实机操作模式",
+      "cases": [
+        {
+          "name": "实机操作模式",
+          "pipeline_override": {
+            "Stronghold_ExecuteRestTurn": {
+              "custom_action_param": {
+                "dry_run": false
+              }
+            },
+            "Stronghold_ExecuteSingleTurn": {
+              "custom_action_param": {
+                "dry_run": false
+              }
+            }
+          }
+        },
+        {
+          "name": "演练预览模式（仅识图与打印操作，不触控）",
+          "pipeline_override": {
+            "Stronghold_ExecuteRestTurn": {
+              "custom_action_param": {
+                "dry_run": true
+              }
+            },
+            "Stronghold_ExecuteSingleTurn": {
+              "custom_action_param": {
+                "dry_run": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "自动点击准备就绪": {
+      "default_case": "开启（休整完自动开打）",
+      "cases": [
+        {
+          "name": "开启（休整完自动开打）",
+          "pipeline_override": {
+            "Stronghold_ExecuteRestTurn": {
+              "custom_action_param": {
+                "auto_ready": true
+              }
+            }
+          }
+        },
+        {
+          "name": "关闭（摆完阵等待手动开打）",
+          "pipeline_override": {
+            "Stronghold_ExecuteRestTurn": {
+              "custom_action_param": {
+                "auto_ready": false
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}
