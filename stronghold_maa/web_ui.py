@@ -35,6 +35,203 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 
+def _read_pb_varint_from_stream(stream: Any) -> int | None:
+    """从二进制文件流读取一个 Protobuf base-128 varint（零拷贝、流式定位）。"""
+    shift = 0
+    val = 0
+    while True:
+        b = stream.read(1)
+        if not b:
+            return None
+        byte = b[0]
+        val |= (byte & 0x7F) << shift
+        if not (byte & 0x80):
+            return val
+        shift += 7
+        if shift > 70:
+            raise ValueError("ONNX protobuf varint 溢出")
+
+
+def _skip_pb_field_in_stream(stream: Any, wire_type: int, limit: int) -> None:
+    """在文件流中直接 seek 跳过不需要的 Protobuf 字段（跳过几十 MB 权重张量不入内存）。"""
+    if wire_type == 0:
+        if _read_pb_varint_from_stream(stream) is None:
+            raise ValueError("ONNX protobuf varint 意外结束")
+    elif wire_type == 1:
+        stream.seek(8, os.SEEK_CUR)
+    elif wire_type == 2:
+        ln = _read_pb_varint_from_stream(stream)
+        if ln is None or ln < 0:
+            raise ValueError("ONNX protobuf length 字段无效")
+        stream.seek(ln, os.SEEK_CUR)
+    elif wire_type == 5:
+        stream.seek(4, os.SEEK_CUR)
+    else:
+        raise ValueError(f"不支持的 ONNX protobuf wire_type={wire_type}")
+    if stream.tell() > limit:
+        raise ValueError("ONNX protobuf 字段越界")
+
+
+def _iter_pb_fields_bytes(data: bytes):
+    """遍历小型内存 Protobuf 片段中的 (field_number, wire_type, value)。"""
+    idx = 0
+    n = len(data)
+    while idx < n:
+        shift = 0
+        tag = 0
+        while True:
+            if idx >= n:
+                return
+            byte = data[idx]
+            idx += 1
+            tag |= (byte & 0x7F) << shift
+            if not (byte & 0x80):
+                break
+            shift += 7
+            if shift > 70:
+                raise ValueError("ONNX protobuf tag 溢出")
+        fn, wt = tag >> 3, tag & 7
+        if wt == 0:
+            shift = 0
+            val = 0
+            while True:
+                if idx >= n:
+                    raise ValueError("ONNX protobuf varint 截断")
+                byte = data[idx]
+                idx += 1
+                val |= (byte & 0x7F) << shift
+                if not (byte & 0x80):
+                    break
+                shift += 7
+                if shift > 70:
+                    raise ValueError("ONNX protobuf varint 溢出")
+            yield fn, wt, val
+        elif wt == 1:
+            if idx + 8 > n:
+                raise ValueError("ONNX protobuf fixed64 截断")
+            yield fn, wt, data[idx : idx + 8]
+            idx += 8
+        elif wt == 2:
+            shift = 0
+            ln = 0
+            while True:
+                if idx >= n:
+                    raise ValueError("ONNX protobuf len 截断")
+                byte = data[idx]
+                idx += 1
+                ln |= (byte & 0x7F) << shift
+                if not (byte & 0x80):
+                    break
+                shift += 7
+                if shift > 70:
+                    raise ValueError("ONNX protobuf len 溢出")
+            if idx + ln > n:
+                raise ValueError("ONNX protobuf bytes 截断")
+            yield fn, wt, data[idx : idx + ln]
+            idx += ln
+        elif wt == 5:
+            if idx + 4 > n:
+                raise ValueError("ONNX protobuf fixed32 截断")
+            yield fn, wt, data[idx : idx + 4]
+            idx += 4
+        else:
+            raise ValueError(f"不支持的 ONNX protobuf wire_type={wt}")
+
+
+def _parse_onnx_value_info_dims(data: bytes) -> tuple[str, list[int | None]]:
+    """解析 ONNX ValueInfoProto，提取输入张量名与各维整数大小（动态维为 None）。"""
+    name = ""
+    dims: list[int | None] = []
+    for fn, wt, val in _iter_pb_fields_bytes(data):
+        if fn == 1 and wt == 2:
+            name = val.decode("utf-8", errors="replace")
+        elif fn == 2 and wt == 2:  # TypeProto
+            for tfn, twt, tval in _iter_pb_fields_bytes(val):
+                if tfn == 1 and twt == 2:  # TypeProto.Tensor
+                    for sfn, swt, sval in _iter_pb_fields_bytes(tval):
+                        if sfn == 2 and swt == 2:  # TensorShapeProto
+                            for dfn, dwt, dval in _iter_pb_fields_bytes(sval):
+                                if dfn == 1 and dwt == 2:  # Dimension
+                                    dim_v: int | None = None
+                                    for vfn, vwt, vval in _iter_pb_fields_bytes(dval):
+                                        if vfn == 1 and vwt == 0:
+                                            dim_v = int(vval)
+                                    dims.append(dim_v)
+    return name, dims
+
+
+def _read_onnx_input_dims_fast(model_path: Path) -> tuple[int, int]:
+    """
+    流式读取 ONNX 文件头中的前 2 个真实输入张量第 2 维 (obs_dim, num_actions)。
+    通过 seek 直接跳过所有 TensorProto 权重数据，避免启动时把 1 GB+ 模型权重读入内存。
+    失败或解析为空时返回 (0, 0)，由调用方安全回退至 onnxruntime 探测。
+    """
+    sz = model_path.stat().st_size
+    if sz <= 0:
+        return 0, 0
+    inputs: list[tuple[str, list[int | None]]] = []
+    init_names: set[str] = set()
+    with model_path.open("rb") as f:
+        while f.tell() < sz:
+            tag = _read_pb_varint_from_stream(f)
+            if tag is None:
+                break
+            fn, wt = tag >> 3, tag & 7
+            if fn == 7 and wt == 2:  # ModelProto.graph
+                g_len = _read_pb_varint_from_stream(f)
+                if g_len is None or g_len < 0:
+                    return 0, 0
+                g_end = f.tell() + g_len
+                if g_end > sz:
+                    return 0, 0
+                while f.tell() < g_end:
+                    gtag = _read_pb_varint_from_stream(f)
+                    if gtag is None:
+                        break
+                    gfn, gwt = gtag >> 3, gtag & 7
+                    if gfn == 11 and gwt == 2:  # GraphProto.input
+                        ilen = _read_pb_varint_from_stream(f)
+                        if ilen is None or ilen < 0 or ilen > 65536:
+                            return 0, 0
+                        inputs.append(_parse_onnx_value_info_dims(f.read(ilen)))
+                    elif gfn == 5 and gwt == 2:  # GraphProto.initializer（仅取 name，seek 跳过权重）
+                        tlen = _read_pb_varint_from_stream(f)
+                        if tlen is None or tlen < 0:
+                            return 0, 0
+                        tend = f.tell() + tlen
+                        if tend > g_end:
+                            return 0, 0
+                        while f.tell() < tend:
+                            ttag = _read_pb_varint_from_stream(f)
+                            if ttag is None:
+                                break
+                            tfn, twt = ttag >> 3, ttag & 7
+                            if tfn == 8 and twt == 2:  # TensorProto.name
+                                nlen = _read_pb_varint_from_stream(f)
+                                if nlen is None or nlen < 0 or nlen > 4096:
+                                    return 0, 0
+                                init_names.add(f.read(nlen).decode("utf-8", errors="replace"))
+                            else:
+                                _skip_pb_field_in_stream(f, twt, tend)
+                    else:
+                        _skip_pb_field_in_stream(f, gwt, g_end)
+                break
+            else:
+                _skip_pb_field_in_stream(f, wt, sz)
+    real_inputs = [(nm, dm) for nm, dm in inputs if nm not in init_names]
+    obs_dim = (
+        int(real_inputs[0][1][1])
+        if (len(real_inputs) >= 1 and len(real_inputs[0][1]) >= 2 and isinstance(real_inputs[0][1][1], int))
+        else 0
+    )
+    num_actions = (
+        int(real_inputs[1][1][1])
+        if (len(real_inputs) >= 2 and len(real_inputs[1][1]) >= 2 and isinstance(real_inputs[1][1][1], int))
+        else 0
+    )
+    return obs_dim, num_actions
+
+
 class _WindowsJobGuard:
     """Windows 内核级 Job Object：只要 web_ui.py 退出或黑窗被叉掉，系统自动瞬间销毁所有关联子进程，彻底杜绝僵尸残留！"""
 
@@ -1038,27 +1235,13 @@ class StrongholdWebController:
         obs_dim = 0
         num_actions = 0
         try:
-            import onnxruntime as ort
-
-            sess_opts = ort.SessionOptions()
-            sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
-            sess_opts.intra_op_num_threads = 1
-            sess_opts.inter_op_num_threads = 1
-            sess_opts.enable_mem_pattern = False
-            sess_opts.enable_cpu_mem_arena = False
-            try:
-                sess = ort.InferenceSession(str(mp), sess_options=sess_opts, providers=["CPUExecutionProvider"])
-            except Exception:
-                sess = ort.InferenceSession(mp.read_bytes(), sess_options=sess_opts, providers=["CPUExecutionProvider"])
-            ish = sess.get_inputs()[0].shape
-            if len(ish) >= 2 and isinstance(ish[1], int):
-                obs_dim = int(ish[1])
-            if len(sess.get_inputs()) > 1:
-                msh = sess.get_inputs()[1].shape
-                if len(msh) >= 2 and isinstance(msh[1], int):
-                    num_actions = int(msh[1])
+            obs_dim, num_actions = _read_onnx_input_dims_fast(mp)
         except Exception:
-            pass
+            obs_dim = 0
+            num_actions = 0
+        if obs_dim <= 0:
+            sess = None
+            raw_bytes = None
         if obs_dim == 1227:
             arch = "V7 逐格选位 77-Token (1227维/56动作)"
         elif obs_dim == 879:

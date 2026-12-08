@@ -19,12 +19,27 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-# 仅在离屏/无头自检模式才附加 --disable-gpu；正常 Windows 桌面窗口保留 GPU 合成，避免 QtWebEngine 原生弹窗/下拉框失效
+# 仅在离屏/无头自检或显式 --software-gpu / STRONGHOLD_SOFTWARE_GPU=1 时附加 --disable-gpu；
+# 正常 Windows 桌面窗口保留基础 GPU 合成（避免 QtWebEngine 原生弹窗失效），
+# 同时关闭 GPU 光栅化与冗余显存缓冲，防止高刷屏（如 240Hz）下 Chromium 持续占用核显 3D 与共享显存。
 _is_offscreen_or_headless = (
     os.environ.get("QT_QPA_PLATFORM", "").strip().lower() == "offscreen"
     or "--headless" in sys.argv
 )
-_default_chromium_flags = "--no-sandbox --disable-gpu" if _is_offscreen_or_headless else "--no-sandbox"
+_want_software_gpu = (
+    "--software-gpu" in sys.argv
+    or os.environ.get("STRONGHOLD_SOFTWARE_GPU", "").strip().lower() in ("1", "true", "yes", "on")
+)
+if _is_offscreen_or_headless or _want_software_gpu:
+    _default_chromium_flags = "--no-sandbox --disable-gpu"
+else:
+    _default_chromium_flags = (
+        "--no-sandbox"
+        " --disable-gpu-rasterization"
+        " --disable-gpu-memory-buffer-video-frames"
+        " --disable-features=BackForwardCache"
+        " --renderer-process-limit=1"
+    )
 os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", _default_chromium_flags)
 
 _ROOT = Path(__file__).resolve().parent
@@ -41,6 +56,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--port", type=int, default=8765, help="本地内嵌服务监听端口（0 表示自动分配空闲端口）")
     parser.add_argument("--headless", action="store_true", help="无头自检模式：启动并验证服务与组件后立即安全退出")
     parser.add_argument("--no-auto-open", action="store_true", help="不弹出外部系统浏览器（桌面窗口仍内嵌加载控制台）")
+    parser.add_argument("--software-gpu", action="store_true", help="强制禁用 QtWebEngine GPU 合成（纯软件渲染，核显占用彻底归零）")
     return parser
 
 
@@ -139,7 +155,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_headless_check(server, args.host, actual_port, srv_thread)
 
     try:
-        from PySide6.QtCore import QUrl
+        from PySide6.QtCore import QEvent, QUrl
+        from PySide6.QtWebEngineCore import QWebEnginePage
         from PySide6.QtWebEngineWidgets import QWebEngineView
         from PySide6.QtWidgets import QApplication, QMainWindow
     except Exception as exc:
@@ -155,11 +172,54 @@ def main(argv: list[str] | None = None) -> int:
         def __init__(self) -> None:
             super().__init__()
             self._cleaned_up = False
+            self._page_frozen = False
             self.setWindowTitle("PRTS // 卫戍协议 V7 实机战术控制台 · StrongholdMAA")
             self.resize(1380, 900)
             self.view = QWebEngineView(self)
             self.setCentralWidget(self.view)
             self.view.load(QUrl(url))
+
+        def _set_page_frozen(self, frozen: bool) -> None:
+            """最小化/隐藏时冻结 QtWebEngine 渲染生命周期（不影响后台 HTTP 服务与 run_live 托管）。"""
+            if self._cleaned_up or frozen == self._page_frozen:
+                return
+            view = getattr(self, "view", None)
+            if view is None:
+                return
+            self._page_frozen = frozen
+            try:
+                page = view.page()
+                if frozen:
+                    # Chromium 要求页面不可见后才能进入 Frozen 状态
+                    view.setVisible(False)
+                    if page is not None and hasattr(page, "setLifecycleState"):
+                        page.setLifecycleState(QWebEnginePage.LifecycleState.Frozen)
+                else:
+                    if page is not None and hasattr(page, "setLifecycleState"):
+                        page.setLifecycleState(QWebEnginePage.LifecycleState.Active)
+                    view.setVisible(True)
+            except Exception:
+                try:
+                    view.setVisible(not frozen)
+                except Exception:
+                    pass
+
+        def changeEvent(self, event: Any) -> None:
+            try:
+                if event is not None and event.type() == QEvent.Type.WindowStateChange:
+                    self._set_page_frozen(bool(self.isMinimized()))
+            except Exception:
+                pass
+            super().changeEvent(event)
+
+        def hideEvent(self, event: Any) -> None:
+            self._set_page_frozen(True)
+            super().hideEvent(event)
+
+        def showEvent(self, event: Any) -> None:
+            super().showEvent(event)
+            if not self.isMinimized():
+                self._set_page_frozen(False)
 
         def cleanup_and_stop(self) -> None:
             if self._cleaned_up:
@@ -168,6 +228,12 @@ def main(argv: list[str] | None = None) -> int:
             _shutdown_server_safely(server, srv_thread)
             try:
                 if getattr(self, "view", None) is not None:
+                    page = self.view.page()
+                    if self._page_frozen and page is not None and hasattr(page, "setLifecycleState"):
+                        try:
+                            page.setLifecycleState(QWebEnginePage.LifecycleState.Active)
+                        except Exception:
+                            pass
                     self.view.stop()
                     self.view.setPage(None)
                     self.view.deleteLater()

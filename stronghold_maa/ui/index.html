@@ -149,8 +149,8 @@
       justify-content: space-between;
       gap: 16px;
       padding: 0 20px;
-      background: rgba(15, 19, 26, 0.88);
-      backdrop-filter: blur(14px) saturate(140%);
+      background: #0f131a;
+      backdrop-filter: none;
       border-bottom: 1px solid var(--line);
     }
 
@@ -312,14 +312,9 @@
     }
     .dot.running {
       background: var(--ok);
-      box-shadow: 0 0 0 3px rgba(38, 185, 132, 0.22);
-      animation: statusPulse 1.8s ease-in-out infinite;
+      box-shadow: 0 0 0 3px rgba(38, 185, 132, 0.28);
     }
     .dot.stopping { background: var(--amber); }
-    @keyframes statusPulse {
-      0%, 100% { opacity: 1; }
-      50% { opacity: 0.45; }
-    }
 
     /* role="tabpanel" 自身零边距/零边框/零背景，保证 hidden="until-found" 彻底折叠 */
     .tab-panel-shell {
@@ -1102,19 +1097,14 @@
     }
     .route-path-line {
       fill: none;
-      stroke: rgba(230, 162, 60, 0.55);
+      stroke: rgba(230, 162, 60, 0.58);
       stroke-width: 1.8;
       stroke-dasharray: 6 7;
       stroke-linecap: round;
       stroke-linejoin: round;
-      animation: routeFlow 2.6s linear infinite;
     }
     .route-path-line.alt {
-      stroke: rgba(34, 193, 220, 0.46);
-    }
-    @keyframes routeFlow {
-      from { stroke-dashoffset: 26; }
-      to { stroke-dashoffset: 0; }
+      stroke: rgba(34, 193, 220, 0.50);
     }
 
     /* 7×4 战术棋盘网格（#memBoardGrid 与 #presetBoardGrid 共用精致底盘） */
@@ -2661,14 +2651,14 @@
       padding: 9px 16px;
       border-radius: 999px;
       border: 1px solid var(--accent-line);
-      background: rgba(19, 24, 32, 0.94);
+      background: #131820;
       color: #9ef0ff;
       font-family: inherit;
       font-size: 12.5px;
       font-weight: 700;
       cursor: pointer;
       box-shadow: 0 10px 28px rgba(0, 0, 0, 0.52);
-      backdrop-filter: blur(8px);
+      backdrop-filter: none;
       opacity: 0;
       transform: translateY(10px);
       pointer-events: none;
