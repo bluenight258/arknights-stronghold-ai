@@ -417,32 +417,6 @@ class StrongholdAgentController:
         preset_path: Path | None = None,
     ):
         self.data_dir = data_dir or resolve_data_dir()
-        self.geo = StrongholdGeometry(self.data_dir)
-        self.vision = StrongholdVision(self.geo, self.data_dir)
-        self._brains: dict[tuple[str, str, str], OnnxStrongholdBrain] = {}
-        self._active_brain: OnnxStrongholdBrain | None = None
-        self.match_banned_core: set[str] = set()
-        self.match_banned_add: set[str] = set()
-        self.match_strategy_id: str | None = None
-        self._unavailable_strategies: set[str] = set()
-        self.match_map_id: str | None = None
-        self._manual_map_id: str | None = None
-        self.match_layers: dict[str, int] = {}
-        self.avoid_covenants: set[str] = set(DEFAULT_AVOID_COVENANTS)
-        # 追踪实机买进整备区的真实槽位（利用 find_hand_change_slot 定位，避免盲拖 0,1,2 串位）
-        self.live_bench_slots: list[tuple[int, str]] = []
-        self.live_bench_meta: dict[int, dict[str, Any]] = {}
-        # 跨回合记住本局已成功落子的棋盘格及对应干员名与详细元数据（用于精准避让占位、满员换人与近远程地形匹配！）
-        self.occupied_board_cells: set[tuple[int, int]] = set()
-        # 实机地形自学习：按近战/远程分别记录本局确认弹回的障碍/非法格（新局或换图自动清空，防重复撞箱）
-        self._match_blocked_melee_cells: set[tuple[int, int]] = set()
-        self._match_blocked_ranged_cells: set[tuple[int, int]] = set()
-        self.board_unit_records: dict[tuple[int, int], str] = {}
-        self.board_unit_meta: dict[tuple[int, int], dict[str, Any]] = {}
-        self.unit_equipped_items: dict[str, list[str]] = {}
-        self._swaps_done_by_round: dict[int, int] = {}
-        self._last_turn_round: int = 0
-        self._last_observed_ocr_round: int = 0
         self._preview_path: Path = preview_path or (_PROJECT_DIR / "debug" / "last_self_check.png")
         self._state_path: Path = state_path or (
             (preview_path.parent / "ai_memory_state.json")
@@ -460,6 +434,39 @@ class StrongholdAgentController:
             if any(x is not None for x in (preview_path, control_path, state_path, override_path))
             else (_PROJECT_DIR / "presets" / "custom_presets.json")
         )
+        self._roi_path: Path = (
+            (self._preset_path.parent / "roi_overrides.json")
+            if any(x is not None for x in (preview_path, control_path, state_path, override_path, preset_path))
+            else (_PROJECT_DIR / "presets" / "roi_overrides.json")
+        )
+        self.geo = StrongholdGeometry(self.data_dir, roi_config_path=self._roi_path)
+        self.vision = StrongholdVision(self.geo, self.data_dir)
+        self._brains: dict[tuple[str, str, str], OnnxStrongholdBrain] = {}
+        self._active_brain: OnnxStrongholdBrain | None = None
+        self.match_banned_core: set[str] = set()
+        self.match_banned_add: set[str] = set()
+        self.match_strategy_id: str | None = None
+        self._unavailable_strategies: set[str] = set()
+        self.match_map_id: str | None = None
+        self._manual_map_id: str | None = None
+        self._map_vote_counts: dict[str, int] = {}
+        self.match_layers: dict[str, int] = {}
+        self.avoid_covenants: set[str] = set(DEFAULT_AVOID_COVENANTS)
+        # 追踪实机买进整备区的真实槽位（利用 find_hand_change_slot 定位，避免盲拖 0,1,2 串位）
+        self.live_bench_slots: list[tuple[int, str]] = []
+        self.live_bench_meta: dict[int, dict[str, Any]] = {}
+        # 跨回合记住本局已成功落子的棋盘格及对应干员名与详细元数据（用于精准避让占位、满员换人与近远程地形匹配！）
+        self.occupied_board_cells: set[tuple[int, int]] = set()
+        # 实机地形自学习：按近战/远程分别记录本局确认弹回的障碍/非法格（新局或换图自动清空，防重复撞箱）
+        self._match_blocked_melee_cells: set[tuple[int, int]] = set()
+        self._match_blocked_ranged_cells: set[tuple[int, int]] = set()
+        self.board_unit_records: dict[tuple[int, int], str] = {}
+        self.board_unit_meta: dict[tuple[int, int], dict[str, Any]] = {}
+        self._board_empty_fail_rounds: dict[tuple[int, int], set[int]] = {}
+        self.unit_equipped_items: dict[str, list[str]] = {}
+        self._swaps_done_by_round: dict[int, int] = {}
+        self._last_turn_round: int = 0
+        self._last_observed_ocr_round: int = 0
         self._preset_reader = PresetStoreReader(self._preset_path)
         self._last_preview_ts: float = 0.0
         self._last_state_dump_ts: float = 0.0
@@ -472,6 +479,7 @@ class StrongholdAgentController:
         self._shop_inspect_status: dict[int, str] = {}
         self._equip_inspect_status: dict[int, str] = {}
         self._last_equip_readings: list[EquipSlotReading] = []
+        self._last_equip_readings_expanded: bool | None = None
         self._last_bench_readings: list[BenchSlotReading] = []
         self._inspected_board_sig: dict[tuple[int, int], tuple[Any, ...]] = {}
         self._pending_brain_override: dict[str, Any] | None = None
@@ -518,6 +526,9 @@ class StrongholdAgentController:
         kd = str(kind or "auto").strip().lower()
         if kd == "equipment" or (kd != "operator" and op_spec is None and eq_spec is not None):
             if eq_spec is not None:
+                raw_eq_price = int(getattr(eq_spec, "price", 0) or 0)
+                if raw_eq_price > 0:
+                    return raw_eq_price
                 tier = int(getattr(eq_spec, "tier", 1) or 1)
                 return int(EQ_PRICE_BY_TIER.get(tier, tier))
         if op_spec is not None:
@@ -526,6 +537,9 @@ class StrongholdAgentController:
             tier = int(getattr(op_spec, "tier", 1) or 1)
             return int(OP_PRICE_BY_TIER.get(tier, 3))
         if eq_spec is not None:
+            raw_eq_price = int(getattr(eq_spec, "price", 0) or 0)
+            if raw_eq_price > 0:
+                return raw_eq_price
             tier = int(getattr(eq_spec, "tier", 1) or 1)
             return int(EQ_PRICE_BY_TIER.get(tier, tier))
         return None
@@ -908,9 +922,13 @@ class StrongholdAgentController:
                     if rd_eq is not None
                     else (round(float(eread.confidence), 2) if eread is not None else 0.0)
                 )
+                same_eq_cam = (
+                    self._last_equip_readings_expanded is None
+                    or bool(self._last_equip_readings_expanded) == bool(shop_exp)
+                )
                 eq_norm_r = (
                     list(eread.norm_rect)
-                    if (eread is not None and eread.norm_rect)
+                    if (same_eq_cam and eread is not None and eread.norm_rect)
                     else self.geo.equip_slot_norm_rect(eq_s, w, h, shop_expanded=shop_exp)
                 )
                 eq_occ = bool(vis_occ or eq_name)
@@ -2118,6 +2136,7 @@ class StrongholdAgentController:
             if "map_id" in unlock_fields_set:
                 self._manual_map_id = None
                 self.match_map_id = None
+                self._map_vote_counts.clear()
 
         if "map_id" in brain_ovr:
             mid = str(brain_ovr["map_id"]).strip()
@@ -2581,6 +2600,224 @@ class StrongholdAgentController:
                 rd.inspect_status = "none"
         return bmeta
 
+    def _try_lock_detected_map(
+        self,
+        det_map: str | None,
+        det_sc: float,
+        det_gap: float,
+        brain: OnnxStrongholdBrain | None = None,
+    ) -> tuple[bool, int]:
+        """地图多帧投票锁定：高置信度（误差<=12 且 分差>=6）首帧直锁，中等置信度需累计 2 票同图锁定。"""
+        mid = str(det_map or "").strip()
+        if not mid:
+            return False, 0
+        high_conf_map = float(det_sc) <= 12.0 and float(det_gap) >= 6.0
+        votes = int(self._map_vote_counts.get(mid, 0)) + 1
+        self._map_vote_counts[mid] = votes
+        if high_conf_map or votes >= 2:
+            self.match_map_id = mid
+            self._map_vote_counts.clear()
+            if brain is not None:
+                brain.set_map(mid)
+            return True, votes
+        return False, votes
+
+    def _reconcile_operator_merge_on_buy(self, unit_name: str) -> bool:
+        """
+        购入同名干员触发 3 合 1（或「星极」2 合 1）精锐升级时，原地清理被消耗的场上/整备副本，
+        防止本地账本残留重复幽灵干员（如 3× 幽灵鲨）并避免 find_hand_change_slot 误记闪烁空槽。
+        """
+        nm = str(unit_name or "").strip()
+        if not nm:
+            return False
+        try:
+            from env import TWO_MERGE_ELITE_OPS
+        except Exception:
+            TWO_MERGE_ELITE_OPS = frozenset({"星极"})
+        need = 1 if nm in TWO_MERGE_ELITE_OPS else 2
+
+        board_copies: list[tuple[int, int]] = []
+        for cell in sorted(self.board_unit_records.keys()):
+            if str(self.board_unit_records.get(cell) or "") != nm:
+                continue
+            meta = self.board_unit_meta.get(cell) or {}
+            if bool(meta.get("elite", False)):
+                continue
+            board_copies.append(cell)
+
+        bench_copies: list[int] = []
+        seen_b: set[int] = set()
+        for bs, bn in self.live_bench_slots:
+            si = int(bs)
+            if si in seen_b or str(bn or "") != nm:
+                continue
+            bmeta = self.live_bench_meta.get(si) or {}
+            if bool(bmeta.get("elite", False)):
+                continue
+            seen_b.add(si)
+            bench_copies.append(si)
+
+        if len(board_copies) + len(bench_copies) < need:
+            return False
+
+        pool: list[tuple[str, Any]] = [("board", c) for c in board_copies] + [("bench", s) for s in bench_copies]
+        used = pool[:need]
+        keeper_kind, keeper_key = used[0]
+        consumed = used[1:]
+
+        merged_equips: list[str] = []
+        for kind_i, key_i in used:
+            meta_i = (self.board_unit_meta.get(key_i) if kind_i == "board" else self.live_bench_meta.get(key_i)) or {}
+            for eq_nm in list(meta_i.get("equips") or []):
+                s_eq = str(eq_nm or "").strip()
+                if s_eq and len(merged_equips) < 2:
+                    merged_equips.append(s_eq)
+
+        for c_kind, c_key in consumed:
+            if c_kind == "board":
+                self.occupied_board_cells.discard(c_key)
+                self.board_unit_records.pop(c_key, None)
+                self.board_unit_meta.pop(c_key, None)
+                self._inspected_board_sig.pop(c_key, None)
+                self._board_empty_fail_rounds.pop(c_key, None)
+            else:
+                self._consume_bench_slot(int(c_key))
+
+        if keeper_kind == "board":
+            self._set_board_unit_meta(
+                keeper_key,
+                nm,
+                elite=True,
+                equips=merged_equips,
+                source="merge_buy",
+                confidence=1.0,
+                uncertain=False,
+                inspect_status="confirmed",
+            )
+            keeper_desc = f"场上({keeper_key[0]},{keeper_key[1]})"
+        else:
+            prev_bm = dict(self.live_bench_meta.get(int(keeper_key)) or {})
+            prev_bm.update(
+                {
+                    "name": nm,
+                    "elite": True,
+                    "equips": merged_equips,
+                    "confidence": 1.0,
+                    "uncertain": False,
+                    "inspect_status": "confirmed",
+                    "source": "merge_buy",
+                }
+            )
+            self.live_bench_meta[int(keeper_key)] = prev_bm
+            keeper_desc = f"整备#{int(keeper_key)}"
+
+        self._rebuild_unit_equipped_items(nm)
+        _safe_print(
+            f"  [账本合精锐] 「{nm}」触发 {need + 1} 合 1 精锐升级，保留 {keeper_desc}★ 并清理 {len(consumed)} 个被消耗副本"
+        )
+        return True
+
+    def _infer_equip_role_local(self, eq_name: str, brain: OnnxStrongholdBrain | None = None) -> str:
+        """从目录或视觉匹配器快速推断装备定位（special / tank / dps / any）。"""
+        fn = getattr(self.vision, "_infer_equip_role", None)
+        if callable(fn):
+            try:
+                role = str(fn(eq_name) or "any")
+                if role in ("special", "tank", "dps", "any"):
+                    return role
+            except Exception:
+                pass
+        if brain is not None:
+            cat = getattr(getattr(brain, "env", None), "catalog", None)
+            sp = (getattr(cat, "equipments", {}) or {}).get(eq_name)
+            if sp is not None:
+                if bool(getattr(sp, "is_coin", False)) or bool(getattr(sp, "is_id_card", False)):
+                    return "special"
+                n_atk = float(getattr(sp, "n_atk", 0.0) or 0.0)
+                n_aspd = float(getattr(sp, "n_aspd", 0.0) or 0.0)
+                n_def = float(getattr(sp, "n_def", 0.0) or 0.0)
+                n_hp = float(getattr(sp, "n_hp", 0.0) or 0.0)
+                dps_s = n_atk + (n_aspd / 100.0 if n_aspd > 2.0 else n_aspd)
+                tank_s = n_def + n_hp + int(getattr(sp, "n_block", 0) or 0) * 0.25
+                if dps_s > 0 and dps_s >= tank_s:
+                    return "dps"
+                if tank_s > 0:
+                    return "tank"
+                return "special"
+        return "any"
+
+    def _record_bought_equipment(
+        self,
+        eq_name: str,
+        occ_before: list[int] | set[int],
+        occ_after: list[int] | set[int],
+        *,
+        brain: OnnxStrongholdBrain | None = None,
+    ) -> int | None:
+        """购入装备后立即写入本地装备账本（含 2 合 1 精锐装备识别），减少对脆弱空砖视觉门限的依赖。"""
+        nm = str(eq_name or "").strip()
+        if not nm:
+            return None
+        before_set = {int(s) for s in (occ_before or ()) if 0 <= int(s) <= 4}
+        after_set = {int(s) for s in (occ_after or ()) if 0 <= int(s) <= 4}
+        new_slots = sorted(after_set - before_set, reverse=True)
+        role = self._infer_equip_role_local(nm, brain=brain)
+
+        # 若未新增装备槽且本地已有同名非精锐装备，按 2 合 1 自动升级该槽为精锐装备
+        if not new_slots:
+            for ex_s in (4, 3, 2, 1, 0):
+                ex_rd = self._inspected_equip_cache.get(ex_s)
+                if (
+                    ex_rd is not None
+                    and str(ex_rd.name or "") == nm
+                    and str(ex_rd.kind or "equipment") == "equipment"
+                    and ex_rd.elite != 1
+                ):
+                    self._inspected_equip_cache[ex_s] = DetailPanelReading(
+                        name=nm,
+                        kind="equipment",
+                        confidence=1.0,
+                        equip_role=(ex_rd.equip_role or role),
+                        elite=1,
+                    )
+                    self._equip_inspect_status[ex_s] = "confirmed"
+                    return ex_s
+
+        target_s: int | None = new_slots[0] if new_slots else None
+        if target_s is None:
+            for cand in (4, 3, 2, 1, 0):
+                if cand not in self._inspected_equip_cache and cand not in before_set:
+                    target_s = cand
+                    break
+        if target_s is None:
+            for cand in (4, 3, 2, 1, 0):
+                if cand not in self._inspected_equip_cache:
+                    target_s = cand
+                    break
+        if target_s is None:
+            return None
+
+        self._inspected_equip_cache[target_s] = DetailPanelReading(
+            name=nm,
+            kind="equipment",
+            confidence=1.0,
+            equip_role=role,
+            elite=0,
+        )
+        self._equip_inspect_status[target_s] = "confirmed"
+        merged_occ = sorted(set(int(s) for s in self._last_detected_equip_occ if 0 <= int(s) <= 4) | {target_s}, reverse=True)
+        self._last_detected_equip_occ = merged_occ
+        for rd in self._last_equip_readings:
+            if int(getattr(rd, "slot", -1)) == target_s:
+                rd.occupied = True
+                rd.name = nm
+                rd.kind = "equipment"
+                rd.equip_role = role
+                rd.confidence = 1.0
+                rd.uncertain = False
+                rd.inspect_status = "confirmed"
+        return target_s
+
     def _scan_equip_slots_safe(
         self,
         image: Any,
@@ -2589,25 +2826,61 @@ class StrongholdAgentController:
         k: float = 1.0,
         occupied_bench_slots: list[int] | set[int] | None = None,
     ) -> list[int]:
-        """保留两参 detect_occupied_equip_slots 调用兼容旧 Mock，同时融合 scan_equip_slots 遮挡与可视化矩形。"""
+        """
+        优先使用单次 scan_equip_slots(k, occupied_bench_slots) 保留前方整备干员遮挡判定并记录镜头态；
+        仅在 detect_occupied_equip_slots 被测试 monkeypatch/重写时走两参兼容分支，且绝不把 occluded=True 改写为 occupied=True。
+        """
+        self._last_equip_readings_expanded = bool(shop_expanded)
+        vision_dict = getattr(self.vision, "__dict__", {}) or {}
+        det_is_default = (
+            "detect_occupied_equip_slots" not in vision_dict
+            and getattr(type(self.vision), "detect_occupied_equip_slots", None)
+            is StrongholdVision.detect_occupied_equip_slots
+        )
+        scan_fn = getattr(self.vision, "scan_equip_slots", None)
+        if det_is_default and callable(scan_fn):
+            readings = list(
+                scan_fn(
+                    image,
+                    shop_expanded=shop_expanded,
+                    k=k,
+                    occupied_bench_slots=occupied_bench_slots,
+                )
+            )
+            occ = sorted([int(r.slot) for r in readings if r.occupied and not r.occluded], reverse=True)
+            if "equip_bag" not in self._override_locked_fields:
+                self._last_equip_readings = readings
+            return occ
+
         occ = list(self.vision.detect_occupied_equip_slots(image, shop_expanded=shop_expanded))
         try:
-            if hasattr(self.vision, "scan_equip_slots"):
+            if callable(scan_fn):
                 readings = list(
-                    self.vision.scan_equip_slots(
+                    scan_fn(
                         image,
                         shop_expanded=shop_expanded,
                         k=k,
                         occupied_bench_slots=occupied_bench_slots,
                     )
                 )
-                occ_set = set(occ)
+                occ_set = {int(x) for x in occ}
+                filtered_occ: list[int] = []
+                occluded_set: set[int] = set()
                 for rd in readings:
-                    if rd.slot in occ_set:
+                    s_i = int(rd.slot)
+                    if rd.occluded:
+                        rd.occupied = False
+                        occluded_set.add(s_i)
+                        continue
+                    if s_i in occ_set:
                         rd.occupied = True
                         if rd.inspect_status == "none":
                             rd.inspect_status = "uninspected"
                         rd.uncertain = True
+                for s_raw in occ:
+                    if int(s_raw) not in occluded_set:
+                        filtered_occ.append(int(s_raw))
+                occ = filtered_occ
                 if "equip_bag" not in self._override_locked_fields:
                     self._last_equip_readings = readings
         except Exception:
@@ -2649,6 +2922,7 @@ class StrongholdAgentController:
         shop_expanded: bool,
         round_num: int = 0,
         brain: OnnxStrongholdBrain | None = None,
+        remaining_deploy: int | None = None,
     ) -> int:
         """对场上匿名或标记为不确定的干员格位执行点击详情栏二次确认，补全姓名、精锐状态与已穿装备并安全关闭详情栏。"""
         if actor.dry_run or "board" in self._override_locked_fields:
@@ -2719,21 +2993,47 @@ class StrongholdAgentController:
                             if rd.elite is not None:
                                 u.elite = bool(rd.elite == 1)
                             break
+                self._board_empty_fail_rounds.pop((col, row), None)
                 self._inspected_board_sig[(col, row)] = (sig[0], sig[1], rd.name, "confirmed")
                 inspected_cnt += 1
             else:
-                self._set_board_unit_meta(
-                    (col, row),
-                    str(self.board_unit_records.get((col, row), prev_meta.get("name", "")) or ""),
-                    elite=prev_meta.get("elite"),
-                    facing=str(prev_meta.get("facing") or ""),
-                    equips=list(prev_meta.get("equips") or []),
-                    source=str(prev_meta.get("source") or "occupied"),
-                    confidence=float(rd.confidence),
-                    uncertain=True,
-                    inspect_status="failed",
-                )
-                self._inspected_board_sig[(col, row)] = (sig[0], sig[1], sig[2], "failed")
+                fail_rounds = self._board_empty_fail_rounds.setdefault((col, row), set())
+                fail_rounds.add(int(round_num))
+                eff_rem = remaining_deploy
+                if eff_rem is None and self._last_live_state is not None:
+                    eff_rem = getattr(self._last_live_state, "remaining_deploy", None)
+                cur_board_cnt = len(self.occupied_board_cells | set(self.board_unit_records.keys()))
+                overcount = False
+                if eff_rem is not None and brain is not None:
+                    deploy_cap = int(getattr(getattr(brain, "env", None), "deploy_cap", 0) or 0)
+                    if deploy_cap > 0:
+                        hud_deployed = max(0, deploy_cap - max(0, int(eff_rem)))
+                        overcount = cur_board_cnt > hud_deployed
+                if (not rd.name) and (overcount or len(fail_rounds) >= 2):
+                    ghost_nm = str(self.board_unit_records.pop((col, row), "") or prev_meta.get("name", ""))
+                    self.occupied_board_cells.discard((col, row))
+                    self.board_unit_meta.pop((col, row), None)
+                    self._inspected_board_sig.pop((col, row), None)
+                    self._board_empty_fail_rounds.pop((col, row), None)
+                    if ghost_nm:
+                        self._rebuild_unit_equipped_items(ghost_nm)
+                    reason = "人口超记" if overcount else f"连续 {len(fail_rounds)} 回合空点"
+                    _safe_print(
+                        f"  [清理虚空干员] 场上({col},{row})({ghost_nm or '匿名'}) 确认空位（{reason}），已移除幽灵记录"
+                    )
+                else:
+                    self._set_board_unit_meta(
+                        (col, row),
+                        str(self.board_unit_records.get((col, row), prev_meta.get("name", "")) or ""),
+                        elite=prev_meta.get("elite"),
+                        facing=str(prev_meta.get("facing") or ""),
+                        equips=list(prev_meta.get("equips") or []),
+                        source=str(prev_meta.get("source") or "occupied"),
+                        confidence=float(rd.confidence),
+                        uncertain=True,
+                        inspect_status="failed",
+                    )
+                    self._inspected_board_sig[(col, row)] = (sig[0], sig[1], sig[2], "failed")
         return inspected_cnt
 
     def _save_ai_memory_snapshot(
@@ -3763,12 +4063,14 @@ class StrongholdAgentController:
                     self._last_detected_bench_occ.clear()
                     self._last_detected_equip_occ.clear()
                     self._last_equip_readings.clear()
+                    self._last_equip_readings_expanded = None
                     self._last_bench_readings.clear()
                     self._last_rem_deploy_corrected = None
                     if clear_board:
                         self.occupied_board_cells.clear()
                         self.board_unit_records.clear()
                         self.board_unit_meta.clear()
+                        self._board_empty_fail_rounds.clear()
                         self._inspected_board_sig.clear()
                         self._last_planned_units = ()
                     self._swaps_done_by_round.clear()
@@ -4399,6 +4701,7 @@ class StrongholdAgentController:
         self._unavailable_strategies.clear()
         self.match_map_id = None
         self._manual_map_id = None
+        self._map_vote_counts.clear()
         self.match_layers.clear()
         self.live_bench_slots.clear()
         self.live_bench_meta.clear()
@@ -4407,6 +4710,7 @@ class StrongholdAgentController:
         self._match_blocked_ranged_cells.clear()
         self.board_unit_records.clear()
         self.board_unit_meta.clear()
+        self._board_empty_fail_rounds.clear()
         self.unit_equipped_items.clear()
         self._swaps_done_by_round.clear()
         self._inspected_equip_cache.clear()
@@ -4415,6 +4719,7 @@ class StrongholdAgentController:
         self._shop_inspect_cache.clear()
         self._shop_inspect_status.clear()
         self._last_equip_readings.clear()
+        self._last_equip_readings_expanded = None
         self._last_bench_readings.clear()
         self._inspected_board_sig.clear()
         self._pending_brain_override = None
@@ -5662,6 +5967,7 @@ class StrongholdAgentController:
                             self._match_blocked_ranged_cells.clear()
                             self.board_unit_records.clear()
                             self.board_unit_meta.clear()
+                            self._board_empty_fail_rounds.clear()
                             self.unit_equipped_items.clear()
                             self._inspected_board_sig.clear()
                             self._last_planned_units = ()
@@ -5673,6 +5979,8 @@ class StrongholdAgentController:
                             self._inspected_equip_cache.clear()
                             self._equip_inspect_status.clear()
                             self._last_detected_equip_occ.clear()
+                            self._last_equip_readings.clear()
+                            self._last_equip_readings_expanded = None
                         if "shop" not in locked_now:
                             self._inspected_shop_sig = None
                             self._shop_inspect_cache.clear()
@@ -5682,6 +5990,7 @@ class StrongholdAgentController:
                         self._last_posture = "blue_turtle"
                         if not (self._manual_map_id or cfg.get("map_id")) and "map_id" not in locked_now:
                             self.match_map_id = None
+                            self._map_vote_counts.clear()
                     elif is_round_changed:
                         if "board" not in locked_now:
                             self._inspected_board_sig.clear()
@@ -5728,13 +6037,18 @@ class StrongholdAgentController:
             if not dry_run and not eff_map and "map_id" not in locked_now:
                 det_map, det_sc, det_gap = self.vision.recognize_board_map(image, shop_expanded=st.shop_expanded)
                 if det_map:
-                    self.match_map_id = det_map
-                    eff_map = det_map
-                    brain.set_map(det_map)
-                    _safe_print(
-                        f"  [自动识图] 已锁定本局官方地图：{det_map} "
-                        f"({brain.env.map_data.name} | 误差={det_sc:.2f}, 分差={det_gap:.1f})"
-                    )
+                    locked_map, votes = self._try_lock_detected_map(det_map, det_sc, det_gap, brain=brain)
+                    if locked_map:
+                        eff_map = det_map
+                        _safe_print(
+                            f"  [自动识图] 已锁定本局官方地图：{det_map} "
+                            f"({brain.env.map_data.name} | 误差={det_sc:.2f}, 分差={det_gap:.1f}, 票数={votes})"
+                        )
+                    else:
+                        _safe_print(
+                            f"  [自动识图·待复核] 候选地图 {det_map} "
+                            f"(误差={det_sc:.2f}, 分差={det_gap:.1f}, 第 {votes}/2 票)"
+                        )
             # 若本局开局策略尚未知（如主人手选进局），自动通过右上角策略头像秒认并同步给大脑
             if step_idx == 0 and not dry_run and not cfg_strategy and not self.match_strategy_id and "strategy_id" not in locked_now:
                 det_sid, det_ssc, det_smg = self.vision.read_active_strategy_portrait(image, ui_scale=ui_scale)
@@ -5924,6 +6238,29 @@ class StrongholdAgentController:
                         self._inspected_shop_sig = (eff_rnd_sig, eff_theme_st)
 
             if step_idx == 0 and not dry_run and not st.in_promo_pick:
+                # 若 HUD 可放人口显示本地棋盘超记（常见于三合一/撤退后残留幽灵格），优先标疑重复同名或未详情确认格位
+                if (
+                    st.remaining_deploy is not None
+                    and "board" not in locked_now
+                    and int(getattr(brain.env, "deploy_cap", 0) or 0) > 0
+                ):
+                    all_b_cells = sorted(self.occupied_board_cells | set(self.board_unit_records.keys()))
+                    hud_dep = max(0, int(brain.env.deploy_cap) - max(0, int(st.remaining_deploy)))
+                    if len(all_b_cells) > hud_dep:
+                        name_cnt: dict[str, int] = {}
+                        for bc in all_b_cells:
+                            bnm = str(self.board_unit_records.get(bc, "") or "")
+                            if bnm:
+                                name_cnt[bnm] = name_cnt.get(bnm, 0) + 1
+                        dup_names = {k_n for k_n, v_n in name_cnt.items() if v_n >= 2}
+                        for bc in all_b_cells:
+                            bnm = str(self.board_unit_records.get(bc, "") or "")
+                            bmeta = self.board_unit_meta.get(bc) or {}
+                            if dup_names and bnm not in dup_names:
+                                continue
+                            if str(bmeta.get("source") or "") == "detail_panel" and not dup_names:
+                                continue
+                            self._set_board_unit_meta(bc, bnm, uncertain=True, inspect_status="uninspected")
                 self._inspect_uncertain_board_cells(
                     context,
                     controller,
@@ -5932,6 +6269,7 @@ class StrongholdAgentController:
                     shop_expanded=st.shop_expanded,
                     round_num=int(st.round_num or self._last_turn_round or 0),
                     brain=brain,
+                    remaining_deploy=st.remaining_deploy,
                 )
 
             # 只读视觉扫槽（整备区 + 装备区遮挡/占用），不触控也不受 dry_run / auto_equip 拦截；已被 override 锁定时跳过防止泄漏视觉读数
@@ -6145,6 +6483,7 @@ class StrongholdAgentController:
                     _safe_print(f"  [防呆拦截] 检测到手牌区满载，跳过盲买卡位#{slot}({cname})")
                     break
                 # 装备区 5 格全满防呆：若准备买装备但第 4 行已满 5 件，先尝试自动穿掉 1-2 件腾空，腾不出则跳过盲买！
+                occ_eq_before_buy: list[int] | None = None
                 if not dry_run and not st.in_promo_pick and card is not None and card.kind == "equipment":
                     if "equip_bag" in locked_after_sync:
                         occ_eq_buy = self._locked_equip_slots()
@@ -6155,6 +6494,7 @@ class StrongholdAgentController:
                             k=ui_scale,
                             occupied_bench_slots=self._last_detected_bench_occ or [s for s, _ in self.live_bench_slots],
                         )
+                    occ_eq_before_buy = list(occ_eq_buy)
                     if len(occ_eq_buy) >= 5:
                         freed = self._auto_equip_remaining(
                             context,
@@ -6171,6 +6511,7 @@ class StrongholdAgentController:
                             _safe_print(f"  [防呆拦截] 装备区已满 5 格，跳过盲买装备卡位#{slot}({cname})")
                             brain.apply_shadow_action(act)
                             continue
+                        occ_eq_before_buy = list(self._last_detected_equip_occ)
                 frame_before_buy = image
                 actor.buy_shop_card(
                     slot,
@@ -6180,23 +6521,48 @@ class StrongholdAgentController:
                 )
                 self._shop_inspect_cache.pop(slot, None)
                 self._shop_inspect_status.pop(slot, None)
-                # 实机买完干员后用均值+方差变化定位新干员真实落位槽位，记入 live_bench_slots 供精准部署/卖牌！
+                # 实机买完干员后先核对是否触发 3合1 / 2合1(星极) 合精锐；未合成再用均值+方差变化定位新卡槽位！
                 if not dry_run and (card is None or card.kind == "operator"):
-                    frame_after_buy = _capture_frame()
-                    located = self.vision.find_hand_change_slot(frame_before_buy, frame_after_buy, k=ui_scale)
-                    if located is not None:
-                        b_slot, _ = located
-                        self.live_bench_slots = [x for x in self.live_bench_slots if x[0] != b_slot]
-                        self.live_bench_slots.append((b_slot, cname))
-                        self.live_bench_meta[b_slot] = {
-                            "name": cname,
-                            "elite": False,
-                            "equips": [],
-                            "confidence": 1.0,
-                            "uncertain": False,
-                            "inspect_status": "none",
-                            "source": "buy",
-                        }
+                    merged_now = bool(cname) and self._reconcile_operator_merge_on_buy(cname)
+                    if not merged_now:
+                        frame_after_buy = _capture_frame()
+                        located = self.vision.find_hand_change_slot(frame_before_buy, frame_after_buy, k=ui_scale)
+                        if located is not None:
+                            b_slot, _ = located
+                            self.live_bench_slots = [x for x in self.live_bench_slots if x[0] != b_slot]
+                            self.live_bench_slots.append((b_slot, cname))
+                            self.live_bench_meta[b_slot] = {
+                                "name": cname,
+                                "elite": False,
+                                "equips": [],
+                                "confidence": 1.0,
+                                "uncertain": False,
+                                "inspect_status": "none",
+                                "source": "buy",
+                            }
+                elif (
+                    not dry_run
+                    and card is not None
+                    and card.kind == "equipment"
+                    and cname
+                    and "equip_bag" not in locked_after_sync
+                ):
+                    try:
+                        frame_after_eq = _capture_frame()
+                        occ_eq_after = self._scan_equip_slots_safe(
+                            frame_after_eq,
+                            shop_expanded=st.shop_expanded,
+                            k=ui_scale,
+                            occupied_bench_slots=self._last_detected_bench_occ or [s for s, _ in self.live_bench_slots],
+                        )
+                    except Exception:
+                        occ_eq_after = list(self._last_detected_equip_occ)
+                    self._record_bought_equipment(
+                        cname,
+                        occ_eq_before_buy if occ_eq_before_buy is not None else self._last_detected_equip_occ,
+                        occ_eq_after,
+                        brain=brain,
+                    )
             elif act == ACT_UPGRADE:
                 actor.upgrade_shop(
                     shop_expanded=st.shop_expanded,
@@ -6746,6 +7112,16 @@ class StrongholdAgentController:
                             self.occupied_board_cells.add((tc, tr))
                             if unit_name:
                                 self.board_unit_records[(tc, tr)] = unit_name
+                            if not dry_run:
+                                # 无视觉整备占用核验时标记为待复核，避免盲拖失败演变为永久虚空干员
+                                self._set_board_unit_meta(
+                                    (tc, tr),
+                                    unit_name,
+                                    facing=tf,
+                                    source="deploy_unverified",
+                                    uncertain=True,
+                                    inspect_status="uninspected",
+                                )
                             if rem_deploy_now is not None:
                                 rem_deploy_now = max(0, rem_deploy_now - 1)
                             deployed_ok = True

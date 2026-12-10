@@ -3038,6 +3038,370 @@
     }
     .ed-raw-fold[open] summary { margin-bottom: 8px; color: var(--ink-sub); }
 
+    /* ── 原生 <dialog> 静帧识别区与比例校准弹窗（Modern Web Guidance 规范 · 零模糊/零无限动画） ── */
+    dialog:modal {
+      overscroll-behavior: contain;
+    }
+    dialog::backdrop {
+      overflow: hidden;
+      overscroll-behavior: contain;
+      background: rgba(7, 10, 16, 0.82);
+    }
+    #roiEditorDialog {
+      margin: auto;
+      padding: 0;
+      border: 1px solid #2b3a4f;
+      border-radius: 10px;
+      background: #101620;
+      color: var(--ink, #e6edf7);
+      width: min(1320px, 95vw);
+      height: min(820px, 92vh);
+      max-width: 95vw;
+      max-height: 92vh;
+      overflow: hidden;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55);
+    }
+    #roiEditorDialog[open] {
+      display: flex;
+      flex-direction: row;
+    }
+    .roi-dlg-side {
+      width: 318px;
+      flex: 0 0 318px;
+      background: #121a26;
+      border-right: 1px solid #243245;
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
+    .roi-dlg-head {
+      padding: 14px 16px 10px;
+      border-bottom: 1px solid #223042;
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .roi-dlg-head h1 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 700;
+      color: #f0f6ff;
+      line-height: 1.3;
+    }
+    .roi-dlg-sub {
+      margin-top: 3px;
+      font-size: 11px;
+      color: #8ea2bd;
+    }
+    .roi-dlg-body {
+      flex: 1 1 auto;
+      overflow-y: auto;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+      min-height: 0;
+    }
+    .roi-sec-label {
+      font-size: 11px;
+      font-weight: 600;
+      color: #9cb2cf;
+      margin-bottom: 4px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .roi-native-sel {
+      width: 100%;
+      padding: 6px 9px;
+      border-radius: 6px;
+      border: 1px solid #2e4058;
+      background: #0b1018;
+      color: #e8f0fb;
+      font-size: 12px;
+      line-height: 1.4;
+    }
+    .roi-native-sel:focus-visible {
+      outline: 2px solid #38bdf8;
+      outline-offset: 1px;
+    }
+    .roi-cam-row {
+      display: flex;
+      gap: 6px;
+    }
+    .roi-cam-row .btn {
+      flex: 1 1 0;
+    }
+    .roi-node-list {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      max-height: 265px;
+      overflow-y: auto;
+      padding-right: 2px;
+    }
+    .roi-node-btn {
+      width: 100%;
+      text-align: left;
+      padding: 6px 8px;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      background: #0d131d;
+      color: #cfdbee;
+      font-size: 12px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+    }
+    .roi-node-btn:hover {
+      background: #172233;
+      border-color: #2b3d56;
+    }
+    .roi-node-btn.active {
+      background: #173049;
+      border-color: #38bdf8;
+      color: #f4f9ff;
+      font-weight: 600;
+    }
+    .roi-node-btn.is-vp {
+      border-left: 3px solid #f59e0b;
+    }
+    .roi-node-title {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .roi-node-key {
+      font-size: 10px;
+      color: #7d93b0;
+      font-weight: 400;
+      margin-left: 4px;
+    }
+    .roi-badge-mod {
+      flex: 0 0 auto;
+      font-size: 10px;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: rgba(56, 189, 248, 0.18);
+      color: #7dd3fc;
+      border: 1px solid rgba(56, 189, 248, 0.42);
+    }
+    .roi-coord-card {
+      background: #0b1018;
+      border: 1px solid #223042;
+      border-radius: 7px;
+      padding: 9px 10px;
+    }
+    .roi-coord-readout {
+      font-size: 11px;
+      color: #93c5fd;
+      line-height: 1.45;
+      word-break: break-all;
+      margin-bottom: 7px;
+    }
+    .roi-coord-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 6px;
+    }
+    .roi-coord-field {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 11px;
+      color: #9bb0ca;
+    }
+    .roi-coord-field input {
+      width: 100%;
+      min-width: 0;
+      padding: 3px 6px;
+      border-radius: 4px;
+      border: 1px solid #2b3d55;
+      background: #111824;
+      color: #eaf2fd;
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+    }
+    .roi-help-box {
+      font-size: 11px;
+      line-height: 1.5;
+      color: #889db8;
+      background: #0c121b;
+      border: 1px solid #1e2a3b;
+      border-radius: 6px;
+      padding: 8px 10px;
+    }
+    .roi-dlg-foot {
+      padding: 10px 14px 12px;
+      border-top: 1px solid #223042;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .roi-foot-row {
+      display: flex;
+      gap: 6px;
+    }
+    .roi-foot-row .btn {
+      flex: 1 1 0;
+      justify-content: center;
+    }
+    .roi-dlg-main {
+      flex: 1 1 auto;
+      min-width: 0;
+      min-height: 0;
+      background: #090d14;
+      display: flex;
+      flex-direction: column;
+      padding: 12px;
+      gap: 8px;
+    }
+    .roi-stage-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 11px;
+      color: #95abc7;
+      flex: 0 0 auto;
+    }
+    .roi-stage-outer {
+      flex: 1 1 auto;
+      min-height: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      background: #06090e;
+      border: 1px solid #1e2b3c;
+      border-radius: 8px;
+      padding: 8px;
+    }
+    .roi-stage-inner {
+      position: relative;
+      max-width: 100%;
+      max-height: 100%;
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      background-color: #0e1520;
+      background-image:
+        linear-gradient(to right, rgba(148, 163, 184, 0.08) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(148, 163, 184, 0.08) 1px, transparent 1px);
+      background-size: 5% 10%;
+      user-select: none;
+      touch-action: none;
+    }
+    .roi-stage-inner img {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: fill;
+      display: block;
+      pointer-events: none;
+    }
+    .roi-stage-empty {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 20px;
+      font-size: 12px;
+      color: #8ba0bb;
+      pointer-events: none;
+    }
+    .roi-boxes-layer {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+    }
+    .roi-box {
+      position: absolute;
+      box-sizing: border-box;
+      border: 1px solid rgba(59, 130, 246, 0.72);
+      background: rgba(37, 99, 235, 0.14);
+      cursor: pointer;
+      z-index: 2;
+    }
+    .roi-box.is-viewport {
+      border: 2px dashed rgba(245, 158, 11, 0.85);
+      background: rgba(245, 158, 11, 0.04);
+      z-index: 1;
+    }
+    .roi-box.is-modified {
+      border-color: rgba(56, 189, 248, 0.9);
+    }
+    .roi-box.is-active {
+      border: 2px solid #7dd3fc;
+      background: rgba(56, 189, 248, 0.24);
+      cursor: move;
+      z-index: 10;
+    }
+    .roi-box.is-viewport.is-active {
+      border: 2px solid #fbbf24;
+      background: rgba(251, 191, 36, 0.10);
+      z-index: 9;
+    }
+    .roi-box-tag {
+      position: absolute;
+      left: 2px;
+      top: 2px;
+      font-size: 10px;
+      line-height: 1.25;
+      padding: 1px 4px;
+      border-radius: 3px;
+      background: rgba(9, 13, 20, 0.82);
+      color: #dbeafe;
+      white-space: nowrap;
+      pointer-events: none;
+      max-width: calc(100% - 4px);
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .roi-box.is-viewport .roi-box-tag {
+      color: #fde68a;
+    }
+    .roi-handle {
+      position: absolute;
+      width: 10px;
+      height: 10px;
+      background: #f8fafc;
+      border: 1.5px solid #0284c7;
+      border-radius: 2px;
+      box-sizing: border-box;
+      z-index: 12;
+      touch-action: none;
+    }
+    .roi-box.is-viewport .roi-handle {
+      border-color: #d97706;
+    }
+    .roi-handle[data-dir="nw"] { left: -5px; top: -5px; cursor: nwse-resize; }
+    .roi-handle[data-dir="n"]  { left: calc(50% - 5px); top: -5px; cursor: ns-resize; }
+    .roi-handle[data-dir="ne"] { right: -5px; top: -5px; cursor: nesw-resize; }
+    .roi-handle[data-dir="e"]  { right: -5px; top: calc(50% - 5px); cursor: ew-resize; }
+    .roi-handle[data-dir="se"] { right: -5px; bottom: -5px; cursor: nwse-resize; }
+    .roi-handle[data-dir="s"]  { left: calc(50% - 5px); bottom: -5px; cursor: ns-resize; }
+    .roi-handle[data-dir="sw"] { left: -5px; bottom: -5px; cursor: nesw-resize; }
+    .roi-handle[data-dir="w"]  { left: -5px; top: calc(50% - 5px); cursor: ew-resize; }
+    @media (max-width: 900px) {
+      #roiEditorDialog[open] {
+        flex-direction: column;
+      }
+      .roi-dlg-side {
+        width: 100%;
+        flex: 0 0 46%;
+        border-right: none;
+        border-bottom: 1px solid #243245;
+      }
+    }
+
     /* ── 无障碍动效与透明度偏好 ── */
     @media (prefers-reduced-motion: reduce) {
       .dot.running, .route-path-line, .aim-dot { animation: none !important; }
@@ -3183,6 +3547,7 @@
             <span class="tnum" style="opacity:0.85">需队友兜底</span>
           </div>
           <div class="coop-inline-grid tnum" id="coopInlineStats"></div>
+          <div id="coopInlineDesc" style="display:none;font-size:10.5px;line-height:1.45;color:var(--ink-dim)"></div>
           <div class="coop-inline-foot">
             <span>伊桑即买即卖已启用</span>
             <button type="button" class="coop-link-btn" onclick="openCoopCompareDock()">对比 10 阵营指标 ↗</button>
@@ -3281,6 +3646,7 @@
             <button type="button" id="btnQuickPause" class="btn btn-xs btn-warn" onclick="toggleManualPause()" style="display:none">暂停接管</button>
             <button type="button" id="btnToggleOverlay" class="btn btn-xs btn-sync" onclick="toggleShotOverlay()">识别叠层: 开</button>
             <button type="button" id="btnCapture" class="btn btn-xs" onclick="captureFrame()">抓一帧</button>
+            <button type="button" id="btnRoiEditor" class="btn btn-xs" onclick="openRoiEditor()">校准识别区</button>
             <button type="button" id="btnToggleMem" class="btn btn-xs" onclick="toggleMemoryPanel()">收起</button>
           </div>
         </div>
@@ -3794,6 +4160,97 @@
   </button>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <!-- 原生 <dialog> 静帧识别区与长宽比校准弹窗（独立于 #shotOverlay） -->
+  <dialog id="roiEditorDialog" aria-labelledby="roiEditorTitle" closedby="closerequest">
+    <aside class="roi-dlg-side">
+      <div class="roi-dlg-head">
+        <div>
+          <h1 id="roiEditorTitle">识别区域与比例校准</h1>
+          <div id="roiNodeCountHint" class="roi-dlg-sub">11 个可编辑节点 · 静帧预览</div>
+        </div>
+        <button type="button" class="btn btn-xs" onclick="closeRoiEditor()" aria-label="关闭校准弹窗">✕</button>
+      </div>
+      <div class="roi-dlg-body">
+        <div>
+          <label class="roi-sec-label" for="roiAspectSel">
+            <span>窗口长宽比预设</span>
+            <span id="roiAutoVpTag" class="tnum" style="color:#7dd3fc"></span>
+          </label>
+          <select id="roiAspectSel" class="roi-native-sel" data-native-select="1" autofocus onchange="onRoiAspectChange()">
+            <option value="auto">自动适配（推荐 · 自动裁黑边）</option>
+            <option value="16:9">16:9 标准（1280×720 / 1920×1080）</option>
+            <option value="16:10">16:10 宽屏/平板（1920×1200 等）</option>
+            <option value="20:9">20:9 手机/模拟器（2400×1080 等）</option>
+            <option value="21:9">21:9 带鱼屏（2560×1080 等）</option>
+            <option value="4:3">4:3 平板（iPad 等）</option>
+            <option value="custom">自定义有效视口 / 手动框选</option>
+          </select>
+        </div>
+
+        <div>
+          <div class="roi-sec-label"><span>参考镜头视角（预览用）</span></div>
+          <div class="roi-cam-row">
+            <button type="button" id="btnRoiCamExp" class="btn btn-xs btn-sync" onclick="onRoiCamModeChange(true)">商店展开态</button>
+            <button type="button" id="btnRoiCamCol" class="btn btn-xs" onclick="onRoiCamModeChange(false)">战斗收起态</button>
+          </div>
+        </div>
+
+        <div>
+          <div class="roi-sec-label">
+            <span>节点选择</span>
+            <span id="roiModCountTag" class="tnum">0 项自定义</span>
+          </div>
+          <div id="roiNodeList" class="roi-node-list"></div>
+        </div>
+
+        <div class="roi-coord-card">
+          <div class="roi-sec-label" style="margin-bottom:2px">
+            <span id="roiActiveNodeName">当前框相对坐标</span>
+            <button type="button" class="btn btn-xs" onclick="resetCurrentRoiNode()">还原此框</button>
+          </div>
+          <div id="roiActiveNodeHint" class="roi-dlg-sub" style="margin-bottom:5px"></div>
+          <div id="roiCoordReadout" class="roi-coord-readout tnum">X=0.00%, Y=0.00%, W=100.00%, H=100.00%</div>
+          <div class="roi-coord-grid">
+            <label class="roi-coord-field"><span>X%</span><input id="roiInX" type="number" step="0.1" min="0" max="98.5" onchange="onRoiCoordInputChange()" /></label>
+            <label class="roi-coord-field"><span>Y%</span><input id="roiInY" type="number" step="0.1" min="0" max="98.5" onchange="onRoiCoordInputChange()" /></label>
+            <label class="roi-coord-field"><span>W%</span><input id="roiInW" type="number" step="0.1" min="1.5" max="100" onchange="onRoiCoordInputChange()" /></label>
+            <label class="roi-coord-field"><span>H%</span><input id="roiInH" type="number" step="0.1" min="1.5" max="100" onchange="onRoiCoordInputChange()" /></label>
+          </div>
+        </div>
+
+        <div class="roi-help-box">
+          <div>1. 拖动蓝色高亮框内部可平移；拖动边缘 8 个白色手柄可缩放。</div>
+          <div>2. 琥珀色虚线框 <code>viewport</code> 用于裁掉 20:9 / 21:9 / 16:10 窗口黑边。</div>
+          <div>3. 仅冻结当前静帧预览、不实时轮询抓图；保存后托管自动热重载生效。</div>
+        </div>
+      </div>
+      <div class="roi-dlg-foot">
+        <div class="roi-foot-row">
+          <button type="button" id="btnRoiGrab" class="btn btn-xs" onclick="captureFreshRoiFrame()">重新抓一帧</button>
+          <button type="button" class="btn btn-xs" onclick="resetAllRoiNodes()">重置全部默认</button>
+        </div>
+        <div class="roi-foot-row">
+          <button type="button" class="btn btn-xs" onclick="closeRoiEditor()">取消</button>
+          <button type="button" id="btnRoiSave" class="btn btn-xs btn-sync" onclick="saveRoiConfig()">保存生效</button>
+        </div>
+      </div>
+    </aside>
+
+    <section class="roi-dlg-main">
+      <div class="roi-stage-bar">
+        <span id="roiFrameInfo" class="tnum">参考帧：1280×720（16:9）</span>
+        <span id="roiSaveStatus">修改后点击左下角「保存生效」写入 presets/roi_overrides.json</span>
+      </div>
+      <div class="roi-stage-outer">
+        <div id="roiStageInner" class="roi-stage-inner">
+          <img id="roiStageImg" alt="冻结实机校准画面" style="display:none" />
+          <div id="roiStageEmpty" class="roi-stage-empty">当前暂无实机截图，可点击左下角「重新抓一帧」获取画面，或直接按参考网格调整比例与识别框。</div>
+          <div id="roiBoxesLayer" class="roi-boxes-layer"></div>
+        </div>
+      </div>
+    </section>
+  </dialog>
 
   <script>
     let currentMode = "check";
@@ -4531,7 +4988,12 @@
       const mapObj = getMapMeta(mapId);
       const mapLbl = document.getElementById("stageMapLabel");
       if (mapLbl) {
-        mapLbl.textContent = mapObj ? `${mapObj.id} ${mapObj.name}` : "默认战术地图";
+        const isUnverifiedMap = Boolean(mem && mem.match && mem.match.map_locked === false && !selMapVal);
+        if (isUnverifiedMap) {
+          mapLbl.textContent = `地图待识别（参考 ${mapObj ? mapObj.id : mapId}）`;
+        } else {
+          mapLbl.textContent = mapObj ? `${mapObj.id} ${mapObj.name}` : "默认战术地图";
+        }
       }
 
       const info = renderGatesAndRoutes("twinLeftGates", "twinRightGates", "twinRouteSvg", mapObj);
@@ -4676,7 +5138,11 @@
       const summary = document.getElementById("memSummaryBar");
       if (summary) {
         const pills = [];
-        pills.push(`<div class="mem-pill ${match.map_locked ? "ok" : "warn"}">地图 <b>${escHtml(match.map_id || "?")} ${escHtml(match.map_name || "未知")}</b>（${match.map_locked ? "已锁" : "兜底"}）</div>`);
+        if (match.map_locked) {
+          pills.push(`<div class="mem-pill ok">地图 <b>${escHtml(match.map_id || "?")} ${escHtml(match.map_name || "未知")}</b>（已锁）</div>`);
+        } else {
+          pills.push(`<div class="mem-pill warn">地图 <b>待识别</b>（默认参考 ${escHtml(match.map_id || "m02")}）</div>`);
+        }
         pills.push(`<div class="mem-pill hi">策略 <b>${escHtml(match.strategy_name || match.strategy_id || "待识别")}</b></div>`);
         const posLabel = match.posture === "boss_push" ? "首领前压" : "蓝门铁桶";
         pills.push(`<div class="mem-pill ${match.posture === "boss_push" ? "warn" : ""}">阵型 <b>${escHtml(posLabel)}</b></div>`);
@@ -4985,7 +5451,7 @@
     }
 
     function enhanceAllSelects() {
-      document.querySelectorAll("select").forEach(enhanceSelect);
+      document.querySelectorAll("select:not([data-native-select])").forEach(enhanceSelect);
       if (!window._cselectDocBound) {
         window._cselectDocBound = true;
         document.addEventListener("click", (ev) => {
@@ -5003,21 +5469,57 @@
     }
 
     // ── 大脑双分区（单人兜底 | 4人叠层）与模型信息 ──
+    const PIVOT_MODEL_META = {
+      pivot_coop: {
+        id: "pivot_coop",
+        zone: "coop",
+        optionText: "动态转型接力（先规则等核 → 4人叠层AI）",
+        display_name: "动态转型接力（先规则等核 → 4人叠层AI）",
+        badge: "智能接力 · 先规则等核",
+        poolLabel: "models/coop/*_v7_sb.onnx",
+        shortTip: "前期规则抓战力、留对子、严格先上本后碰牌；拿到核心锚点自动热切对应 10 阵营 4人叠层模型，并开启 2 回合防误卖护栏。",
+        desc: "开局先由规则老师抓战力、留对子，严格先上本后碰牌；命中核心锚点（或触发 R5/R8 兜底）后自动锁定阵营，热切对应 10 阵营 4人叠层专精模型并开启 2 回合防误卖护栏。",
+        preferred_strategies: ["众志合一(阿米娅)", "统御号令(伊奥莱塔)", "外勤医疗(Touch)", "以己之长(陈)", "量体裁衣(裁度)"],
+      },
+      pivot_solo: {
+        id: "pivot_solo",
+        zone: "solo",
+        optionText: "动态转型接力（先规则等核 → 单人V7 AI）",
+        display_name: "动态转型接力（先规则等核 → 单人V7 AI）",
+        badge: "智能接力 · 稳血单人",
+        poolLabel: "models/*_v7_grid.onnx",
+        shortTip: "前期规则抓战力、留对子、严格先上本后碰牌；拿到核心锚点自动热切对应 10 阵营单人 V7 模型，并开启 2 回合防误卖护栏。",
+        desc: "开局先由规则老师抓战力、留对子，严格先上本后碰牌；命中核心锚点（或触发 R5/R8 兜底）后自动锁定阵营，热切对应 10 阵营单人 V7 逐格专精模型并开启 2 回合防误卖护栏。",
+        preferred_strategies: ["众志合一(阿米娅)", "外勤医疗(Touch)", "统御号令(伊奥莱塔)", "以己之长(陈)", "量体裁衣(裁度)"],
+      },
+    };
+
+    function isValidCoopModelId(id) {
+      return Boolean(id && (id === "pivot_coop" || coopModels.some(x => x.id === id)));
+    }
+
+    function isValidSoloModelId(id) {
+      return Boolean(id && (id === "auto" || id === "pivot_solo" || availableModels.some(x => x.id === id)));
+    }
+
     function populateModelOptionsForZone(preferredId) {
       const selModel = document.getElementById("selModel");
       if (!selModel) return;
       selModel.innerHTML = "";
       if (brainZone === "coop") {
+        // 顶部固定挂载「动态转型接力」虚拟入口，不修改原有 10 个 4人叠层模型分组
+        const pivotCoopOpt = document.createElement("option");
+        pivotCoopOpt.value = "pivot_coop";
+        pivotCoopOpt.textContent = PIVOT_MODEL_META.pivot_coop.optionText;
+        selModel.appendChild(pivotCoopOpt);
         const tierGroups = [
           [1, "优先推荐"],
           [2, "车队强推"],
           [3, "备选"],
         ];
         if (!coopModels.length) {
-          const empty = document.createElement("option");
-          empty.value = "";
-          empty.textContent = "models/coop/ 下暂无 4人叠层模型";
-          selModel.appendChild(empty);
+          selModel.value = "pivot_coop";
+          lastCoopModelId = "pivot_coop";
         } else {
           tierGroups.forEach(([rank, label]) => {
             const list = coopModels.filter(m => Number(m.tier_rank || 3) === rank);
@@ -5035,7 +5537,7 @@
             selModel.appendChild(grp);
           });
           const target = preferredId || lastCoopModelId;
-          if (target && coopModels.some(x => x.id === target)) {
+          if (isValidCoopModelId(target)) {
             selModel.value = target;
           } else {
             selModel.value = coopModels[0].id;
@@ -5043,6 +5545,10 @@
           lastCoopModelId = selModel.value;
         }
       } else {
+        const pivotSoloOpt = document.createElement("option");
+        pivotSoloOpt.value = "pivot_solo";
+        pivotSoloOpt.textContent = PIVOT_MODEL_META.pivot_solo.optionText;
+        selModel.appendChild(pivotSoloOpt);
         availableModels.forEach(item => {
           const opt = document.createElement("option");
           opt.value = item.id;
@@ -5054,10 +5560,12 @@
         autoOpt.textContent = "自动按 Ban 表选绝活";
         selModel.appendChild(autoOpt);
         const target = preferredId || lastSoloModelId;
-        if (target && (target === "auto" || availableModels.some(x => x.id === target))) {
+        if (isValidSoloModelId(target)) {
           selModel.value = target;
         } else if (availableModels.length > 0) {
           selModel.value = availableModels[0].id;
+        } else {
+          selModel.value = "pivot_solo";
         }
         lastSoloModelId = selModel.value;
       }
@@ -5068,9 +5576,9 @@
       const next = zone === "coop" ? "coop" : "solo";
       const selModel = document.getElementById("selModel");
       if (selModel && selModel.value) {
-        if (brainZone === "coop" && coopModels.some(x => x.id === selModel.value)) {
+        if (brainZone === "coop" && isValidCoopModelId(selModel.value)) {
           lastCoopModelId = selModel.value;
-        } else if (brainZone === "solo" && (selModel.value === "auto" || availableModels.some(x => x.id === selModel.value))) {
+        } else if (brainZone === "solo" && isValidSoloModelId(selModel.value)) {
           lastSoloModelId = selModel.value;
         }
       }
@@ -5108,6 +5616,7 @@
       const card = document.getElementById("coopInlineCard");
       const stats = document.getElementById("coopInlineStats");
       const badge = document.getElementById("coopInlineBadge");
+      const descEl = document.getElementById("coopInlineDesc");
       if (!card) return;
       const show = brainZone === "coop" && document.getElementById("selBrain").value === "onnx";
       card.style.display = show ? "flex" : "none";
@@ -5115,8 +5624,25 @@
       if (!activeCoop) {
         if (badge) badge.textContent = "未检测到 4人叠层模型";
         if (stats) stats.innerHTML = "";
+        if (descEl) { descEl.style.display = "none"; descEl.textContent = ""; }
         return;
       }
+      if (activeCoop.id === "pivot_coop") {
+        if (badge) badge.textContent = activeCoop.badge || "智能接力 · 先规则等核";
+        if (stats) {
+          stats.innerHTML =
+            `<div class="coop-inline-stat"><small>前期阶段</small><strong style="color:#fde68a">规则等核</strong></div>` +
+            `<div class="coop-inline-stat"><small>上本顺序</small><strong style="color:#8ee7f7">先升后碰</strong></div>` +
+            `<div class="coop-inline-stat"><small>热切池</small><strong style="color:#6ee7b7">${coopModels.length}/10阵营</strong></div>` +
+            `<div class="coop-inline-stat"><small>防误卖</small><strong style="color:#8ee7f7">2回合</strong></div>`;
+        }
+        if (descEl) {
+          descEl.style.display = "";
+          descEl.textContent = activeCoop.shortTip || "";
+        }
+        return;
+      }
+      if (descEl) { descEl.style.display = "none"; descEl.textContent = ""; }
       const met = activeCoop.metrics || {};
       const dieStr = String(met.would_die || "-");
       const dieClr = dieStr === "100%" ? "#fca5a5" : "#fde68a";
@@ -5189,6 +5715,30 @@
           <div>阵营策略：<b>${escHtml(modeLabel)}</b></div>
           <div>推荐策略：<b>${escHtml(rulePref.slice(0, 5).join(" / "))}</b></div>
           <div style="margin-top:4px;color:var(--ok)">● 支持伊桑即买即卖与自定义预设阵容优先级</div>`;
+        return;
+      }
+      if (selVal === "pivot_coop" || selVal === "pivot_solo") {
+        const pm = PIVOT_MODEL_META[selVal];
+        const isPivotCoop = selVal === "pivot_coop";
+        const poolCount = isPivotCoop
+          ? coopModels.length
+          : availableModels.filter(x => String(x.name || "").endsWith("_v7_grid.onnx")).length;
+        renderStrategyOptions(pm.preferred_strategies || []);
+        renderCoopInlineCard(isPivotCoop ? pm : null);
+        const zoneTag = isPivotCoop
+          ? `<span style="display:inline-block;margin-left:6px;padding:1px 6px;border-radius:4px;font-size:11px;background:var(--amber-soft);color:#fde68a;border:1px solid var(--amber-line)">4人叠层 · 动态转型接力</span>`
+          : `<span style="display:inline-block;margin-left:6px;padding:1px 6px;border-radius:4px;font-size:11px;background:var(--accent-soft);color:#9ef0ff;border:1px solid var(--accent-line)">单人兜底 · 动态转型接力</span>`;
+        const missWarn = poolCount < 10
+          ? `<div style="color:var(--amber)">提示：当前仅检测到 ${poolCount}/10 个专精模型，缺失阵营触发转型时将自动降级为聚焦规则老师。</div>`
+          : "";
+        box.innerHTML = `<div>当前 AI：<b>${escHtml(pm.display_name)}</b>${zoneTag}</div>
+          <div style="color:var(--ink-dim)">${escHtml(pm.desc)}</div>
+          <div>阶段策略：<b>先规则抓战力 / 留对子 / 严格先上本后碰牌</b> → 拿到核心锚点自动热切对应 10 阵营专精模型 + <b>2 回合防误卖护栏</b></div>
+          <div class="tnum">热切池：<b translate="no">${escHtml(pm.poolLabel)}</b>（本地已就绪 <b>${poolCount}/10</b> 个阵营 · 标识 <code translate="no">${escHtml(pm.id)}</code>）</div>
+          <div>推荐策略：<b>${escHtml(pm.preferred_strategies.join(" / "))}</b></div>
+          ${missWarn}
+          <div style="margin-top:4px;color:var(--ok)">● 锁定后自动对齐伊桑动态抽卡 · 新局回退 R1 自动复位等核</div>`;
+        renderCoopModels();
         return;
       }
       if (selVal === "auto") {
@@ -6649,10 +7199,10 @@
       coopModels = data.coop_models || [];
       const selModel = document.getElementById("selModel");
       const oldModel = selModel ? selModel.value : "";
-      if (oldModel && coopModels.some(x => x.id === oldModel)) {
+      if (isValidCoopModelId(oldModel)) {
         brainZone = "coop";
         lastCoopModelId = oldModel;
-      } else if (oldModel && (oldModel === "auto" || availableModels.some(x => x.id === oldModel))) {
+      } else if (isValidSoloModelId(oldModel)) {
         lastSoloModelId = oldModel;
       }
       setBrainZone(brainZone, brainZone === "coop" ? lastCoopModelId : lastSoloModelId);
@@ -8240,7 +8790,526 @@
       }
     }
 
-    window.addEventListener("resize", () => renderShotOverlay(latestAiMemory));
+    // ── 静帧识别区域（ROI）与长宽比校准弹窗（零轮询 · PointerEvent 8手柄拖拽） ──
+    const ROI_HANDLES = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
+    let roiState = {
+      nodes: [],
+      aspectMode: "auto",
+      shopExpanded: true,
+      frameW: 1280,
+      frameH: 720,
+      hasScreenshot: false,
+      autoViewport: null,
+      defaults: {},
+      viewportOverride: null,
+      roiOverrides: {},
+      activeKey: "viewport",
+      dirty: false,
+    };
+    let roiDragState = null;
+
+    function _clampRoiRect(rc, minSpan) {
+      const ms = minSpan || 0.015;
+      let nx = Number(rc[0]);
+      let ny = Number(rc[1]);
+      let nw = Number(rc[2]);
+      let nh = Number(rc[3]);
+      if (!Number.isFinite(nx)) nx = 0;
+      if (!Number.isFinite(ny)) ny = 0;
+      if (!Number.isFinite(nw)) nw = ms;
+      if (!Number.isFinite(nh)) nh = ms;
+      nx = Math.max(0, Math.min(1 - ms, nx));
+      ny = Math.max(0, Math.min(1 - ms, ny));
+      nw = Math.max(ms, Math.min(1 - nx, nw));
+      nh = Math.max(ms, Math.min(1 - ny, nh));
+      return [
+        Math.round(nx * 1e6) / 1e6,
+        Math.round(ny * 1e6) / 1e6,
+        Math.round(nw * 1e6) / 1e6,
+        Math.round(nh * 1e6) / 1e6,
+      ];
+    }
+
+    function _getRoiRect(key) {
+      if (key === "viewport") {
+        return roiState.viewportOverride || roiState.defaults.viewport || [0, 0, 1, 1];
+      }
+      return roiState.roiOverrides[key] || roiState.defaults[key] || [0.1, 0.1, 0.2, 0.1];
+    }
+
+    function _isRoiModified(key) {
+      return key === "viewport" ? Boolean(roiState.viewportOverride) : Boolean(roiState.roiOverrides[key]);
+    }
+
+    function _setRoiRect(key, rc) {
+      const minSpan = key === "viewport" ? 0.35 : 0.015;
+      const clean = _clampRoiRect(rc, minSpan);
+      if (key === "viewport") {
+        if (clean[0] <= 0.002 && clean[1] <= 0.002 && clean[2] >= 0.996 && clean[3] >= 0.996) {
+          roiState.viewportOverride = null;
+        } else {
+          roiState.viewportOverride = clean;
+          if (roiState.aspectMode === "16:9") {
+            roiState.aspectMode = "custom";
+            const sel = document.getElementById("roiAspectSel");
+            if (sel) sel.value = "custom";
+          }
+        }
+      } else {
+        roiState.roiOverrides[key] = clean;
+      }
+      roiState.dirty = true;
+    }
+
+    function _updateRoiStageAspect() {
+      const inner = document.getElementById("roiStageInner");
+      const outer = inner ? inner.parentElement : null;
+      if (!inner || !outer) return;
+      const w = Math.max(16, Number(roiState.frameW) || 1280);
+      const h = Math.max(16, Number(roiState.frameH) || 720);
+      const ar = w / h;
+      const availW = Math.max(120, outer.clientWidth - 16);
+      const availH = Math.max(120, outer.clientHeight - 16);
+      let boxW = availW;
+      let boxH = boxW / ar;
+      if (boxH > availH) {
+        boxH = availH;
+        boxW = boxH * ar;
+      }
+      inner.style.width = `${Math.floor(boxW)}px`;
+      inner.style.height = `${Math.floor(boxH)}px`;
+      inner.style.aspectRatio = `${w} / ${h}`;
+      const infoEl = document.getElementById("roiFrameInfo");
+      if (infoEl) {
+        infoEl.textContent = `参考帧：${w}×${h}（比例 ${ar.toFixed(3)} · ${roiState.hasScreenshot ? "已加载静帧" : "参考网格"}）`;
+      }
+    }
+
+    function _loadRoiSnapshotImage() {
+      const img = document.getElementById("roiStageImg");
+      const empty = document.getElementById("roiStageEmpty");
+      if (!img || !empty) return;
+      if (!roiState.hasScreenshot) {
+        img.style.display = "none";
+        img.removeAttribute("src");
+        empty.style.display = "flex";
+        return;
+      }
+      img.onload = () => {
+        if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+          roiState.frameW = img.naturalWidth;
+          roiState.frameH = img.naturalHeight;
+        }
+        img.style.display = "block";
+        empty.style.display = "none";
+        _updateRoiStageAspect();
+      };
+      img.onerror = () => {
+        img.style.display = "none";
+        empty.style.display = "flex";
+      };
+      img.src = `/api/screenshot?fmt=jpeg&q=88&t=${Date.now()}`;
+    }
+
+    function _applyRoiPayload(data, keepDraft) {
+      if (!data || !data.ok) return;
+      roiState.nodes = Array.isArray(data.nodes) ? data.nodes : roiState.nodes;
+      const fr = data.frame || {};
+      roiState.frameW = Number(fr.width) || 1280;
+      roiState.frameH = Number(fr.height) || 720;
+      roiState.hasScreenshot = Boolean(fr.has_screenshot);
+      roiState.autoViewport = Array.isArray(fr.auto_viewport) ? fr.auto_viewport : null;
+      roiState.defaults = data.defaults || {};
+
+      const sel = document.getElementById("roiAspectSel");
+      if (sel && Array.isArray(data.aspect_presets) && data.aspect_presets.length) {
+        const prevVal = keepDraft ? roiState.aspectMode : String((data.config && data.config.aspect_mode) || "auto");
+        sel.innerHTML = data.aspect_presets
+          .map(p => `<option value="${escHtml(p.id)}">${escHtml(p.label)}</option>`)
+          .join("");
+        sel.value = prevVal;
+      }
+
+      if (!keepDraft) {
+        const cfg = data.config || {};
+        roiState.aspectMode = String(cfg.aspect_mode || "auto");
+        roiState.viewportOverride = Array.isArray(cfg.viewport) ? cfg.viewport.slice(0, 4) : null;
+        roiState.roiOverrides = {};
+        if (cfg.rois && typeof cfg.rois === "object") {
+          for (const [k, v] of Object.entries(cfg.rois)) {
+            if (Array.isArray(v) && v.length === 4) {
+              roiState.roiOverrides[k] = v.slice(0, 4);
+            }
+          }
+        }
+        roiState.dirty = false;
+        if (sel) sel.value = roiState.aspectMode;
+      }
+
+      const cntHint = document.getElementById("roiNodeCountHint");
+      if (cntHint) cntHint.textContent = `${roiState.nodes.length} 个可编辑节点 · 静帧预览`;
+      const autoTag = document.getElementById("roiAutoVpTag");
+      if (autoTag) {
+        if (roiState.autoViewport && (roiState.autoViewport[0] > 0.005 || roiState.autoViewport[1] > 0.005)) {
+          autoTag.textContent = `检测到黑边 (${(roiState.autoViewport[2] * 100).toFixed(1)}%×${(roiState.autoViewport[3] * 100).toFixed(1)}%)`;
+        } else {
+          autoTag.textContent = roiState.hasScreenshot ? "无明显黑边" : "";
+        }
+      }
+      const btnExp = document.getElementById("btnRoiCamExp");
+      const btnCol = document.getElementById("btnRoiCamCol");
+      if (btnExp) btnExp.classList.toggle("btn-sync", Boolean(roiState.shopExpanded));
+      if (btnCol) btnCol.classList.toggle("btn-sync", !roiState.shopExpanded);
+
+      _updateRoiStageAspect();
+      renderRoiNodeList();
+      renderRoiBoxes();
+      syncRoiCoordInputs();
+    }
+
+    function renderRoiNodeList() {
+      const box = document.getElementById("roiNodeList");
+      if (!box) return;
+      let modCnt = roiState.viewportOverride ? 1 : 0;
+      modCnt += Object.keys(roiState.roiOverrides).length;
+      const modTag = document.getElementById("roiModCountTag");
+      if (modTag) modTag.textContent = `${modCnt} 项自定义`;
+      box.innerHTML = roiState.nodes.map(n => {
+        const isAct = n.key === roiState.activeKey;
+        const isMod = _isRoiModified(n.key);
+        const isVp = n.key === "viewport";
+        return `<button type="button" class="roi-node-btn${isAct ? " active" : ""}${isVp ? " is-vp" : ""}" onclick="selectRoiNode(${jsAttr(n.key)})">`
+          + `<span class="roi-node-title">${escHtml(n.label)}<span class="roi-node-key">(${escHtml(n.key)})</span></span>`
+          + (isMod ? `<span class="roi-badge-mod">已改</span>` : "")
+          + `</button>`;
+      }).join("");
+    }
+
+    function syncRoiCoordInputs() {
+      const key = roiState.activeKey || "viewport";
+      const meta = roiState.nodes.find(n => n.key === key) || { label: key, hint: "" };
+      const rc = _getRoiRect(key);
+      const nameEl = document.getElementById("roiActiveNodeName");
+      if (nameEl) nameEl.textContent = `当前：${meta.label}`;
+      const hintEl = document.getElementById("roiActiveNodeHint");
+      if (hintEl) hintEl.textContent = meta.hint || "";
+      const roEl = document.getElementById("roiCoordReadout");
+      if (roEl) {
+        roEl.textContent = `X=${(rc[0] * 100).toFixed(2)}%, Y=${(rc[1] * 100).toFixed(2)}%, W=${(rc[2] * 100).toFixed(2)}%, H=${(rc[3] * 100).toFixed(2)}%`;
+      }
+      const inX = document.getElementById("roiInX");
+      const inY = document.getElementById("roiInY");
+      const inW = document.getElementById("roiInW");
+      const inH = document.getElementById("roiInH");
+      if (inX) inX.value = (rc[0] * 100).toFixed(2);
+      if (inY) inY.value = (rc[1] * 100).toFixed(2);
+      if (inW) inW.value = (rc[2] * 100).toFixed(2);
+      if (inH) inH.value = (rc[3] * 100).toFixed(2);
+      const stEl = document.getElementById("roiSaveStatus");
+      if (stEl) {
+        stEl.textContent = roiState.dirty
+          ? "有未保存更改，请点击左下角「保存生效」"
+          : "修改后点击左下角「保存生效」写入 presets/roi_overrides.json";
+      }
+    }
+
+    function renderRoiBoxes() {
+      const layer = document.getElementById("roiBoxesLayer");
+      if (!layer) return;
+      layer.innerHTML = "";
+      for (const n of roiState.nodes) {
+        const key = n.key;
+        const rc = _getRoiRect(key);
+        const isAct = key === roiState.activeKey;
+        const isVp = key === "viewport";
+        const isMod = _isRoiModified(key);
+        const div = document.createElement("div");
+        div.className = "roi-box"
+          + (isVp ? " is-viewport" : "")
+          + (isMod ? " is-modified" : "")
+          + (isAct ? " is-active" : "");
+        div.dataset.key = key;
+        div.style.left = `${rc[0] * 100}%`;
+        div.style.top = `${rc[1] * 100}%`;
+        div.style.width = `${rc[2] * 100}%`;
+        div.style.height = `${rc[3] * 100}%`;
+
+        const tag = document.createElement("span");
+        tag.className = "roi-box-tag";
+        tag.textContent = isVp ? "有效画面" : n.label.replace(/（.*?）/g, "");
+        div.appendChild(tag);
+
+        div.addEventListener("pointerdown", (ev) => {
+          if (ev.target && ev.target.classList && ev.target.classList.contains("roi-handle")) return;
+          ev.stopPropagation();
+          if (roiState.activeKey !== key) {
+            roiState.activeKey = key;
+            renderRoiNodeList();
+            renderRoiBoxes();
+            syncRoiCoordInputs();
+            const freshBox = layer.querySelector(`.roi-box[data-key="${key}"]`);
+            if (freshBox) _beginRoiDrag(ev, freshBox, key, "move");
+            return;
+          }
+          _beginRoiDrag(ev, div, key, "move");
+        });
+
+        if (isAct) {
+          for (const dir of ROI_HANDLES) {
+            const hd = document.createElement("span");
+            hd.className = "roi-handle";
+            hd.dataset.dir = dir;
+            hd.addEventListener("pointerdown", (ev) => {
+              ev.stopPropagation();
+              _beginRoiDrag(ev, hd, key, dir);
+            });
+            div.appendChild(hd);
+          }
+        }
+        layer.appendChild(div);
+      }
+    }
+
+    function _beginRoiDrag(ev, captureEl, key, mode) {
+      const inner = document.getElementById("roiStageInner");
+      if (!inner) return;
+      const bounds = inner.getBoundingClientRect();
+      if (bounds.width <= 0 || bounds.height <= 0) return;
+      const startRect = _getRoiRect(key).slice(0, 4);
+      roiDragState = {
+        key,
+        mode,
+        pointerId: ev.pointerId,
+        captureEl,
+        startX: ev.clientX,
+        startY: ev.clientY,
+        boundsW: bounds.width,
+        boundsH: bounds.height,
+        startRect,
+      };
+      try {
+        captureEl.setPointerCapture(ev.pointerId);
+      } catch (_e) {}
+      const onMove = (mev) => {
+        if (!roiDragState || mev.pointerId !== roiDragState.pointerId) return;
+        const dx = (mev.clientX - roiDragState.startX) / roiDragState.boundsW;
+        const dy = (mev.clientY - roiDragState.startY) / roiDragState.boundsH;
+        const minSpan = roiDragState.key === "viewport" ? 0.35 : 0.015;
+        let [x, y, w, h] = roiDragState.startRect;
+        let x2 = x + w;
+        let y2 = y + h;
+        const m = roiDragState.mode;
+        if (m === "move") {
+          x = Math.max(0, Math.min(1 - w, x + dx));
+          y = Math.max(0, Math.min(1 - h, y + dy));
+          _setRoiRect(roiDragState.key, [x, y, w, h]);
+        } else {
+          if (m.includes("w")) x = Math.max(0, Math.min(x2 - minSpan, x + dx));
+          if (m.includes("e")) x2 = Math.min(1, Math.max(x + minSpan, x2 + dx));
+          if (m.includes("n")) y = Math.max(0, Math.min(y2 - minSpan, y + dy));
+          if (m.includes("s")) y2 = Math.min(1, Math.max(y + minSpan, y2 + dy));
+          _setRoiRect(roiDragState.key, [x, y, x2 - x, y2 - y]);
+        }
+        const layer = document.getElementById("roiBoxesLayer");
+        const activeDiv = layer ? layer.querySelector(`.roi-box[data-key="${roiDragState.key}"]`) : null;
+        const cur = _getRoiRect(roiDragState.key);
+        if (activeDiv) {
+          activeDiv.style.left = `${cur[0] * 100}%`;
+          activeDiv.style.top = `${cur[1] * 100}%`;
+          activeDiv.style.width = `${cur[2] * 100}%`;
+          activeDiv.style.height = `${cur[3] * 100}%`;
+          activeDiv.classList.toggle("is-modified", _isRoiModified(roiDragState.key));
+        }
+        syncRoiCoordInputs();
+      };
+      const onEnd = (uev) => {
+        if (!roiDragState || uev.pointerId !== roiDragState.pointerId) return;
+        try {
+          roiDragState.captureEl.releasePointerCapture(uev.pointerId);
+        } catch (_e) {}
+        captureEl.removeEventListener("pointermove", onMove);
+        captureEl.removeEventListener("pointerup", onEnd);
+        captureEl.removeEventListener("pointercancel", onEnd);
+        roiDragState = null;
+        renderRoiNodeList();
+      };
+      captureEl.addEventListener("pointermove", onMove);
+      captureEl.addEventListener("pointerup", onEnd);
+      captureEl.addEventListener("pointercancel", onEnd);
+    }
+
+    function selectRoiNode(key) {
+      roiState.activeKey = String(key || "viewport");
+      renderRoiNodeList();
+      renderRoiBoxes();
+      syncRoiCoordInputs();
+    }
+
+    function onRoiCoordInputChange() {
+      const x = (parseFloat((document.getElementById("roiInX") || {}).value) || 0) / 100;
+      const y = (parseFloat((document.getElementById("roiInY") || {}).value) || 0) / 100;
+      const w = (parseFloat((document.getElementById("roiInW") || {}).value) || 0) / 100;
+      const h = (parseFloat((document.getElementById("roiInH") || {}).value) || 0) / 100;
+      _setRoiRect(roiState.activeKey, [x, y, w, h]);
+      renderRoiNodeList();
+      renderRoiBoxes();
+      syncRoiCoordInputs();
+    }
+
+    async function _fetchRoiConfig(aspectPreview, keepDraft) {
+      const qs = new URLSearchParams();
+      if (aspectPreview) qs.set("aspect_mode", aspectPreview);
+      qs.set("shop_expanded", roiState.shopExpanded ? "1" : "0");
+      const r = await fetch(`/api/roi-config?${qs.toString()}`, { cache: "no-store" });
+      const data = await r.json();
+      if (!r.ok || !data.ok) {
+        throw new Error(data.error || `HTTP ${r.status}`);
+      }
+      _applyRoiPayload(data, keepDraft);
+      return data;
+    }
+
+    async function openRoiEditor() {
+      const dlg = document.getElementById("roiEditorDialog");
+      if (!dlg) return;
+      if (!dlg._roiCloseBound) {
+        dlg._roiCloseBound = true;
+        dlg.addEventListener("close", () => {
+          dlg.returnValue = "";
+          roiDragState = null;
+        });
+      }
+      if (!dlg.open) dlg.showModal();
+      try {
+        await _fetchRoiConfig("", false);
+        _loadRoiSnapshotImage();
+      } catch (e) {
+        showToast(`读取识别区配置失败：${e.message || e}`);
+      }
+    }
+
+    function closeRoiEditor() {
+      const dlg = document.getElementById("roiEditorDialog");
+      if (dlg && dlg.open) dlg.close("cancel");
+    }
+
+    async function onRoiAspectChange() {
+      const sel = document.getElementById("roiAspectSel");
+      const mode = sel ? String(sel.value || "auto") : "auto";
+      roiState.aspectMode = mode;
+      if (mode === "16:9") {
+        roiState.viewportOverride = null;
+      }
+      roiState.dirty = true;
+      try {
+        await _fetchRoiConfig(mode, true);
+      } catch (e) {
+        showToast(`切换比例预览失败：${e.message || e}`);
+      }
+    }
+
+    async function onRoiCamModeChange(expanded) {
+      roiState.shopExpanded = Boolean(expanded);
+      try {
+        await _fetchRoiConfig(roiState.aspectMode, true);
+      } catch (e) {
+        showToast(`切换参考视角失败：${e.message || e}`);
+      }
+    }
+
+    function resetCurrentRoiNode() {
+      const key = roiState.activeKey;
+      if (key === "viewport") {
+        roiState.viewportOverride = null;
+      } else {
+        delete roiState.roiOverrides[key];
+      }
+      roiState.dirty = true;
+      renderRoiNodeList();
+      renderRoiBoxes();
+      syncRoiCoordInputs();
+    }
+
+    async function resetAllRoiNodes() {
+      try {
+        const r = await fetch("/api/roi-config/reset", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ aspect_mode: roiState.aspectMode || "auto" }),
+        });
+        const data = await r.json();
+        if (!r.ok || !data.ok) {
+          showToast(`重置失败：${data.error || r.status}`);
+          return;
+        }
+        _applyRoiPayload(data, false);
+        showToast("已重置全部识别区为默认坐标");
+      } catch (e) {
+        showToast(`重置失败：${e.message || e}`);
+      }
+    }
+
+    async function captureFreshRoiFrame() {
+      const btn = document.getElementById("btnRoiGrab");
+      if (btn) btn.disabled = true;
+      try {
+        const devEl = document.getElementById("selDevice");
+        const dev = devEl ? String(devEl.value || "auto") : "auto";
+        const r = await fetch("/api/capture-frame", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ device: dev }),
+        });
+        const data = await r.json();
+        if (!r.ok || !data.ok) {
+          showToast(data.message || data.error || "抓帧失败，请确认模拟器或游戏窗口已连接");
+          return;
+        }
+        await _fetchRoiConfig(roiState.aspectMode, true);
+        _loadRoiSnapshotImage();
+        showToast("已抓取最新静帧");
+      } catch (e) {
+        showToast(`抓帧失败：${e.message || e}`);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function saveRoiConfig() {
+      const btn = document.getElementById("btnRoiSave");
+      if (btn) btn.disabled = true;
+      try {
+        const payload = {
+          aspect_mode: roiState.aspectMode || "auto",
+          viewport: roiState.viewportOverride,
+          rois: roiState.roiOverrides,
+        };
+        const r = await fetch("/api/roi-config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await r.json();
+        if (!r.ok || !data.ok) {
+          showToast(`保存失败：${data.error || r.status}`);
+          return;
+        }
+        _applyRoiPayload(data, false);
+        showToast("识别区与比例配置已保存并热生效");
+        const dlg = document.getElementById("roiEditorDialog");
+        if (dlg && dlg.open) dlg.close("save");
+      } catch (e) {
+        showToast(`保存失败：${e.message || e}`);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    window.addEventListener("resize", () => {
+      renderShotOverlay(latestAiMemory);
+      const roiDlg = document.getElementById("roiEditorDialog");
+      if (roiDlg && roiDlg.open) _updateRoiStageAspect();
+    });
     enhanceAllSelects();
     initMainTabs();
     initMemEditor();

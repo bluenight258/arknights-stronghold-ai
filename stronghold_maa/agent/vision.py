@@ -1747,6 +1747,7 @@ class StrongholdVision:
         if img is None:
             return []
         h, w = img.shape[:2]
+        self.geo.update_viewport_from_image(img)
         hand_rect = self.geo.roi_hand_area(w, h, k)
         crop = self._crop_rect(img, hand_rect)
         if crop.size == 0:
@@ -1836,7 +1837,10 @@ class StrongholdVision:
         if img is None:
             return []
         h, w = img.shape[:2]
-        scale_1080 = max(1e-6, self.geo.base_scale(w, h))
+        vx, vy, vw, vh = self.geo.update_viewport_from_image(img)
+        scale_1080 = max(1e-6, self.geo.base_scale(vw, vh))
+        vcx = vx + vw * 0.5
+        vcy = vy + vh * 0.5
 
         if occupied_bench_slots is not None:
             bench_occ_set = {int(b) for b in occupied_bench_slots if 0 <= int(b) <= 9}
@@ -1848,21 +1852,51 @@ class StrongholdVision:
         bench_feet: list[tuple[float, float]] = []
         for b_idx in bench_occ_set:
             bp = self.geo.bench_slot_point(b_idx, w, h, shop_expanded=shop_expanded, k=k)
-            bx_1080 = 960.0 + (bp.x - w * 0.5) / scale_1080
-            by_1080 = 540.0 + (bp.y - h * 0.5) / scale_1080
+            bx_1080 = 960.0 + (bp.x - vcx) / scale_1080
+            by_1080 = 540.0 + (bp.y - vcy) / scale_1080
             bench_feet.append((bx_1080, by_1080 + 18.0))
 
-        readings: list[EquipSlotReading] = []
+        # 第一遍：按 14% 内缩核心采集各未遮挡装备格的梯度能量与色差，排除砖缝/网格边缘干扰
+        slot_meta: list[tuple[int, list[float], bool, float, float, float, bool]] = []
+        valid_scores: list[float] = []
         for eq_idx in range(5):
             rect = self.geo.equip_slot_rect(eq_idx, w, h, shop_expanded=shop_expanded)
             norm_rect = rect.to_norm_rect(w, h)
             pt = self.geo.equip_slot_point(eq_idx, w, h, shop_expanded=shop_expanded)
-            cx_1080 = 960.0 + (pt.x - w * 0.5) / scale_1080
-            cy_1080 = 540.0 + (pt.y - h * 0.5) / scale_1080
+            cx_1080 = 960.0 + (pt.x - vcx) / scale_1080
+            cy_1080 = 540.0 + (pt.y - vcy) / scale_1080
             occluded = any(
                 abs(cx_1080 - bx) <= 72.0 and (fy - 175.0) <= cy_1080 <= (fy + 20.0)
                 for bx, fy in bench_feet
             )
+            if occluded:
+                slot_meta.append((eq_idx, norm_rect, True, 0.0, 0.0, 0.0, False))
+                continue
+
+            cell = self._crop_rect(img, rect)
+            if cell.size == 0:
+                slot_meta.append((eq_idx, norm_rect, False, 0.0, 0.0, 0.0, False))
+                continue
+            ch, cw = cell.shape[:2]
+            pad_x = max(1, int(cw * 0.14)) if cw >= 8 else 0
+            pad_y = max(1, int(ch * 0.14)) if ch >= 8 else 0
+            core = cell[pad_y : max(pad_y + 1, ch - pad_y), pad_x : max(pad_x + 1, cw - pad_x)]
+            gray = cv2.cvtColor(core, cv2.COLOR_BGR2GRAY)
+            gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
+            gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
+            edge_energy = float(np.mean(cv2.magnitude(gx, gy)))
+            color_std = float(np.mean(np.std(core.astype(np.float32), axis=(0, 1))))
+            score = edge_energy + color_std * 0.85
+            valid_scores.append(score)
+            slot_meta.append((eq_idx, norm_rect, False, edge_energy, color_std, score, True))
+
+        # 第二遍：以最安静 2 格动态基线（上限 115 防 5/5 满装自抬门限）+ 梯度/色差双重门限抑制雪地/高纹理空砖误报
+        baseline = float(np.mean(sorted(valid_scores)[:2])) if len(valid_scores) >= 2 else 0.0
+        base_cap = min(baseline, 115.0)
+        threshold = max(130.0, base_cap + 48.0, base_cap * 1.48)
+
+        readings: list[EquipSlotReading] = []
+        for eq_idx, norm_rect, occluded, edge_energy, color_std, score, has_cell in slot_meta:
             if occluded:
                 readings.append(
                     EquipSlotReading(
@@ -1876,18 +1910,10 @@ class StrongholdVision:
                     )
                 )
                 continue
-
-            cell = self._crop_rect(img, rect)
-            if cell.size == 0:
+            if not has_cell:
                 readings.append(EquipSlotReading(slot=eq_idx, occupied=False, occluded=False, norm_rect=norm_rect))
                 continue
-            gray = cv2.cvtColor(cell, cv2.COLOR_BGR2GRAY)
-            gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
-            gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
-            edge_energy = float(np.mean(cv2.magnitude(gx, gy)))
-            color_std = float(np.mean(np.std(cell.astype(np.float32), axis=(0, 1))))
-            score = edge_energy + color_std * 0.85
-            raw_occ = bool(score >= 105.0 and color_std >= 26.0)
+            raw_occ = bool(score >= threshold and edge_energy >= 82.0 and color_std >= 28.0)
             conf = round(min(1.0, max(0.0, score / 160.0)), 4) if raw_occ else round(min(0.45, max(0.0, score / 200.0)), 4)
             readings.append(
                 EquipSlotReading(
@@ -2002,13 +2028,18 @@ class StrongholdVision:
         img = _normalize_bgr_uint8(image)
         if not refs_doc or img is None:
             return None, 999.0, 0.0
-        h0, w0 = img.shape[:2]
+        fh, fw = img.shape[:2]
+        if fw < 160 or fh < 90:
+            return None, 999.0, 0.0
+        vx, vy, vw, vh = self.geo.update_viewport_from_image(img)
+        vp_img = img[vy : vy + vh, vx : vx + vw] if (vw >= 160 and vh >= 90) else img
+        h0, w0 = vp_img.shape[:2]
         if w0 < 160 or h0 < 90:
             return None, 999.0, 0.0
         # 缩至 400px 宽与官方 BoardRecognizer.cs 采样面积完全一致
         tw = 400
         th = max(1, int(round(h0 * (400.0 / w0))))
-        small = cv2.resize(img, (tw, th), interpolation=cv2.INTER_AREA)
+        small = cv2.resize(vp_img, (tw, th), interpolation=cv2.INTER_AREA)
 
         cam = "expanded" if shop_expanded else "collapsed"
         cam_corners = refs_doc.get("cameras", {}).get(cam)
@@ -2016,8 +2047,13 @@ class StrongholdVision:
             return None, 999.0, 0.0
         src = np.array([p[0] for p in cam_corners], dtype=np.float32)
         dst = np.array([p[1] for p in cam_corners], dtype=np.float32)
-        # 16:9 下 225/th == 1.0 零改动；非 16:9（如 16:10 宽屏）自动补偿纵轴比例
-        dst[:, 1] = (dst[:, 1] - 0.5) * (225.0 / float(th)) + 0.5
+        # 16:9 零改动；窄高屏（如 16:10 / 4:3）补偿纵轴 Y，超宽屏（如 20:9 / 21:9）补偿横轴 X（严禁反向拉扯 Y）
+        vp_ar = w0 / float(max(1, h0))
+        ref_ar = 16.0 / 9.0
+        if vp_ar < ref_ar - 0.02:
+            dst[:, 1] = (dst[:, 1] - 0.5) * (225.0 / float(th)) + 0.5
+        elif vp_ar > ref_ar + 0.02:
+            dst[:, 0] = (dst[:, 0] - 0.5) * (ref_ar / vp_ar) + 0.5
         M = cv2.getPerspectiveTransform(src, dst)
 
         pts: list[list[float]] = []
@@ -2042,6 +2078,8 @@ class StrongholdVision:
                 mb = small[y0:y1, x0:x1].mean(axis=(0, 1))
                 samples.append([float(mb[2]), float(mb[1]), float(mb[0])])
         samp_arr = np.array(samples, dtype=np.float32)
+        if float(samp_arr.std()) < 6.0:
+            return None, 999.0, 0.0
 
         ranked: list[tuple[float, float, str, np.ndarray, np.ndarray]] = []
         for mid, mrefs in refs_doc.get("maps", {}).items():
@@ -2061,13 +2099,13 @@ class StrongholdVision:
         gap = (ranked[1][0] - best_full) if len(ranked) >= 2 else 99.0
 
         color_ok = best_tr <= 18.0
-        if not color_ok and gap >= 4.5:
-            # 轻微亮度/色彩空间偏移兜底（仅补偿中位偏色向量范数 <= 20，严防暗幕/菜单误判）
+        if not color_ok and gap >= 3.5:
+            # 轻微亮度/色彩空间偏移兜底（仅补偿中位偏色向量范数 <= 28，严防暗幕/菜单误判）
             off = np.median(samp_arr - best_ref, axis=0)
-            if float((off ** 2).sum()) <= 20.0 * 20.0:
+            if float((off ** 2).sum()) <= 28.0 * 28.0:
                 eu_c = np.minimum(45.0, np.sqrt(((samp_arr - best_ref - off) ** 2).sum(axis=1)))
                 tr_c = float(np.sort(eu_c)[: max(1, int(len(eu_c) * 0.7))].mean())
-                color_ok = tr_c <= 14.0
+                color_ok = tr_c <= 16.0
 
         gap_ok = gap >= 4.5
         if color_ok and not gap_ok and len(ranked) >= 2 and gap >= 2.5:
@@ -2313,6 +2351,7 @@ class StrongholdVision:
             h, w = img.shape[:2]
             if w < 160 or h < 90:
                 return {}
+            self.geo.update_viewport_from_image(img)
             bar_rect = self.geo.roi_covenant_bar(w, h, k)
             crop = self._crop_rect(img, bar_rect)
             if crop.size == 0:
@@ -2323,7 +2362,11 @@ class StrongholdVision:
             fb = strip[:, :, 0].astype(np.float32)
             fg = strip[:, :, 1].astype(np.float32)
             fr = strip[:, :, 2].astype(np.float32)
-            blue_px = (fb > 100.0) & (fb > fr * 1.4) & (fb > fg * 1.05)
+            # 同时覆盖经典蓝色盟约环与 2.8.01 实机青绿色盟约环（RGB 约 [62, 172, 148]）
+            blue_px = (
+                ((fb > 100.0) & (fb > fr * 1.4) & (fb > fg * 1.05))
+                | ((fg > 110.0) & (fb > 85.0) & (fg > fr * 1.35) & (fb > fr * 1.25))
+            )
             cols = np.where(blue_px.sum(axis=0) >= 5)[0]
             if len(cols) == 0:
                 return {}
@@ -2469,6 +2512,7 @@ class StrongholdVision:
         if img is None:
             return LiveScreenState(width=0, height=0, theme=theme or "terminal")
         h, w = img.shape[:2]
+        self.geo.update_viewport_from_image(img)
         eff_theme = theme or self.detect_shop_theme(img)
         st = LiveScreenState(width=w, height=h, theme=eff_theme)
 

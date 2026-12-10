@@ -41,6 +41,7 @@ from env import (
     TOTAL_ROUNDS,
     V7_NUM_ACTIONS,
     V7_OBS_DIM,
+    V8_OBS_DIM,
 )
 if torch is not None:
     from model import StrongholdActorCritic
@@ -76,19 +77,23 @@ def _log(msg: str) -> None:
 
 def _load_v7_model(ckpt_path: Path, device: Any) -> StrongholdActorCritic:
     if torch is None:
-        raise RuntimeError("当前环境未安装 PyTorch，无法加载 V7 老师权重。")
+        raise RuntimeError("当前环境未安装 PyTorch，无法加载专精老师权重。")
     ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
     obs_dim = int(ckpt.get("obs_dim", V7_OBS_DIM))
     num_actions = int(ckpt.get("num_actions", V7_NUM_ACTIONS))
     hidden_dim = int(ckpt.get("hidden_dim", 384))
     num_blocks = int(ckpt.get("num_blocks", 4))
-    if obs_dim != V7_OBS_DIM or num_actions != V7_NUM_ACTIONS:
-        raise ValueError(f"老师权重非 V7 (1227/56) 架构：{ckpt_path} ({obs_dim}/{num_actions})")
+    if obs_dim not in (V7_OBS_DIM, V8_OBS_DIM) or num_actions != V7_NUM_ACTIONS:
+        raise ValueError(f"老师权重非 V7/V8 (1227|2119 / 56) 架构：{ckpt_path} ({obs_dim}/{num_actions})")
     model = StrongholdActorCritic(
         obs_dim=obs_dim,
         num_actions=num_actions,
         hidden_dim=hidden_dim,
         num_blocks=num_blocks,
+        use_hl_gauss_value=bool(ckpt.get("use_hl_gauss_value", False)),
+        hl_num_bins=int(ckpt.get("hl_num_bins", 51)),
+        use_aux_heads=bool(ckpt.get("use_aux_heads", False)),
+        use_simba_norm=bool(ckpt.get("use_simba_norm", False)),
     ).to(device)
     model.load_pretrained_compatible(ckpt["model_state"])
     model.eval()

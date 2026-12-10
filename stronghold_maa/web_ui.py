@@ -327,6 +327,7 @@ for _p in (str(_ROOT), str(_RL_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+from agent.geometry import StrongholdGeometry  # noqa: E402
 from agent.main import StrongholdAgentController, cleanup_debug_cache  # noqa: E402
 from agent.onnx_brain import (  # noqa: E402
     DEFAULT_AVOID_COVENANTS,
@@ -340,6 +341,13 @@ from agent.preset_store import (  # noqa: E402
     check_preset_map_warnings,
     extract_active_preset,
     normalize_and_validate_preset,
+)
+from agent.roi_store import (  # noqa: E402
+    ASPECT_PRESETS,
+    ROI_NODE_DEFS,
+    VALID_ASPECT_MODES,
+    RoiConfigReader,
+    detect_active_viewport,
 )
 from env import STRAT_META, V5_PASSIVE_STRATEGIES, GameCatalog  # noqa: E402
 
@@ -731,30 +739,30 @@ COOP_MODEL_DISPLAY_CATALOG: dict[str, dict[str, Any]] = {
     "victoria_v7_sb.onnx": {
         "display_name": "大维多利亚·联机叠层Boss",
         "faction": "维多利亚",
-        "desc": "Wave 18 终极模拟+20 锁血叠层版 · R14 过关 71.0% / R15 67.0%，极度依赖装备 (11.82)",
+        "desc": "Wave 22 V8 96-Token 2.8.01 实测版 · 同规则通关 24.0%（旧V7 2.0%），R14 44.0%，R15削血 58.3%，均装 10.43，均漏 27.7",
         "order": 9,
-        "tier_rank": 3,
-        "tier_label": "备选",
-        "badge": "u400 · R14最强",
+        "tier_rank": 1,
+        "tier_label": "优先推荐",
+        "badge": "W22 V8 · 2.8.01主力",
         "metrics": {
-            "best_upd": "u400",
-            "r15_eval": "67.0%",
-            "r15_replay": "67.0%",
-            "old_init": "59.0%",
-            "vs_old": "+8.0pp",
-            "vs_teacher": "+0.0pp",
-            "r14_clear": "71.0%",
-            "r15_dmg": "77.0%",
-            "six_core": "94.0%",
-            "focus_layers": "317.6",
-            "total_core_layers": "344.2",
-            "leaks": "107.1",
-            "would_die": "100%",
-            "elites": "1.61",
-            "equips": "11.82",
-            "waste": "20.49",
-            "ethan": "0.00/0.00",
-            "sha8": "62aa7cf7",
+            "best_upd": "w22-u300",
+            "r15_eval": "33.0%",
+            "r15_replay": "24.0%",
+            "old_init": "2.0%",
+            "vs_old": "+22.0pp",
+            "vs_teacher": "-",
+            "r14_clear": "44.0%",
+            "r15_dmg": "58.3%",
+            "six_core": "-",
+            "focus_layers": "229.8",
+            "total_core_layers": "229.8",
+            "leaks": "27.7",
+            "would_die": "-",
+            "elites": "4.75",
+            "equips": "10.43",
+            "waste": "-",
+            "ethan": "-",
+            "sha8": "b3b8080c",
         },
         "preferred_strategies": ("自发制造(洛洛)", "全力熔铸(奥达)", "外勤医疗(Touch)", "众志合一(阿米娅)", "优等生(Pith)"),
     },
@@ -803,11 +811,14 @@ class StrongholdWebController:
         self.override_file = self.root_dir / "debug" / "memory_override.json"
         self.control_file = self.root_dir / "debug" / "manual_control.json"
         self.presets_file = self.root_dir / "presets" / "custom_presets.json"
+        self.roi_file = self.root_dir / "presets" / "roi_overrides.json"
         self.model_path = self.root_dir / "models" / "best.onnx"
 
         self._lock = threading.RLock()
         self._catalog = GameCatalog.load(self.data_dir)
         self._preset_store = PresetStoreReader(self.presets_file)
+        self._roi_store = RoiConfigReader(self.roi_file)
+        self._roi_geo: StrongholdGeometry | None = None
         self._jpeg_cache: tuple[int, int, int, bytes] | None = None
         self._avatar_dirs: tuple[Path, ...] = (
             self.root_dir / "data" / "operator_avatars",
@@ -1242,7 +1253,35 @@ class StrongholdWebController:
         if obs_dim <= 0:
             sess = None
             raw_bytes = None
-        if obs_dim == 1227:
+            try:
+                import onnxruntime as ort
+
+                sess_opts = ort.SessionOptions()
+                sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
+                sess_opts.intra_op_num_threads = 1
+                sess_opts.inter_op_num_threads = 1
+                sess_opts.enable_mem_pattern = False
+                sess_opts.enable_cpu_mem_arena = False
+                try:
+                    sess = ort.InferenceSession(str(mp), sess_options=sess_opts, providers=["CPUExecutionProvider"])
+                except Exception:
+                    raw_bytes = mp.read_bytes()
+                    sess = ort.InferenceSession(raw_bytes, sess_options=sess_opts, providers=["CPUExecutionProvider"])
+                ish = sess.get_inputs()[0].shape
+                if len(ish) >= 2 and isinstance(ish[1], int):
+                    obs_dim = int(ish[1])
+                if len(sess.get_inputs()) > 1:
+                    msh = sess.get_inputs()[1].shape
+                    if len(msh) >= 2 and isinstance(msh[1], int):
+                        num_actions = int(msh[1])
+            except Exception:
+                pass
+            finally:
+                sess = None
+                raw_bytes = None
+        if obs_dim == 2119:
+            arch = "V8 逐格选位 96-Token (2119维/56动作)"
+        elif obs_dim == 1227:
             arch = "V7 逐格选位 77-Token (1227维/56动作)"
         elif obs_dim == 879:
             arch = "V6 完整实体语义 48-Token (879维)"
@@ -1272,9 +1311,15 @@ class StrongholdWebController:
             self._model_inspect_cache[cache_key] = dict(res_info)
         return res_info
 
+    _VIRTUAL_PIVOT_LABELS: dict[str, str] = {
+        "pivot_coop": "动态转型接力（先规则等核 → 4人叠层AI）",
+        "pivot_solo": "动态转型接力（先规则等核 → 单人V7 AI）",
+    }
+
     def _resolve_allowed_model_rel(self, raw: str) -> str | None:
         """
         严格白名单校验模型相对路径，仅允许：
+          - 虚拟动态转型接力标识：pivot_coop / pivot_solo（兼容 models/pivot_* 与 models/coop/pivot_coop）
           - models/<name>.onnx（或单段文件名 <name>.onnx 映射至 models/<name>.onnx）
           - models/coop/<name>.onnx
         拒绝任何绝对路径、盘符、空字节与 '..' 目录穿越。
@@ -1287,6 +1332,17 @@ class StrongholdWebController:
         parts = [p for p in txt.split("/") if p]
         if not parts or any(p in (".", "..") for p in parts):
             return None
+        if len(parts) == 1 and parts[0].lower() in self._VIRTUAL_PIVOT_LABELS:
+            return parts[0].lower()
+        if len(parts) == 2 and parts[0].lower() == "models" and parts[1].lower() in self._VIRTUAL_PIVOT_LABELS:
+            return parts[1].lower()
+        if (
+            len(parts) == 3
+            and parts[0].lower() == "models"
+            and parts[1].lower() == "coop"
+            and parts[2].lower() == "pivot_coop"
+        ):
+            return "pivot_coop"
         if len(parts) == 1:
             sub_dir = "models"
             fname = parts[0]
@@ -1309,6 +1365,9 @@ class StrongholdWebController:
     def _model_display_label(self, model_rel: str) -> str:
         if model_rel == "auto":
             return "自动按Ban选绝活"
+        low_key = str(model_rel or "").strip().lower()
+        if low_key in self._VIRTUAL_PIVOT_LABELS:
+            return self._VIRTUAL_PIVOT_LABELS[low_key]
         fname = Path(model_rel).name
         if model_rel.startswith("models/coop/") and fname in COOP_MODEL_DISPLAY_CATALOG:
             return str(COOP_MODEL_DISPLAY_CATALOG[fname]["display_name"])
@@ -1822,14 +1881,14 @@ class StrongholdWebController:
                         for m in self.list_available_models()
                         if m.get("exists") and int(m.get("obs_dim") or 0) > 0
                     ]
-                    v7_avail = [m for m in avail if int(m.get("obs_dim") or 0) == 1227]
+                    v7_avail = [m for m in avail if int(m.get("obs_dim") or 0) in (2119, 1227)]
                     if v7_avail:
                         model_sel = str(v7_avail[0]["id"])
                     elif avail:
                         model_sel = str(avail[0]["id"])
                     else:
                         model_sel = "models/best.onnx"
-                # 安全校验：仅允许 auto、models/<name>.onnx 或 models/coop/<name>.onnx
+                # 安全校验：仅允许 auto、pivot_coop、pivot_solo、models/<name>.onnx 或 models/coop/<name>.onnx
                 if model_sel != "auto":
                     resolved_rel = self._resolve_allowed_model_rel(model_sel)
                     model_sel = resolved_rel or "models/best.onnx"
@@ -3365,13 +3424,15 @@ class StrongholdWebController:
         cfg_mp = str(self._current_cfg.get("model_path") or "").strip()
         if cfg_mp and cfg_mp != "auto":
             resolved_rel = self._resolve_allowed_model_rel(cfg_mp)
+            if resolved_rel in self._VIRTUAL_PIVOT_LABELS:
+                return ctrl._get_brain("onnx", resolved_rel)
             if resolved_rel:
                 selected = self.root_dir / resolved_rel
         if selected is None and self.model_path.is_file() and self.model_path.name != "best.onnx":
             selected = self.model_path
         if selected is None:
             avail = [m for m in self.list_available_models() if m.get("exists") and int(m.get("obs_dim") or 0) > 0]
-            v7_avail = [m for m in avail if int(m.get("obs_dim") or 0) == 1227]
+            v7_avail = [m for m in avail if int(m.get("obs_dim") or 0) in (2119, 1227)]
             if v7_avail:
                 selected = self.root_dir / str(v7_avail[0]["id"])
             elif avail:
@@ -3531,6 +3592,98 @@ class StrongholdWebController:
             out["predicted_action"] = predicted_action
         return True, int(HTTPStatus.OK), out
 
+    def _get_roi_geo(self) -> StrongholdGeometry:
+        with self._lock:
+            if self._roi_geo is None:
+                self._roi_geo = StrongholdGeometry(self.data_dir, roi_config_path=self.roi_file)
+            return self._roi_geo
+
+    def _probe_preview_frame_for_roi(self) -> tuple[int, int, tuple[int, int, int, int] | None, bool]:
+        """读取最新预览截图的尺寸与自动黑边视口（支持中文路径，缺图时安全回退 1280×720）。"""
+        if not self.debug_img.is_file():
+            return 1280, 720, None, False
+        try:
+            import cv2
+            import numpy as np
+
+            raw = np.fromfile(str(self.debug_img), dtype=np.uint8)
+            img = cv2.imdecode(raw, cv2.IMREAD_COLOR)
+            if img is None or img.ndim < 2:
+                return 1280, 720, None, False
+            fh, fw = int(img.shape[0]), int(img.shape[1])
+            if fw < 16 or fh < 16:
+                return 1280, 720, None, False
+            det = detect_active_viewport(img)
+            return fw, fh, det, True
+        except Exception:
+            return 1280, 720, None, False
+
+    def get_roi_config_payload(
+        self,
+        *,
+        aspect_mode_preview: str | None = None,
+        shop_expanded: bool = True,
+        ui_scale: float = 1.0,
+    ) -> dict[str, Any]:
+        """返回已保存的 ROI 配置、当前预览帧尺寸、默认/生效归一化框、比例预设与节点定义。"""
+        cfg = self._roi_store.load()
+        fw, fh, det_vp, has_shot = self._probe_preview_frame_for_roi()
+        k_val = max(0.5, min(2.0, float(ui_scale or 1.0)))
+        geo = self._get_roi_geo()
+        with self._lock:
+            if det_vp is not None:
+                geo.set_active_viewport(fw, fh, *det_vp)
+            else:
+                geo.clear_active_viewport()
+            preview_mode = str(aspect_mode_preview or "").strip().lower()
+            if preview_mode and preview_mode in VALID_ASPECT_MODES:
+                geo.set_roi_config({"aspect_mode": preview_mode, "viewport": None, "rois": {}})
+                defaults = geo.compute_roi_nodes_norm(fw, fh, k=k_val, shop_expanded=shop_expanded, ignore_overrides=True)
+                geo.set_roi_config(None)
+            else:
+                defaults = geo.compute_roi_nodes_norm(fw, fh, k=k_val, shop_expanded=shop_expanded, ignore_overrides=True)
+            effective = geo.compute_roi_nodes_norm(fw, fh, k=k_val, shop_expanded=shop_expanded, ignore_overrides=False)
+
+        auto_vp_norm: list[float] | None = None
+        if det_vp is not None and fw > 0 and fh > 0:
+            vx, vy, vw, vh = det_vp
+            auto_vp_norm = [round(vx / fw, 6), round(vy / fh, 6), round(vw / fw, 6), round(vh / fh, 6)]
+        return {
+            "ok": True,
+            "config": cfg,
+            "frame": {
+                "width": fw,
+                "height": fh,
+                "has_screenshot": has_shot,
+                "auto_viewport": auto_vp_norm,
+            },
+            "defaults": defaults,
+            "effective": effective,
+            "aspect_presets": list(ASPECT_PRESETS),
+            "nodes": list(ROI_NODE_DEFS),
+        }
+
+    def save_roi_config(self, raw_obj: Any) -> tuple[bool, int, dict[str, Any]]:
+        """校验并原子保存 ROI 与长宽比预设（实机托管按 mtime_ns 热重载，无需重启）。"""
+        saved, err = self._roi_store.save(raw_obj)
+        if err is not None or saved is None:
+            return False, int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": err or "ROI 配置校验失败"}
+        roi_cnt = len(saved.get("rois") or {})
+        has_vp = "自定义视口" if saved.get("viewport") else "默认视口"
+        self.append_log("ok", f"📐 已保存识别区校准配置（比例={saved['aspect_mode']} · {has_vp} · 自定义框 {roi_cnt} 个）")
+        return True, int(HTTPStatus.OK), self.get_roi_config_payload()
+
+    def reset_roi_config(self, raw_obj: Any = None) -> tuple[bool, int, dict[str, Any]]:
+        """重置自定义视口与所有识别框，仅保留指定长宽比预设（默认 auto）。"""
+        if raw_obj is not None and not isinstance(raw_obj, dict):
+            return False, int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": "请求体必须为 JSON 对象"}
+        mode = str((raw_obj or {}).get("aspect_mode") or "auto").strip().lower()
+        if mode not in VALID_ASPECT_MODES:
+            return False, int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": f"不支持的长宽比模式：{mode}"}
+        self._roi_store.reset(aspect_mode=mode)
+        self.append_log("ok", f"📐 已重置全部识别区为默认配置（比例={mode}）")
+        return True, int(HTTPStatus.OK), self.get_roi_config_payload()
+
 
 class _StrongholdHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = os.name != "nt"
@@ -3652,6 +3805,23 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                 mid = (qs.get("map_id") or [""])[0]
                 self._send_json(ctrl.get_presets_payload(map_id=mid or None))
                 return
+            if path == "/api/roi-config":
+                qs = parse_qs(parsed.query)
+                mode_p = (qs.get("aspect_mode") or [""])[0].strip().lower() or None
+                exp_raw = (qs.get("shop_expanded") or ["1"])[0].strip().lower()
+                shop_exp = exp_raw not in ("0", "false", "no")
+                try:
+                    k_val = float((qs.get("k") or ["1.0"])[0] or 1.0)
+                except (TypeError, ValueError):
+                    k_val = 1.0
+                self._send_json(
+                    ctrl.get_roi_config_payload(
+                        aspect_mode_preview=mode_p,
+                        shop_expanded=shop_exp,
+                        ui_scale=k_val,
+                    )
+                )
+                return
             if path == "/api/op-avatar":
                 qs = parse_qs(parsed.query)
                 op_name = (qs.get("name") or [""])[0]
@@ -3749,6 +3919,22 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                         self._send_json({"ok": False, "error": read_err}, HTTPStatus.BAD_REQUEST)
                         return
                     _ok, status_code, resp_obj = ctrl.delete_preset(raw_obj)
+                    self._send_json(resp_obj, status_code)
+                    return
+                if path == "/api/roi-config":
+                    raw_obj, read_err = self._read_json_strict()
+                    if read_err is not None:
+                        self._send_json({"ok": False, "error": read_err}, HTTPStatus.BAD_REQUEST)
+                        return
+                    _ok, status_code, resp_obj = ctrl.save_roi_config(raw_obj)
+                    self._send_json(resp_obj, status_code)
+                    return
+                if path == "/api/roi-config/reset":
+                    raw_obj, read_err = self._read_json_strict()
+                    if read_err is not None:
+                        self._send_json({"ok": False, "error": read_err}, HTTPStatus.BAD_REQUEST)
+                        return
+                    _ok, status_code, resp_obj = ctrl.reset_roi_config(raw_obj)
                     self._send_json(resp_obj, status_code)
                     return
                 self._send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)

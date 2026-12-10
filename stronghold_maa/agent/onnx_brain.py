@@ -38,6 +38,7 @@ from combat_sim import (  # noqa: E402
     TacticalPlacer,
     can_place_unit_on_tile,
     compute_attack_cells,
+    search_lookahead_placement,
 )
 from env import (  # noqa: E402
     ACT_BUY_START,
@@ -73,8 +74,91 @@ from env import (  # noqa: E402
     UnitInst,
     V7_NUM_ACTIONS,
     V7_OBS_DIM,
+    V8_NUM_ACTIONS,
+    V8_OBS_DIM,
 )
 from teacher import TeacherPolicy  # noqa: E402
+
+try:
+    from pivot_policy import (  # noqa: E402
+        FACTION_TO_COOP_ONNX,
+        FACTION_TO_SOLO_ONNX,
+        PIVOT_CORE_CARDS,
+        PivotRuleTeacher,
+        apply_transition_sell_guard,
+    )
+
+    _HAS_PIVOT_POLICY = True
+except ImportError:
+    FACTION_TO_COOP_ONNX = {}
+    FACTION_TO_SOLO_ONNX = {}
+    PIVOT_CORE_CARDS = {}
+    PivotRuleTeacher = None  # type: ignore[assignment,misc]
+    apply_transition_sell_guard = None  # type: ignore[assignment]
+    _HAS_PIVOT_POLICY = False
+
+# 动态转型接力虚拟模型标识（非真实 .onnx 文件，按局内核心锚点自动热切对应阵营专精模型）
+VIRTUAL_PIVOT_MODEL_KEYS: tuple[str, str] = ("pivot_coop", "pivot_solo")
+
+
+def _ensure_pivot_policy_imported() -> bool:
+    """确保已加载 stronghold_rl_ai/pivot_policy.py（兼容延迟落盘时动态重试导入）。"""
+    global FACTION_TO_COOP_ONNX, FACTION_TO_SOLO_ONNX, PIVOT_CORE_CARDS
+    global PivotRuleTeacher, apply_transition_sell_guard, _HAS_PIVOT_POLICY
+    if _HAS_PIVOT_POLICY and PivotRuleTeacher is not None and apply_transition_sell_guard is not None:
+        return True
+    if _RL_DIR.is_dir() and str(_RL_DIR) not in sys.path:
+        sys.path.insert(0, str(_RL_DIR))
+    try:
+        import importlib
+
+        mod = importlib.import_module("pivot_policy")
+        FACTION_TO_COOP_ONNX = getattr(mod, "FACTION_TO_COOP_ONNX")
+        FACTION_TO_SOLO_ONNX = getattr(mod, "FACTION_TO_SOLO_ONNX")
+        PIVOT_CORE_CARDS = getattr(mod, "PIVOT_CORE_CARDS")
+        PivotRuleTeacher = getattr(mod, "PivotRuleTeacher")
+        apply_transition_sell_guard = getattr(mod, "apply_transition_sell_guard")
+        _HAS_PIVOT_POLICY = True
+        return True
+    except Exception:
+        return False
+
+
+def parse_pivot_model_mode(raw: str | Path | None) -> str | None:
+    """解析动态转型接力虚拟模型标识（兼容 Path、models/pivot_*、大小写、空白与绝对路径）。"""
+    if raw is None:
+        return None
+    txt = str(raw).strip().replace("\\", "/").rstrip("/")
+    if not txt or "\x00" in txt:
+        return None
+    last = txt.rsplit("/", 1)[-1].strip().lower()
+    if last == "pivot_coop":
+        return "coop"
+    if last == "pivot_solo":
+        return "solo"
+    return None
+
+
+def _resolve_pivot_models_dir(raw: str | Path | None) -> Path:
+    """解析动态转型接力热切模型根目录（默认 stronghold_maa/models，兼容绝对路径测试目录）。"""
+    default_dir = _ROOT / "models"
+    if raw is None:
+        return default_dir
+    try:
+        p = Path(str(raw).strip())
+    except Exception:
+        return default_dir
+    if p.is_absolute():
+        parent = p.parent
+        if parent.name.lower() == "coop" and parent.parent.name.lower() == "models" and parent.parent.is_dir():
+            return parent.parent
+        if parent.name.lower() == "models" and parent.is_dir():
+            return parent
+        if (parent / "models").is_dir():
+            return parent / "models"
+        if parent.is_dir():
+            return parent
+    return default_dir
 
 
 def parse_rule_focus_faction(raw: str | None, valid_cores: set[str] | tuple[str, ...]) -> str | None:
@@ -173,6 +257,10 @@ class OnnxStrongholdBrain:
         self.model_obs_dim: int = OBS_DIM
         self.model_num_actions: int = NUM_ACTIONS
         self.is_v7_tile_model: bool = False
+        self.is_v8_model: bool = False
+        self.enable_lookahead_placement: bool = True
+        self.lookahead_trials: int = 16
+        self.last_lookahead_note: str = ""
         self.model_loaded_path: Path | None = None
         self._last_synced_round: int = 1
         self._preview_round: int = 1
@@ -190,6 +278,21 @@ class OnnxStrongholdBrain:
         self.last_ethan_action_note: str = ""
         self.custom_preset: dict[str, Any] | None = None
         self.last_preset_action_note: str = ""
+        # 动态转型接力状态（pivot_coop / pivot_solo）：前期规则等核，命中核心锚点后热切专精 ONNX
+        self.pivot_mode: str | None = None
+        self._pivot_teacher: Any = None
+        self._pivot_sess_cache: dict[str, dict[str, Any]] = {}
+        self._pivot_locked_faction: str | None = None
+        self._pivot_round: int | None = None
+        self._pivot_trigger_card: str | None = None
+        self._pivot_reason: str = ""
+        self._pivot_active_model_rel: str | None = None
+        self._pivot_last_round_seen: int = 1
+        self._pivot_failed_factions: set[str] = set()
+        self._models_dir: Path = _ROOT / "models"
+        self.pivot_transition_guard_rounds: int = 2
+        self.last_pivot_action_note: str = ""
+        self.last_pivot_action_tag: str = ""
         self._override_locked_fields: set[str] = set()
         self._override_round: int | None = None
         self._override_ocr_round: int | None = None
@@ -204,7 +307,11 @@ class OnnxStrongholdBrain:
         self.set_avoid_covenants(DEFAULT_AVOID_COVENANTS if avoid_covenants is None else avoid_covenants)
 
         if brain_mode == "onnx" and model_path is not None:
-            self._try_load_onnx(Path(model_path))
+            p_mode = parse_pivot_model_mode(model_path)
+            if p_mode is not None:
+                self._init_pivot_mode(p_mode, model_path)
+            else:
+                self._try_load_onnx(Path(model_path))
 
     def set_focus_faction(self, focus_faction: str | None) -> None:
         """设置纯规则引擎的可选专精阵营（None 表示通才看 Ban 自动选阵）。"""
@@ -522,14 +629,27 @@ class OnnxStrongholdBrain:
         return out
 
     def _sync_env_v7_mode(self) -> None:
+        self.is_v8_model = (
+            self.session is not None
+            and self.model_obs_dim == V8_OBS_DIM
+            and self.model_num_actions == V8_NUM_ACTIONS
+        )
         self.is_v7_tile_model = (
             self.session is not None
-            and self.model_obs_dim == V7_OBS_DIM
+            and self.model_obs_dim in (V7_OBS_DIM, V8_OBS_DIM)
             and self.model_num_actions == V7_NUM_ACTIONS
         )
+        self.env.enable_v8_obs = self.is_v8_model
         self.env.enable_tile_placement = self.is_v7_tile_model
-        self.env.obs_dim = V7_OBS_DIM if self.is_v7_tile_model else OBS_DIM
-        self.env.num_actions = V7_NUM_ACTIONS if self.is_v7_tile_model else NUM_ACTIONS
+        if self.is_v8_model:
+            self.env.obs_dim = V8_OBS_DIM
+            self.env.num_actions = V8_NUM_ACTIONS
+        elif self.is_v7_tile_model:
+            self.env.obs_dim = V7_OBS_DIM
+            self.env.num_actions = V7_NUM_ACTIONS
+        else:
+            self.env.obs_dim = OBS_DIM
+            self.env.num_actions = NUM_ACTIONS
 
     def _try_load_onnx(self, path: Path) -> None:
         resolved = path if path.is_absolute() else (_ROOT / path)
@@ -563,8 +683,187 @@ class OnnxStrongholdBrain:
             self.is_v7_tile_model = False
             self._sync_env_v7_mode()
 
+    def _init_pivot_mode(self, mode: str, raw_model_path: str | Path | None = None) -> None:
+        """初始化动态转型接力模式（不把 pivot_coop/pivot_solo 当作磁盘 .onnx 文件加载）。"""
+        self.pivot_mode = mode
+        self._models_dir = _resolve_pivot_models_dir(raw_model_path)
+        self._pivot_locked_faction = None
+        self._pivot_round = None
+        self._pivot_trigger_card = None
+        self._pivot_reason = ""
+        self._pivot_active_model_rel = None
+        self._pivot_failed_factions.clear()
+        self.last_pivot_action_note = ""
+        self.last_pivot_action_tag = ""
+        self._pivot_last_round_seen = max(1, int(getattr(self.env, "round_num", 1) or 1))
+        self.session = None
+        self.model_loaded_path = None
+        self._model_focus_hint = None
+        self.model_obs_dim = OBS_DIM
+        self.model_num_actions = NUM_ACTIONS
+        self.is_v7_tile_model = False
+        self._sync_env_v7_mode()
+        if _ensure_pivot_policy_imported() and PivotRuleTeacher is not None:
+            self._pivot_teacher = PivotRuleTeacher(pool=mode, avoid_covenants=set(self.avoid_covenants))
+        else:
+            self._pivot_teacher = None
+            print(
+                f"[转型接力 警告] 未找到 pivot_policy 模块（mode={mode}），暂回退至默认规则老师",
+                flush=True,
+            )
+
+    def _sync_pivot_teacher_avoid(self) -> None:
+        """将当前主动避开阵营同步到 PivotRuleTeacher 实例。"""
+        if self._pivot_teacher is not None and hasattr(self._pivot_teacher, "avoid_covenants"):
+            self._pivot_teacher.avoid_covenants = set(self.avoid_covenants)
+
+    def _reset_pivot_state(self) -> None:
+        """复位动态转型接力单局锁定状态（保留 _pivot_sess_cache 以便后续对局秒级热切）。"""
+        self._pivot_locked_faction = None
+        self._pivot_round = None
+        self._pivot_trigger_card = None
+        self._pivot_reason = ""
+        self._pivot_active_model_rel = None
+        self._pivot_failed_factions.clear()
+        self.last_pivot_action_note = ""
+        self.last_pivot_action_tag = ""
+        self._pivot_last_round_seen = 1
+        if self.pivot_mode is None:
+            return
+        self.session = None
+        self.model_loaded_path = None
+        self._model_focus_hint = None
+        self.model_obs_dim = OBS_DIM
+        self.model_num_actions = NUM_ACTIONS
+        self.is_v7_tile_model = False
+        self._sync_env_v7_mode()
+        if self._pivot_teacher is not None:
+            self._pivot_teacher.reset()
+            self._sync_pivot_teacher_avoid()
+
+    def get_pivot_status(self) -> dict[str, Any]:
+        """返回动态转型接力当前运行状态快照，供测试、日志与前端透视读取。"""
+        return {
+            "pivot_mode": self.pivot_mode,
+            "locked_faction": self._pivot_locked_faction,
+            "pivot_round": self._pivot_round,
+            "pivot_trigger_card": self._pivot_trigger_card,
+            "pivot_reason": self._pivot_reason,
+            "active_model_rel": self._pivot_active_model_rel,
+            "last_action_tag": self.last_pivot_action_tag,
+            "last_action_note": self.last_pivot_action_note,
+            "cached_factions": sorted(self._pivot_sess_cache.keys()),
+            "last_round_seen": int(self._pivot_last_round_seen),
+        }
+
+    def _load_pivot_faction_session(self, faction: str) -> bool:
+        """按锁定阵营热加载并缓存对应专精 ONNX 会话；文件缺失或异常时优雅降级返回 False。"""
+        cached = self._pivot_sess_cache.get(faction)
+        if cached is not None:
+            self.session = cached["session"]
+            self.model_obs_dim = int(cached["obs_dim"])
+            self.model_num_actions = int(cached["num_actions"])
+            self.model_loaded_path = cached["path"]
+            self._pivot_active_model_rel = str(cached["rel_path"])
+            self._model_focus_hint = faction
+            self._sync_env_v7_mode()
+            return True
+
+        table = FACTION_TO_COOP_ONNX if self.pivot_mode == "coop" else FACTION_TO_SOLO_ONNX
+        raw_rel = table.get(faction) if isinstance(table, dict) else None
+        if not raw_rel:
+            if faction not in self._pivot_failed_factions:
+                self._pivot_failed_factions.add(faction)
+                print(
+                    f"[转型接力 警告] 阵营【{faction}】在 {self.pivot_mode} 模型映射表中无对应条目，降级为聚焦规则老师",
+                    flush=True,
+                )
+            self.session = None
+            self.model_loaded_path = None
+            self._pivot_active_model_rel = None
+            self._model_focus_hint = faction
+            self._sync_env_v7_mode()
+            return False
+
+        sub_rel = str(raw_rel).strip().replace("\\", "/").lstrip("/")
+        if sub_rel.startswith("models/"):
+            sub_rel = sub_rel[len("models/") :]
+        resolved = self._models_dir / sub_rel
+        display_rel = f"models/{sub_rel}"
+        if not resolved.is_file():
+            if faction not in self._pivot_failed_factions:
+                self._pivot_failed_factions.add(faction)
+                print(
+                    f"[转型接力 警告] 阵营【{faction}】专精模型缺失（降级为聚焦规则老师）：{resolved}",
+                    flush=True,
+                )
+            self.session = None
+            self.model_loaded_path = None
+            self._pivot_active_model_rel = None
+            self._model_focus_hint = faction
+            self._sync_env_v7_mode()
+            return False
+
+        try:
+            import onnxruntime as ort
+
+            try:
+                sess = ort.InferenceSession(str(resolved), providers=["CPUExecutionProvider"])
+            except Exception:
+                # 兼容 Windows 中文目录路径下 onnxruntime C++ 无法直接按路径打开文件的问题
+                sess = ort.InferenceSession(resolved.read_bytes(), providers=["CPUExecutionProvider"])
+            obs_dim = OBS_DIM
+            num_actions = NUM_ACTIONS
+            inp_shape = sess.get_inputs()[0].shape
+            if len(inp_shape) >= 2 and isinstance(inp_shape[1], int):
+                obs_dim = int(inp_shape[1])
+            mask_shape = sess.get_inputs()[1].shape if len(sess.get_inputs()) > 1 else []
+            if len(mask_shape) >= 2 and isinstance(mask_shape[1], int):
+                num_actions = int(mask_shape[1])
+            self._pivot_sess_cache[faction] = {
+                "session": sess,
+                "obs_dim": obs_dim,
+                "num_actions": num_actions,
+                "path": resolved,
+                "rel_path": display_rel,
+                "short_rel": sub_rel,
+            }
+            self._pivot_failed_factions.discard(faction)
+            self.session = sess
+            self.model_obs_dim = obs_dim
+            self.model_num_actions = num_actions
+            self.model_loaded_path = resolved
+            self._pivot_active_model_rel = display_rel
+            self._model_focus_hint = faction
+            self._sync_env_v7_mode()
+            return True
+        except Exception as exc:
+            if faction not in self._pivot_failed_factions:
+                self._pivot_failed_factions.add(faction)
+                print(
+                    f"[转型接力 警告] 热加载【{faction}】专精模型失败（降级为聚焦规则老师）：{resolved} | {exc}",
+                    flush=True,
+                )
+            self.session = None
+            self.model_loaded_path = None
+            self._pivot_active_model_rel = None
+            self._model_focus_hint = faction
+            self.model_obs_dim = OBS_DIM
+            self.model_num_actions = NUM_ACTIONS
+            self.is_v7_tile_model = False
+            self._sync_env_v7_mode()
+            return False
+
     @property
     def active_engine_name(self) -> str:
+        if self.pivot_mode is not None:
+            pool_lbl = "4人叠层" if self.pivot_mode == "coop" else "单人V7"
+            if self._pivot_locked_faction:
+                r_tag = f"R{self._pivot_round}" if self._pivot_round is not None else "R?"
+                if self.session is not None and self.model_loaded_path is not None:
+                    return f"PivotHandoff({pool_lbl}·锁定[{self._pivot_locked_faction}]->{self.model_loaded_path.name}, {r_tag})"
+                return f"PivotHandoff({pool_lbl}·锁定[{self._pivot_locked_faction}]·规则降级, {r_tag})"
+            return f"PivotHandoff({pool_lbl}·规则等核中)"
         if self.session is not None:
             v7_tag = ", V7逐格选位" if self.is_v7_tile_model else ""
             return f"ONNX({self.model_loaded_path.name}, obs={self.model_obs_dim}, act={self.model_num_actions}{v7_tag})"
@@ -778,6 +1077,7 @@ class OnnxStrongholdBrain:
             return
         self.avoid_covenants = valid
         self._sync_effective_bans()
+        self._sync_pivot_teacher_avoid()
 
     def set_banned_covenants(self, banned_core: set[str], banned_add: set[str] | None = None) -> None:
         """将实机读取到的本局 Ban 阵营同步进影子环境（独立保存本局真实 Ban 并自动合并避开阵营）。"""
@@ -840,6 +1140,9 @@ class OnnxStrongholdBrain:
             self._upg_cache = None
             self.upgrade_blocked_round = None
             self._preview_round = 1
+            if self.pivot_mode is not None:
+                self._reset_pivot_state()
+                self._pivot_last_round_seen = r_in
         elif r_in is not None and r_in > self._last_synced_round:
             if self._override_round is not None:
                 unlock_ceil = max(
@@ -881,6 +1184,8 @@ class OnnxStrongholdBrain:
         self._last_synced_round = 1
         self._preview_round = 1
         self._refresh_wave_preview(1)
+        if self.pivot_mode is not None:
+            self._reset_pivot_state()
 
     def clear_memory_override(self, fields: Any = None) -> None:
         """解除全部或指定的记忆覆盖锁，允许后续 OCR 正常同步。"""
@@ -1244,7 +1549,8 @@ class OnnxStrongholdBrain:
                 eq_spec = self.env.catalog.equipments.get(card_name) if raw_kind != "operator" else None
                 if raw_kind == "equipment" or (raw_kind == "auto" and op_spec is None and eq_spec is not None):
                     if eq_spec is not None:
-                        price = parsed_cost if parsed_cost is not None else EQ_PRICE_BY_TIER.get(eq_spec.tier, eq_spec.tier)
+                        eq_default_price = int(getattr(eq_spec, "price", 0) or 0) or EQ_PRICE_BY_TIER.get(eq_spec.tier, eq_spec.tier)
+                        price = parsed_cost if parsed_cost is not None else eq_default_price
                         new_shop[slot] = ShopCard(
                             slot=slot,
                             kind="equipment",
@@ -1739,10 +2045,83 @@ class OnnxStrongholdBrain:
             return None
         return ethan_act, target_cov
 
+    def _predict_action_with_pivot_teacher(self, mask: np.ndarray) -> tuple[int, str]:
+        """调用 PivotRuleTeacher 执行单步规则决策（不自动改写锁定状态，严格遵守避开阵营与动作掩码）。"""
+        if self._pivot_teacher is None:
+            act_fb, _ = self._predict_action_with_teacher(mask)
+            return act_fb, "默认规则老师"
+        hidden: list[int] = []
+        if self.avoid_covenants and not self.env.in_promo_shop:
+            for s, card in enumerate(self.env.shop):
+                if (
+                    not card.bought
+                    and card.kind == "operator"
+                    and card.op_spec is not None
+                    and card.op_spec.core_covenants
+                    and all(c in self.avoid_covenants for c in card.op_spec.core_covenants)
+                ):
+                    card.bought = True
+                    hidden.append(s)
+        try:
+            act = int(self._pivot_teacher.select_action(self.env, allow_pivot_update=False))
+            tag = str(getattr(self._pivot_teacher, "last_action_tag", "") or "")
+            if (act < 0 or act >= mask.shape[0] or not bool(mask[act])) and act == ACT_FREEZE:
+                prev_frz = self.env.frozen
+                self.env.frozen = True
+                try:
+                    act = int(self._pivot_teacher.select_action(self.env, allow_pivot_update=False))
+                    tag = str(getattr(self._pivot_teacher, "last_action_tag", "") or tag)
+                finally:
+                    self.env.frozen = prev_frz
+            if act < 0 or act >= mask.shape[0] or not bool(mask[act]):
+                if ACT_END_TURTLE < mask.shape[0] and bool(mask[ACT_END_TURTLE]):
+                    act = ACT_END_TURTLE
+                else:
+                    valid = np.flatnonzero(mask)
+                    act = int(valid[0]) if len(valid) > 0 else ACT_END_BALANCED
+            return act, tag
+        finally:
+            for s in hidden:
+                self.env.shop[s].bought = False
+
+    def _apply_pivot_sell_guard(
+        self,
+        act: int,
+        mask: np.ndarray,
+        logits: np.ndarray | None,
+    ) -> tuple[int, bool, str]:
+        """转型后过渡期防误卖护栏：拦截卖出核心锚点或唯一同阵营卡。"""
+        if (
+            self.pivot_mode is None
+            or self._pivot_locked_faction is None
+            or self._pivot_round is None
+            or apply_transition_sell_guard is None
+        ):
+            return act, False, ""
+        guarded, blocked, reason = apply_transition_sell_guard(
+            self.env,
+            int(act),
+            mask,
+            locked_faction=self._pivot_locked_faction,
+            pivot_round=int(self._pivot_round),
+            logits=logits,
+            transition_guard_rounds=int(self.pivot_transition_guard_rounds),
+        )
+        g_act = int(guarded)
+        if g_act < 0 or g_act >= mask.shape[0] or not bool(mask[g_act]):
+            if ACT_END_BALANCED < mask.shape[0] and bool(mask[ACT_END_BALANCED]):
+                g_act = ACT_END_BALANCED
+            else:
+                valid = np.flatnonzero(mask)
+                g_act = int(valid[0]) if len(valid) > 0 else ACT_END_BALANCED
+        return g_act, bool(blocked), str(reason or "")
+
     def _predict_action_impl(self) -> tuple[int, float]:
         """返回 (最优合法动作 ID, 策略置信度/价值参考)。"""
         self.last_ethan_action_note = ""
         self.last_preset_action_note = ""
+        self.last_pivot_action_note = ""
+        self.last_pivot_action_tag = ""
         if self.avoid_covenants:
             self.env.banned_core = set(self.env.banned_core) | self.avoid_covenants
         # 纯规则专精阵营若被本局 Ban 掉或列入主动避开名单，自动降级为通才动态选阵防死锁
@@ -1750,6 +2129,127 @@ class OnnxStrongholdBrain:
             self.env.focus_faction = None
         else:
             self.env.focus_faction = self.focus_faction
+
+        # 动态转型接力（pivot_coop / pivot_solo）：新局回合回退自动复位 + 核心锚点检测 + 专精热切
+        handoff_note = ""
+        if self.pivot_mode is not None:
+            cur_r = max(1, int(getattr(self.env, "round_num", 1) or 1))
+            if cur_r < self._pivot_last_round_seen:
+                self._reset_pivot_state()
+            self._pivot_last_round_seen = cur_r
+            if self._pivot_teacher is None and _ensure_pivot_policy_imported() and PivotRuleTeacher is not None:
+                self._pivot_teacher = PivotRuleTeacher(
+                    pool=self.pivot_mode,
+                    avoid_covenants=set(self.avoid_covenants),
+                )
+            self._sync_pivot_teacher_avoid()
+
+            if self._pivot_teacher is not None:
+                if self._pivot_locked_faction is None:
+                    det_fac, det_card, det_reason = self._pivot_teacher.detect_pivot_faction(
+                        self.env,
+                        avoid=self.avoid_covenants,
+                    )
+                    if det_fac:
+                        self._pivot_locked_faction = str(det_fac)
+                        self._pivot_round = cur_r
+                        self._pivot_trigger_card = str(det_card) if det_card else None
+                        self._pivot_reason = str(det_reason or "anchor")
+                        self._pivot_teacher.locked_faction = self._pivot_locked_faction
+                        self._pivot_teacher.pivot_round = self._pivot_round
+                        self._pivot_teacher.pivot_trigger_card = self._pivot_trigger_card
+                        self._pivot_teacher.pivot_reason = self._pivot_reason
+                        self._model_focus_hint = self._pivot_locked_faction
+                        loaded_ok = self._load_pivot_faction_session(self._pivot_locked_faction)
+                        card_desc = f"「{self._pivot_trigger_card}」" if self._pivot_trigger_card else "阵容兜底"
+                        if loaded_ok and self._pivot_active_model_rel:
+                            short_rel = self._pivot_active_model_rel
+                            if short_rel.startswith("models/"):
+                                short_rel = short_rel[len("models/") :]
+                            handoff_note = (
+                                f"[转型接力] R{cur_r} 命中核心卡{card_desc}({self._pivot_reason}) "
+                                f"-> 锁定【{self._pivot_locked_faction}】并热切 {short_rel}"
+                            )
+                        else:
+                            handoff_note = (
+                                f"[转型接力] R{cur_r} 命中核心卡{card_desc}({self._pivot_reason}) "
+                                f"-> 锁定【{self._pivot_locked_faction}】（模型缺失或加载失败，降级为聚焦规则老师）"
+                            )
+                        self.last_pivot_action_note = handoff_note
+                        print(handoff_note, flush=True)
+                elif self.session is None and self._pivot_locked_faction not in self._pivot_failed_factions:
+                    self._load_pivot_faction_session(self._pivot_locked_faction)
+
+                # 阶段 A：尚未锁定阵营 -> 由 PivotRuleTeacher 执行规则等核（先上本后碰牌/留对子/抓战力）
+                if self._pivot_locked_faction is None:
+                    mask_pre = self._apply_avoid_mask(self.env.action_mask())
+                    ethan_sell_pre = self._find_instant_sell_ethan_action(mask_pre)
+                    if ethan_sell_pre is not None:
+                        sell_act, sell_cov = ethan_sell_pre
+                        note = f"[伊桑即买即卖] 等效阵营={sell_cov}，立刻售出整备位#{sell_act - ACT_SELL_START}「伊桑」抽取体系卡"
+                        self.last_ethan_action_note = note
+                        print(note, flush=True)
+                        return sell_act, 1.0
+                    preset_buy_pre = self._find_preset_buy_action(mask_pre)
+                    if preset_buy_pre is not None:
+                        p_act, p_note = preset_buy_pre
+                        self.last_preset_action_note = p_note
+                        print(p_note, flush=True)
+                        return p_act, 1.0
+                    act_pre, tag_pre = self._predict_action_with_pivot_teacher(mask_pre)
+                    self.last_pivot_action_tag = tag_pre
+                    act_pre, sell_note_pre = self._guard_preset_sell(act_pre, mask_pre, None)
+                    if sell_note_pre:
+                        self.last_preset_action_note = sell_note_pre
+                        print(sell_note_pre, flush=True)
+                    act_pre, strict_note_pre = self._apply_preset_strict_guard(act_pre, mask_pre)
+                    if strict_note_pre:
+                        self.last_preset_action_note = strict_note_pre
+                        print(strict_note_pre, flush=True)
+                    tag_txt = f" {tag_pre}" if tag_pre else ""
+                    pre_note = f"[转型接力·等核]{tag_txt} -> {self.action_name(act_pre)}"
+                    self.last_pivot_action_note = pre_note
+                    print(pre_note, flush=True)
+                    return act_pre, 1.0
+
+                # 阶段 B 降级：已锁定阵营但对应 ONNX 不可用 -> 聚焦规则老师 + 过渡期防误卖护栏
+                if self.session is None:
+                    mask_deg = self._apply_avoid_mask(self.env.action_mask())
+                    ethan_sell_deg = self._find_instant_sell_ethan_action(mask_deg)
+                    if ethan_sell_deg is not None:
+                        sell_act, sell_cov = ethan_sell_deg
+                        note = f"[伊桑即买即卖] 等效阵营={sell_cov}，立刻售出整备位#{sell_act - ACT_SELL_START}「伊桑」抽取体系卡"
+                        self.last_ethan_action_note = note
+                        print(note, flush=True)
+                        return sell_act, 1.0
+                    preset_buy_deg = self._find_preset_buy_action(mask_deg)
+                    if preset_buy_deg is not None:
+                        p_act, p_note = preset_buy_deg
+                        self.last_preset_action_note = p_note
+                        print(p_note, flush=True)
+                        return p_act, 1.0
+                    prev_env_focus = self.env.focus_faction
+                    self.env.focus_faction = self._pivot_locked_faction
+                    try:
+                        act_deg, tag_deg = self._predict_action_with_pivot_teacher(mask_deg)
+                    finally:
+                        self.env.focus_faction = prev_env_focus
+                    self.last_pivot_action_tag = tag_deg
+                    act_deg, was_g, g_reason = self._apply_pivot_sell_guard(act_deg, mask_deg, None)
+                    act_deg, sell_note_deg = self._guard_preset_sell(act_deg, mask_deg, None)
+                    if sell_note_deg:
+                        self.last_preset_action_note = sell_note_deg
+                        print(sell_note_deg, flush=True)
+                    act_deg, strict_note_deg = self._apply_preset_strict_guard(act_deg, mask_deg)
+                    if strict_note_deg:
+                        self.last_preset_action_note = strict_note_deg
+                        print(strict_note_deg, flush=True)
+                    tag_txt = f" {tag_deg}" if tag_deg else ""
+                    guard_txt = f" [护栏拦截卖出:{g_reason}]" if was_g else ""
+                    deg_note = f"[转型接力·规则降级·{self._pivot_locked_faction}]{tag_txt}{guard_txt} -> {self.action_name(act_deg)}"
+                    self.last_pivot_action_note = f"{handoff_note} | {deg_note}" if handoff_note else deg_note
+                    print(deg_note, flush=True)
+                    return act_deg, 1.0
 
         mask = self._apply_avoid_mask(self.env.action_mask())
         if self.session is None:
@@ -1789,6 +2289,25 @@ class OnnxStrongholdBrain:
             )
         except Exception as exc:
             print(f"[StrongholdMAA 警告] ONNX 推理异常（已自动回退规则老师）：{exc}", flush=True)
+            if self.pivot_mode is not None and self._pivot_locked_faction is not None:
+                self._pivot_sess_cache.pop(self._pivot_locked_faction, None)
+                self._pivot_failed_factions.add(self._pivot_locked_faction)
+                self._pivot_active_model_rel = None
+                self.session = None
+                self.model_loaded_path = None
+                self._model_focus_hint = self._pivot_locked_faction
+                self.is_v7_tile_model = False
+                self._sync_env_v7_mode()
+                fb_mask = self._apply_avoid_mask(self.env.action_mask())
+                prev_env_focus = self.env.focus_faction
+                self.env.focus_faction = self._pivot_locked_faction
+                try:
+                    fb_act, fb_tag = self._predict_action_with_pivot_teacher(fb_mask)
+                finally:
+                    self.env.focus_faction = prev_env_focus
+                self.last_pivot_action_tag = fb_tag
+                fb_act, _, _ = self._apply_pivot_sell_guard(fb_act, fb_mask, None)
+                return fb_act, 1.0
             self.session = None
             self.model_loaded_path = None
             self._model_focus_hint = None
@@ -1833,6 +2352,19 @@ class OnnxStrongholdBrain:
             else:
                 valid = np.flatnonzero(mask)
                 act = int(valid[0]) if len(valid) > 0 else ACT_END_BALANCED
+        # 动态转型接力过渡期防误卖护栏（锁定后前 2 回合拦截误卖核心锚点/唯一同阵营卡）
+        if self.pivot_mode is not None and self._pivot_locked_faction is not None and self._pivot_round is not None:
+            g_act, was_guarded, g_reason = self._apply_pivot_sell_guard(act, mask, masked_logits)
+            if was_guarded:
+                act = g_act
+                g_note = (
+                    f"[转型接力·防误卖护栏] R{int(self.env.round_num)} 锁定【{self._pivot_locked_faction}】"
+                    f"拦截卖出({g_reason}) -> 改选 {self.action_name(act)}"
+                )
+                self.last_pivot_action_note = (
+                    f"{self.last_pivot_action_note} | {g_note}" if self.last_pivot_action_note else g_note
+                )
+                print(g_note, flush=True)
         # 预设阵容禁卖保护与严格搜牌护栏
         act, sell_guard_note = self._guard_preset_sell(act, mask, masked_logits)
         if sell_guard_note:
@@ -1928,8 +2460,8 @@ class OnnxStrongholdBrain:
         ):
             return ACT_UPGRADE
 
-        # 2c. 补抓尚未拥有的专精/主流阵营或调和干员凑 6 核
-        target_cov = self.focus_faction or self.env._most_common_covenant()
+        # 2c. 补抓尚未拥有的专精/锁定/主流阵营或调和干员凑 6 核
+        target_cov = self.focus_faction or self._pivot_locked_faction or self.env._most_common_covenant()
         owned_names = {u.spec.name for u in self.env._all_units()}
         if target_cov:
             for s in range(min(SHOP_SLOTS, len(self.env.shop))):
@@ -2013,17 +2545,76 @@ class OnnxStrongholdBrain:
         if action == ACT_REFRESH:
             self.clear_memory_override(["shop"])
 
+    def _maybe_refine_with_lookahead(
+        self,
+        base_placed: tuple[PlacedUnit, ...],
+        *,
+        posture: str,
+        locked_board: dict[tuple[int, int], str] | None,
+        enable_lookahead: bool | None,
+        lookahead_trials: int | None,
+    ) -> tuple[PlacedUnit, ...]:
+        """在 Boss 波或 R12–R15 关键高压波，用 Combat-Sim 局部爬山前瞻优化站位（<0.3s，严守锁格与地形合法性，异常无痕回退）。"""
+        self.last_lookahead_note = ""
+        use_la = self.enable_lookahead_placement if enable_lookahead is None else bool(enable_lookahead)
+        trials = int(self.lookahead_trials if lookahead_trials is None else lookahead_trials)
+        if (not use_la) or trials <= 0 or len(base_placed) < 2:
+            return base_placed
+        is_critical_wave = (
+            posture == "boss_push"
+            or int(self.env.round_num) >= 12
+            or bool(getattr(self.env.current_preview, "is_boss", False))
+        )
+        if not is_critical_wave:
+            return base_placed
+        spawns = getattr(self.env, "current_spawns", None)
+        if not spawns:
+            return base_placed
+        try:
+            seed_pl = TacticalPlacer.summarize_placements(self.env.map_data, list(base_placed))
+            locked_cells: set[tuple[int, int]] | None = None
+            if locked_board:
+                base_cells = {(p.col, p.row) for p in base_placed}
+                locked_cells = {c for c in locked_board.keys() if c in base_cells}
+            # 若所有格均已锁定，没有可调整自由度则跳过
+            if locked_cells and len(locked_cells) >= len(base_placed):
+                return base_placed
+            best_pl, meta = search_lookahead_placement(
+                self.env.map_data,
+                [p.unit for p in base_placed],
+                spawns,
+                seed_placement=seed_pl,
+                has_flying=bool(self.env.current_preview.has_flying),
+                combat_kwargs=self.env.build_combat_kwargs(),
+                n_trials=trials,
+                search_seed=2026 + int(self.env.round_num) * 37,
+                combat_rng_seed=9100 + int(self.env.round_num) * 19,
+                locked_cells=locked_cells,
+            )
+            if meta.get("improved_over_seed", False) and len(best_pl.placed) == len(base_placed):
+                self.last_lookahead_note = (
+                    f"[前瞻摆位优化] R{self.env.round_num} 评估{meta['evals_used']}次({meta['elapsed_ms']:.0f}ms) | "
+                    f"通关={'是' if meta['cleared'] else '否'} 削血={100.0 * meta['dmg_ratio']:.1f}% 掉血={meta['hp_damage']}"
+                )
+                return best_pl.placed
+        except Exception:
+            return base_placed
+        return base_placed
+
     def plan_board_deployment(
         self,
         posture: str = "blue_turtle",
         locked_board: dict[tuple[int, int], str] | None = None,
+        *,
+        enable_lookahead: bool | None = None,
+        lookahead_trials: int | None = None,
     ) -> tuple[PlacedUnit, ...]:
         """
         生成遵守全部官方地形与对空规则的精确棋盘落位与朝向：
-          - posture == "boss_push"（实机 R14–R15 首领前压）：统一走 TacticalPlacer(..., posture="boss_push")；
-          - V7 模型 (obs=1227, act=56)：先锁入已在场干员真实占位（若合法），再由 ONNX 为未落位干员逐格选位，
-            并经 TacticalPlacer.sanitize_and_place_unit 护栏校验与自动定朝向；
-          - V6 / V5 / 规则老师：由 TacticalPlacer.place 按给定阵型排布。
+          - 自定义预设锁位优先保留；
+          - posture == "boss_push"（实机 R14–R15 首领前压）：走 TacticalPlacer(..., posture="boss_push")；
+          - V7 / V8 模型 (obs=1227/2119, act=56)：先锁入已在场干员真实占位（若合法），再由 ONNX 逐格选位并经护栏校验；
+          - Boss 波或 R12–R15 关键高压波自动启用轻量 Combat-Sim 前瞻优化（严守已锁格，失败无痕回退）。
         """
         if "board" not in self._override_locked_fields and "bench" not in self._override_locked_fields:
             self.env._auto_select_roster()
@@ -2119,16 +2710,35 @@ class OnnxStrongholdBrain:
                 posture="boss_push",
                 has_flying=self.env.current_preview.has_flying,
             )
-            return summary.placed
+            return self._maybe_refine_with_lookahead(
+                summary.placed,
+                posture=posture,
+                locked_board=locked_board,
+                enable_lookahead=enable_lookahead,
+                lookahead_trials=lookahead_trials,
+            )
         if self.session is not None and self.is_v7_tile_model:
-            return self._plan_v7_model_tiles(fallback_posture=posture, locked_board=locked_board)
+            v7_placed = self._plan_v7_model_tiles(fallback_posture=posture, locked_board=locked_board)
+            return self._maybe_refine_with_lookahead(
+                v7_placed,
+                posture=posture,
+                locked_board=locked_board,
+                enable_lookahead=enable_lookahead,
+                lookahead_trials=lookahead_trials,
+            )
         summary = TacticalPlacer.place(
             self.env.map_data,
             specs,
             posture=posture,
             has_flying=self.env.current_preview.has_flying,
         )
-        return summary.placed
+        return self._maybe_refine_with_lookahead(
+            summary.placed,
+            posture=posture,
+            locked_board=locked_board,
+            enable_lookahead=enable_lookahead,
+            lookahead_trials=lookahead_trials,
+        )
 
     def _plan_v7_model_tiles(
         self,
@@ -2263,6 +2873,10 @@ class OnnxStrongholdBrain:
                     )
                 except Exception as exc:
                     print(f"[StrongholdMAA 警告] V7 逐格摆位 ONNX 异常（已自动回退规则摆位）：{exc}", flush=True)
+                    if self.pivot_mode is not None and self._pivot_locked_faction is not None:
+                        self._pivot_sess_cache.pop(self._pivot_locked_faction, None)
+                        self._pivot_failed_factions.add(self._pivot_locked_faction)
+                        self._pivot_active_model_rel = None
                     self.session = None
                     self.model_loaded_path = None
                     self.is_v7_tile_model = False

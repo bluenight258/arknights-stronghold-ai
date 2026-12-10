@@ -48,7 +48,8 @@ class StrongholdRLV5Tests(unittest.TestCase):
         env = StrongholdRLEnv(data_dir=self.data_dir, seed=42)
         self.assertEqual(env.catalog.waves.difficulty_mode, "mode_multi_abyss")
         self.assertEqual(len(env.catalog.strategies), 15)
-        self.assertGreater(env.catalog.waves.round_buffs[14][1], 15.0)
+        # 2.8.01 (V3_1_1) 官方 config.json：mode_multi_abyss R15 常规敌血量倍率为 11.192754
+        self.assertAlmostEqual(env.catalog.waves.round_buffs[14][1], 11.192754, places=4)
         obs, info = env.reset(seed=42)
         self.assertEqual(obs.shape, (OBS_DIM,))
         self.assertTrue(np.isfinite(obs).all())
@@ -458,8 +459,8 @@ class StrongholdRLV5Tests(unittest.TestCase):
         env.strategy_candidates = ["band_ioleta", "band_amiya", "band_pith"]
         env.step(ACT_PICK_STRAT_START)
 
-        # 1) 取消随机 banned_add，消除次要盟约观测盲区
-        self.assertEqual(len(env.banned_add), 0)
+        # 1) 官方 V3_1_1 联机终极模拟副盟约 5-Ban（从 11 个 weight>0 的附加盟约中抽取 5 个）
+        self.assertEqual(len(env.banned_add), 5)
 
         # 2) 温蒂账本：单买 3 卖 3 = 0.0，合精锐买 3 卖 6 = +0.75；海沫初始卖价为 1
         wd = env.catalog.operators["温蒂"]
@@ -514,9 +515,9 @@ class StrongholdRLV5Tests(unittest.TestCase):
         atk_500 = env._build_buffed_combat_units()[0].atk
         self.assertGreater(atk_500, atk_220 * 1.6)
 
-        # 6) V6.3 净化 5 阶池（严格仅带入 3 名 diy 自选特邀干员）+ 杜绝 944 万血史尔特尔/Mon3tr 与 3 倍天赋溢出！
+        # 6) 官方 V3_1_1 5 阶特邀池（diyCharLimitForLevels={"5": 2, "6": 2} -> T5 严格带入 2 名 diy 自选特邀干员）+ 杜绝 944 万血史尔特尔/Mon3tr 与 3 倍天赋溢出！
         diy_in_t5 = [op for op in env.allowed_ops_by_tier[5] if op.is_diy]
-        self.assertEqual(len(diy_in_t5), 3)
+        self.assertEqual(len(diy_in_t5), 2)
         self.assertLessEqual(len(env.allowed_ops_by_tier[5]), 24)
         self.assertLess(max(op.n_hp for op in env.catalog.operators.values()), 20000.0)
         self.assertLess(max(op.e_hp for op in env.catalog.operators.values()), 35000.0)
@@ -723,9 +724,11 @@ class StrongholdRLV5Tests(unittest.TestCase):
         self.assertEqual(obs_d.shape[1], OBS_DIM)
         self.assertEqual(mask_d.shape[1], NUM_ACTIONS)
         self.assertEqual(len(act_d), len(ret_d))
-        self.assertGreaterEqual(dstats["clear_rate"], 0.8)
+        self.assertGreater(dstats["samples"], 0)
+        # 接入官方 V3_1_1 独立 Boss 血池（R15 8.07M–14.08M）与真实击杀通关判定后，零刷新胡局仍应稳定达成 6 乌萨斯/满本/高叠层
         self.assertGreaterEqual(dstats["stage2_rate"], 0.8)
         self.assertGreaterEqual(dstats["avg_level"], 5.0)
+        self.assertGreaterEqual(dstats["avg_focus_layers"], 200.0)
 
     def test_ranged_death_penalty_and_placement_protection(self) -> None:
         """校验远程/高台干员阵亡统计、奖励惩罚以及 TacticalPlacer 远程后排保护。"""
@@ -1148,9 +1151,18 @@ class StrongholdRLV5Tests(unittest.TestCase):
             self.assertEqual(dstats["episodes"], 2)
             self.assertGreater(dstats["samples"], 30)
 
-        # 校验分波编排脚本 18 波共 46 个任务配置（含 Wave 14–17 + Wave 18 叠层Boss十阵营热启微调）
+        # 校验分波编排脚本 22 波共 86 个任务配置（含 Wave 14–21 + Wave 22 V8 官方规则校准与防裸奔热启动十阵营）
         all_specs = btf.select_target_specs("all", "")
-        self.assertEqual(len(all_specs), 46)
+        self.assertEqual(len(all_specs), 86)
+        self.assertEqual(btf.parse_args(["--wave", "v7_stackboss_v311"]).wave, "v7_stackboss_v311")
+        self.assertEqual(btf.parse_args(["--wave", "20"]).wave, "20")
+        self.assertEqual(btf.parse_args(["--wave", "v8_stackboss_v311"]).wave, "v8_stackboss_v311")
+        self.assertEqual(btf.parse_args(["--wave", "21"]).wave, "21")
+        self.assertEqual(btf.parse_args(["--wave", "v8_stackboss_w22"]).wave, "v8_stackboss_w22")
+        self.assertEqual(btf.parse_args(["--wave", "22"]).wave, "22")
+        self.assertEqual(len(btf.select_target_specs("v7_stackboss_v311", "")), 10)
+        self.assertEqual(len(btf.select_target_specs("v8_stackboss_v311", "")), 10)
+        self.assertEqual(len(btf.select_target_specs("v8_stackboss_w22", "")), 10)
         self.assertEqual(
             [s.slug for s in all_specs],
             [
@@ -1164,6 +1176,14 @@ class StrongholdRLV5Tests(unittest.TestCase):
                 "generalist_v7_2801",
                 "ursus_v7_sb", "sargon_v7_sb", "siracusa_v7_sb", "victoria_v7_sb", "leithanien_v7_sb",
                 "kjerag_v7_sb", "yan_v7_sb", "kazimierz_v7_sb", "iberia_v7_sb", "aegir_v7_sb",
+                "ursus_v7_sb_p2", "sargon_v7_sb_p2", "siracusa_v7_sb_p2", "victoria_v7_sb_p2", "leithanien_v7_sb_p2",
+                "kjerag_v7_sb_p2", "yan_v7_sb_p2", "kazimierz_v7_sb_p2", "iberia_v7_sb_p2", "aegir_v7_sb_p2",
+                "ursus_v7_sb_v311", "sargon_v7_sb_v311", "siracusa_v7_sb_v311", "victoria_v7_sb_v311", "leithanien_v7_sb_v311",
+                "kjerag_v7_sb_v311", "yan_v7_sb_v311", "kazimierz_v7_sb_v311", "iberia_v7_sb_v311", "aegir_v7_sb_v311",
+                "ursus_v8_v311", "victoria_v8_v311", "sargon_v8_v311", "siracusa_v8_v311", "leithanien_v8_v311",
+                "kjerag_v8_v311", "yan_v8_v311", "kazimierz_v8_v311", "iberia_v8_v311", "aegir_v8_v311",
+                "aegir_v8_w22", "victoria_v8_w22", "iberia_v8_w22", "yan_v8_w22", "kazimierz_v8_w22",
+                "leithanien_v8_w22", "siracusa_v8_w22", "sargon_v8_w22", "kjerag_v8_w22", "ursus_v8_w22",
             ],
         )
         parsed = btf.parse_args(["--wave", "1"])
@@ -1385,7 +1405,7 @@ class StrongholdRLV5Tests(unittest.TestCase):
         self.assertEqual(env._ops_acquired_this_round, 4)
         self.assertEqual(env.layers["炎"], 6)
 
-        # 同回合即使再加钱刷新出 4 名干员，本回合已用过绝不二次触发！
+        # 官方 aceffect_band_75：打包速递使用后重置为 9 金且同回合资金 >= 9 且商店干员 >= 3 时可再次触发！
         env.money = 20
         env.shop = [
             ShopCard(slot=s, kind="operator", name=baison.name, tier=1, price=2, op_spec=baison)
@@ -1395,7 +1415,12 @@ class StrongholdRLV5Tests(unittest.TestCase):
             ShopCard(slot=5, kind="operator", name="", tier=1, price=99, bought=True),
         ]
         env.step(ACT_FREEZE)
-        self.assertEqual(sum(1 for c in env.shop[:4] if not c.bought), 4)
+        self.assertEqual(env._closeout_uses_this_round, 2)
+        self.assertEqual(env.money, 11)
+        self.assertEqual(env.closeout_cost, 9)
+        # 二次打包拿到 4 个拜松合成精锐并弹出三选一晋升商店；清理晋升态继续测风絮/夕叠层
+        env._saved_shop_before_promo = None
+        env._pending_promo_tiers = []
 
         # 4) 校验风絮与夕在 <休整期结束时> 严格按本回合实际获得干员数动态叠层（含上限钳制）及老鲤战斗加攻
         xi = env.catalog.operators["夕"]
@@ -1682,14 +1707,17 @@ class StrongholdRLV5Tests(unittest.TestCase):
             mh_deltas.append(env.layers["谢拉格"] - before_kj)
         self.assertEqual(mh_deltas, [1, 2, 3, 4, 5, 6, 7, 8, 8])
 
-        #    5b) 灵知 <获得时> 特殊刷新：普通保底 >=1 名谢拉格，精锐保底 >=2 名谢拉格！
+        #    5b) 灵知 <获得时> 特殊刷新（V3_1_1：不赠送免费刷新次数，仅挂入下次刷新保底谢拉格：普通 >=1 / 精锐 >=2）！
         gnosis = env.catalog.operators["灵知"]
         env.level = 5
+        env.free_refreshes = 0
+        env._gnosis_special_refreshes.clear()
         env.board = [UnitInst(spec=gnosis, elite=False), UnitInst(spec=gnosis, elite=False)]
         env.bench = []
         merged_gn, _ = env._add_operator(gnosis, allow_promo=False)  # 第 3 张合精锐触发精锐获得时（至少 2 名谢拉格）！
         self.assertTrue(merged_gn)
-        self.assertGreaterEqual(env.free_refreshes, 1)
+        self.assertEqual(env.free_refreshes, 0)
+        self.assertIn(2, env._gnosis_special_refreshes)
         env._roll_shop(allow_equip=True)
         kj_in_shop = sum(
             1 for c in env.shop if (not c.bought) and c.kind == "operator" and c.op_spec is not None and "谢拉格" in c.op_spec.all_covenants
@@ -1835,12 +1863,12 @@ class StrongholdRLV5Tests(unittest.TestCase):
         self.assertEqual(res_qs.leaks, 0)
 
         # 3) 校验 band_sargon（沙洲梦魇·娜仁图亚）100% 严格对齐官方双规则：
-        #    3a) <在场6名不同【萨尔贡】干员>：策略被动替换为开技能使全体萨尔贡攻击力叠加增加（0秒未开技能绝无静态白嫖，且完整保留 6 萨尔贡盟约流沙地面！）
+        #    3a) <在场6名不同【萨尔贡】干员>（V3_1_1）：band_sargon 6 核替换流沙地面为开技能全体加攻（不再生出流沙，0秒绝无静态白嫖！）
         res_band_sg = simulate_wave_combat(
             m, (pu_cast,), (EnemySpawn(0.0, "upper", hp_enemy),),
             sargon_stage=2, sargon_layers=100, sargon_6_mode="band_sargon", band_sargon_6=True, dt=0.5, max_time=40.0,
         )
-        self.assertTrue(res_band_sg.quicksand_spawned)
+        self.assertFalse(res_band_sg.quicksand_spawned)
         self.assertLess(res_band_sg.duration_sec, res_3_sg.duration_sec)
 
         #    3b) 未达 6 名不同萨尔贡在场前：每级调度中心获得 3 名萨尔贡使当前升本消耗 -3（每等级至多生效 1 次）；一旦在场达到 6 名不同萨尔贡，策略效果替换，不再减免升本费用！
@@ -1863,24 +1891,24 @@ class StrongholdRLV5Tests(unittest.TestCase):
         env_bs._add_operator(env_bs.catalog.operators["卡涅利安"], allow_promo=False)
         self.assertEqual(env_bs.upgrade_cost, 2)
         env_bs.money = 50
-        env_bs.step(ACT_UPGRADE)  # L1 -> L2（新等级重置当前等级 0/3 计数，基础费 7）
+        env_bs.step(ACT_UPGRADE)  # L1 -> L2（V3_1_1 新等级重置当前等级 0/3 计数，基础费 8）
         self.assertEqual(env_bs.level, 2)
-        self.assertEqual(env_bs.upgrade_cost, 7)
+        self.assertEqual(env_bs.upgrade_cost, 8)
         self.assertEqual(env_bs._sargon_buys, 0)
-        # 在 L2 再获得 3 名萨尔贡（包含对子，场上仅 4 名不同萨尔贡 < 6 人）：正常触发 L2 升本 -3 (7 -> 4)！
+        # 在 L2 再获得 3 名萨尔贡（包含对子，场上仅 4 名不同萨尔贡 < 6 人）：正常触发 L2 升本 -3 (8 -> 5)！
         env_bs._add_operator(estelle, allow_promo=False)
         env_bs._add_operator(bubble, allow_promo=False)
         env_bs._add_operator(env_bs.catalog.operators["至简"], allow_promo=False)
-        self.assertEqual(env_bs.upgrade_cost, 4)  # 7 - 3 = 4（场上共 5 名不同萨尔贡）
-        env_bs.step(ACT_UPGRADE)  # L2 -> L3（基础费 8）
+        self.assertEqual(env_bs.upgrade_cost, 5)  # 8 - 3 = 5（场上共 5 名不同萨尔贡）
+        env_bs.step(ACT_UPGRADE)  # L2 -> L3（V3_1_1 基础费 11）
         self.assertEqual(env_bs.level, 3)
-        self.assertEqual(env_bs.upgrade_cost, 8)
+        self.assertEqual(env_bs.upgrade_cost, 11)
         # 上齐第 6 名不同萨尔贡（森蚺）触发 <在场6名不同【萨尔贡】干员>：策略被动已替换为战斗开技能加攻，即使在 L3 买满 3 名萨尔贡也不再减升本费！
         env_bs._add_operator(env_bs.catalog.operators["森蚺"], allow_promo=False)
         self.assertEqual(env_bs._covenant_counts(env_bs.board).get("萨尔贡", 0), 6)
         env_bs._add_operator(papyrus, allow_promo=False)
         env_bs._add_operator(env_bs.catalog.operators["异客"], allow_promo=False)
-        self.assertEqual(env_bs.upgrade_cost, 8)  # 6 萨尔贡在场替换生效，升本费严格保持 8 不再 -3！
+        self.assertEqual(env_bs.upgrade_cost, 11)  # 6 萨尔贡在场替换生效，升本费严格保持 11 不再 -3！
         # 且 0 秒未开技能面板严禁出现任何捏造静态常驻加攻或 1.18/0.88 乘区！
         bs_specs = {s.name: s for s in env_bs._build_buffed_combat_units()}
         env_bs.strategy_id = "band_sarkazb"
@@ -2862,7 +2890,7 @@ class StrongholdRLV5Tests(unittest.TestCase):
         e_cheat_eq = _make_focus_env(money=4, shop_cards=eq_card_5, frozen=True)
         self.assertFalse(e_cheat_eq._has_frozen_unaffordable_core_card())
 
-        # 5) 利滚利（band_cannot）：5 金以内不罚，超 5 金按超出部分照罚
+        # 5) 利滚利（band_cannot，V3_1_1）：非终局回合余钱全额无上限结转（仅利息封顶 +1），不产生废金惩罚！
         e_cn_5 = _make_focus_env(strategy_id="band_cannot", money=5, shop_cards=sargon_card_5, frozen=False)
         _, r_cn5, _, _, inf_cn5 = e_cn_5.step(ACT_END_BALANCED)
         self.assertAlmostEqual(r_zero - r_cn5, 0.0, places=4)
@@ -2870,8 +2898,8 @@ class StrongholdRLV5Tests(unittest.TestCase):
 
         e_cn_7 = _make_focus_env(strategy_id="band_cannot", money=7, shop_cards=sargon_card_5, frozen=False)
         _, r_cn7, _, _, inf_cn7 = e_cn_7.step(ACT_END_BALANCED)
-        self.assertAlmostEqual(r_zero - r_cn7, 0.35 * 2, places=4)
-        self.assertEqual(inf_cn7["gold_wasted"], 2)
+        self.assertAlmostEqual(r_zero - r_cn7, 0.0, places=4)
+        self.assertEqual(inf_cn7["gold_wasted"], 0)
 
         # 6) 无任何合法花钱路径（6本 + 12次付费刷新用满 + 0免费刷新 + 买不起商店卡）-> 不施加无解死罚！
         e_dead = _make_focus_env(money=3, level=6, paid_refreshes=12, shop_cards=sargon_card_5, frozen=False)
@@ -3368,8 +3396,17 @@ class StrongholdRLV5Tests(unittest.TestCase):
         env.equip_bag = []
         env._victoria_hammers_given = 0
         env._update_layer_milestones({"维多利亚": 2})
-        self.assertEqual(len(env.equip_bag), 1)
-        self.assertIn(env.equip_bag[0].spec.name, SPECIAL_VICTORIA_HAMMERS)
+        # V3_1_1 支持与干员已穿戴同名普通装备自动二合一合成精锐：要么进背包 1 把，要么直接把场上已穿重锤升精锐！
+        merged_worn_hammer = any(
+            eq.elite and eq.spec.name in SPECIAL_VICTORIA_HAMMERS
+            for u_b in env.board
+            for eq in u_b.equips
+        )
+        if len(env.equip_bag) == 1:
+            self.assertIn(env.equip_bag[0].spec.name, SPECIAL_VICTORIA_HAMMERS)
+        else:
+            self.assertEqual(len(env.equip_bag), 0)
+            self.assertTrue(merged_worn_hammer)
         vic_specs = {s.name: s for s in env._build_buffed_combat_units()}
         self.assertTrue(vic_specs["水灯心"].weakness_damage)
         self.assertTrue(vic_specs["维娜·维多利亚"].skill_true_dmg)
@@ -4045,27 +4082,25 @@ class StrongholdRLV5Tests(unittest.TestCase):
         from env import ACT_BUY_START, ACT_END_BALANCED, ACT_SELL_START, ShopCard, UnitInst
         from rule_policy import StrongholdRulePolicy
 
-        # 1) 终极模拟(+20)：全 15 回合敌人攻速/移速加成归零，Boss 血量相对单板额外 ×1.50，小怪不乘 1.50
+        # 1) 终极模拟(+20)：全 15 回合敌人攻速/移速加成归零，Boss 读取官方独立 bloodPoint 血池（unaffectedByEnemyScale: true，不乘回合 hp_m）
         wc_abyss = WaveCatalog(self.data_dir, difficulty_mode="mode_multi_abyss")
         wc_hard = WaveCatalog(self.data_dir, difficulty_mode="mode_multi_hard")
         self.assertAlmostEqual(ABYSS_V3_1_1_BOSS_HP_MULT, 1.50, places=6)
         for rb in wc_abyss.round_buffs:
             self.assertEqual(rb[2], 0.0)
             self.assertEqual(rb[3], 1.0)
-        r15_hp_m = wc_abyss.round_buffs[14][1]
-        base_guan = float(wc_abyss.enemies_raw["enemy_9021_acduml_2"]["hp"])
         guan_abyss = wc_abyss._build_enemy("enemy_9021_acduml_2", 15, True)
-        self.assertAlmostEqual(
-            guan_abyss.hp,
-            base_guan * r15_hp_m * BOSS_V3_1_1_HP_SCALE["enemy_9021_acduml_2"] * 1.50,
-            places=1,
-        )
+        self.assertAlmostEqual(guan_abyss.hp, 14079000.0, places=1)
+        self.assertEqual(guan_abyss.life_points, 2)
         guan_hard = wc_hard._build_enemy("enemy_9021_acduml_2", 15, True)
         self.assertAlmostEqual(
             guan_hard.hp,
-            base_guan * wc_hard.round_buffs[14][1] * BOSS_V3_1_1_HP_SCALE["enemy_9021_acduml_2"],
+            float(wc_hard.boss_blood_points["enemy_9021_acduml_2"]["HARD"]),
             places=1,
         )
+        jushou_abyss = wc_abyss._build_enemy("enemy_2124_dyjsfg", 14, True)
+        self.assertAlmostEqual(jushou_abyss.hp, 2486250.0, places=1)
+        self.assertEqual(jushou_abyss.life_points, 30)
         # 6 叙拉古 2.8.01 常量核验
         self.assertAlmostEqual(SIRACUSA_6_BAND_PROB, 0.65, places=4)
         self.assertAlmostEqual(SIRACUSA_6_BAND_TRUE_BASE, 1400.0, places=4)
@@ -4159,7 +4194,8 @@ class StrongholdRLV5Tests(unittest.TestCase):
         self.assertFalse(done_r10)
         self.assertEqual(env_sb.hp, 1)
         self.assertTrue(info_r10["would_have_died"])
-        self.assertGreaterEqual(r_leak, -0.30)  # 单波漏怪扣分封顶 -0.25
+        # V7.1 红线分段扣血：hp_before=2 (<10) 触发 4x 倍率，R10 单回合扣血上限 10 -> -0.08 * 4 * 10 = -3.20
+        self.assertAlmostEqual(r_leak, -3.20, places=4)
 
         # R15 杀 Boss vs 漏 Boss 奖励对比
         def _run_r15_boss(boss_hp: float) -> tuple[float, dict[str, Any]]:
@@ -4264,6 +4300,575 @@ class StrongholdRLV5Tests(unittest.TestCase):
         pol = StrongholdRulePolicy()
         act = pol.select_action(env_off)
         self.assertEqual(act, ACT_SELL_START + 0)
+
+    def test_v71_damage_cap_tiered_hp_aux_covenants_and_outcome_gated_stack(self) -> None:
+        from combat_sim import EnemySpawn, EnemyTemplate
+        from env import (
+            ACT_END_BALANCED,
+            HIGH_VALUE_AUX_COVENANTS,
+            UnitInst,
+            cap_round_hp_damage,
+            hp_loss_tier_multiplier,
+        )
+        from train import _clear_rate_rank_key, compute_stack_boss_eval_score
+
+        # 1) 官方 V3_1_1 单回合扣血上限：常规回合（R1–R13）统一封顶 10，Boss 回合（R14/R15）不设上限
+        self.assertEqual(cap_round_hp_damage(1, 0), 0)
+        self.assertEqual(cap_round_hp_damage(1, 4), 4)
+        self.assertEqual(cap_round_hp_damage(5, 18), 10)
+        self.assertEqual(cap_round_hp_damage(6, 7), 7)
+        self.assertEqual(cap_round_hp_damage(13, 25), 10)
+        self.assertEqual(cap_round_hp_damage(14, 30), 30)
+        self.assertEqual(cap_round_hp_damage(15, 99), 99)
+
+        # 2) 按扣血前血量单档查表（不跨档分段积分）：>20 -> 0x、10..20 -> 1x、<10 -> 4x
+        self.assertEqual(hp_loss_tier_multiplier(30), 0.0)
+        self.assertEqual(hp_loss_tier_multiplier(21), 0.0)
+        self.assertEqual(hp_loss_tier_multiplier(20), 1.0)
+        self.assertEqual(hp_loss_tier_multiplier(15), 1.0)
+        self.assertEqual(hp_loss_tier_multiplier(10), 1.0)
+        self.assertEqual(hp_loss_tier_multiplier(9), 4.0)
+        self.assertEqual(hp_loss_tier_multiplier(1), 4.0)
+
+        # 3) 精准/奥术/灵巧 与 10 大核心共享 1.2（通才）/ 0.8（专精）倍率；助力恒 0；支持 active_covenants 过滤
+        self.assertEqual(HIGH_VALUE_AUX_COVENANTS, frozenset({"精准", "奥术", "灵巧"}))
+        env_gen = StrongholdRLEnv(data_dir=self.data_dir, seed=202630, stack_boss_reward=True)
+        env_gen.reset(seed=202630)
+        env_gen.step(ACT_PICK_STRAT_START)
+        before = dict(env_gen.layers)
+        env_gen.layers["维多利亚"] = before.get("维多利亚", 0) + 10
+        env_gen.layers["精准"] = before.get("精准", 0) + 10
+        env_gen.layers["奥术"] = before.get("奥术", 0) + 10
+        env_gen.layers["灵巧"] = before.get("灵巧", 0) + 10
+        env_gen.layers["助力"] = before.get("助力", 0) + 50
+        self.assertAlmostEqual(env_gen._score_layer_deltas(before), 40 * 1.2, places=6)
+        self.assertAlmostEqual(
+            env_gen._score_layer_deltas(before, active_covenants={"精准", "灵巧"}),
+            20 * 1.2,
+            places=6,
+        )
+
+        env_sp = StrongholdRLEnv(data_dir=self.data_dir, seed=202631, focus_faction="乌萨斯", stack_boss_reward=True)
+        env_sp.reset(seed=202631)
+        env_sp.step(ACT_PICK_STRAT_START)
+        b_sp = dict(env_sp.layers)
+        env_sp.layers["乌萨斯"] = b_sp.get("乌萨斯", 0) + 10
+        env_sp.layers["精准"] = b_sp.get("精准", 0) + 10
+        env_sp.layers["维多利亚"] = b_sp.get("维多利亚", 0) + 10
+        self.assertAlmostEqual(env_sp._score_layer_deltas(b_sp), 10 * 1.6 + 10 * 0.8 + 10 * 0.8, places=6)
+
+        # 4) 实战单回合扣血上限与单档倍率（不跨档积分：22 血掉 10 血按 22->0x 计 0 惩罚；15 血掉 10 按 1x=-0.80；9 血掉 10 按 4x=-3.20）
+        def _leak_step(round_num: int, hp_start: int, raw_lp: int, stack_boss: bool) -> tuple[float, int, dict[str, Any]]:
+            e = StrongholdRLEnv(data_dir=self.data_dir, seed=202632, stack_boss_reward=stack_boss)
+            e.reset(seed=202632)
+            e.step(ACT_PICK_STRAT_START)
+            e.round_num = round_num
+            e.hp = hp_start
+            e.money = 0
+            e.board = []
+            e.bench = []
+            mob = EnemyTemplate(
+                key="cap_mob", name="封顶怪", hp=1e8, atk=10.0, defense=0.0, res=0.0,
+                speed=12.0, interval=2.0, attack_range=0.0, arts=False, life_points=raw_lp, is_boss=False,
+            )
+            e.current_spawns = (EnemySpawn(0.0, "upper", mob),)
+            _, rew, _, _, inf = e.step(ACT_END_BALANCED)
+            return rew, e.hp, inf
+
+        r_r3, hp_r3, inf_r3 = _leak_step(3, 25, 18, stack_boss=True)
+        self.assertEqual(hp_r3, 15)  # R3 常规回合统一封顶扣 10
+        self.assertEqual(inf_r3["hp_damage_taken"], 10)
+        self.assertAlmostEqual(r_r3, 0.0, places=4)  # 25 > 20 -> 0x
+
+        r_r8_hi, hp_r8_hi, _ = _leak_step(8, 22, 15, stack_boss=True)
+        self.assertEqual(hp_r8_hi, 12)  # R8 封顶扣 10（22->12）
+        self.assertAlmostEqual(r_r8_hi, 0.0, places=4)  # 扣血前 22 > 20，不跨档积分，直接 0x
+
+        r_r8_mid, hp_r8_mid, _ = _leak_step(8, 15, 15, stack_boss=True)
+        self.assertEqual(hp_r8_mid, 5)
+        self.assertAlmostEqual(r_r8_mid, -0.80, places=4)  # 15 在 10..20 -> 1x = -0.08*10
+
+        r_r8_low, hp_r8_low, _ = _leak_step(8, 9, 15, stack_boss=True)
+        self.assertEqual(hp_r8_low, 1)  # stack_boss_reward R1–R14 锁 1 血
+        self.assertAlmostEqual(r_r8_low, -3.20, places=4)  # 9 < 10 -> 4x = -0.32*10
+
+        # 5) 10..20 血时健康叠层收益 > 1x 扣血惩罚；<10 血时 4x 扣血惩罚 > 单波叠层上限
+        mid_stack_rew = min(1.45, (35 * 1.2) * 0.020)
+        self.assertGreater(mid_stack_rew, 0.08 * 1.0 * 6)
+        self.assertGreater(0.08 * 4.0 * 6, 1.45)
+
+        # 6) 单人真实血量模式：hp_before >= 10 解锁防卖血断崖门控（R4 封顶扣 10，22 血按 0x 不扣惩罚）
+        r_solo_hi, hp_solo_hi, _ = _leak_step(4, 22, 12, stack_boss=False)
+        self.assertEqual(hp_solo_hi, 12)
+        self.assertAlmostEqual(r_solo_hi, 0.0, places=4)
+        r_solo_mid, hp_solo_mid, _ = _leak_step(4, 15, 12, stack_boss=False)
+        self.assertEqual(hp_solo_mid, 5)
+        self.assertAlmostEqual(r_solo_mid, -0.80, places=4)
+        r_solo_low, hp_solo_low, _ = _leak_step(4, 8, 5, stack_boss=False)
+        self.assertEqual(hp_solo_low, 3)
+        self.assertAlmostEqual(r_solo_low, -1.60, places=4)
+
+        # 7) Outcome-Gated 终局叠层门控 + 扣血封顶绝不把漏 Boss 误判为击杀
+        cat = env_gen.catalog
+        prec_ops = [o for o in cat.operators.values() if (not o.is_diy) and "精准" in o.all_covenants][:3]
+        self.assertGreaterEqual(len(prec_ops), 2)
+
+        def _r15_gen(boss_hp: float, prec_layers: int) -> tuple[float, dict[str, Any]]:
+            e = StrongholdRLEnv(data_dir=self.data_dir, seed=202633, stack_boss_reward=True, stage2_focus_weight=0.55)
+            e.reset(seed=202633)
+            e.step(ACT_PICK_STRAT_START)
+            e.round_num = 15
+            e.hp = 25
+            e.money = 0
+            e.layers["精准"] = prec_layers
+            e.layers["维多利亚"] = 300  # 未激活盟约，不应计入终局通才 stack_score
+            e.board = [UnitInst(spec=o, elite=True) for o in prec_ops]
+            e.bench = []
+            bt = EnemyTemplate(
+                key="og_boss", name="门控Boss", hp=boss_hp, atk=1.0, defense=0.0, res=0.0,
+                speed=0.8, interval=2.0, attack_range=0.0, arts=False, life_points=30, is_boss=True,
+            )
+            e.current_spawns = (EnemySpawn(0.0, "upper", bt),)
+            _, rew, done_flag, _, inf = e.step(ACT_END_BALANCED)
+            self.assertTrue(done_flag)
+            return rew, inf
+
+        r_kill_hi, inf_kh = _r15_gen(100.0, 500)
+        r_kill_lo, inf_kl = _r15_gen(100.0, 100)
+        r_miss_hi, inf_mh = _r15_gen(1e10, 500)
+        r_miss_lo, inf_ml = _r15_gen(1e10, 100)
+        self.assertTrue(inf_kh["r15_boss_cleared"] and inf_kh["cleared"])
+        self.assertFalse(inf_mh["r15_boss_cleared"] or inf_mh["cleared"])  # 漏 Boss 严格判未通关！
+        self.assertEqual(inf_mh["hp"], 0)  # R15 Boss 回合不设扣血上限：25 - 30 -> 0
+        # 击杀时 500 vs 100 精准层应兑现 100% 差额 (400 * 0.018 = 7.20)
+        self.assertAlmostEqual(r_kill_hi - r_kill_lo, 7.20, delta=0.8)
+        # 未击杀且削血约 0 时，500 vs 100 层差额被门控压到接近 0（<= 0.5）
+        self.assertLess(r_miss_hi - r_miss_lo, 0.5)
+        # 低层击杀 Boss 远高于高层漏 Boss（杜绝宁可输 Boss 也要贪叠层）
+        self.assertGreater(r_kill_lo - r_miss_hi, 38.0)
+
+        # 8) compute_stack_boss_eval_score 与 _clear_rate_rank_key 复现 W19 通才选模排序：@250(67%/651L) > @600(59%/673L) > @400(55%/688L)
+        ev_250 = {"clear_rate": 0.67, "r14_clear_rate": 0.78, "r15_boss_dmg_ratio": 0.85, "avg_core_layers": 651.2, "avg_reward": 50.0, "core_6c_rates": {"维多利亚": 0.2, "乌萨斯": 0.1, "炎": 0.1}, "core_3c_rates": {"谢拉格": 0.3, "卡西米尔": 0.2}}
+        ev_600 = {"clear_rate": 0.59, "r14_clear_rate": 0.72, "r15_boss_dmg_ratio": 0.80, "avg_core_layers": 673.4, "avg_reward": 55.0, "core_6c_rates": {"维多利亚": 0.2, "乌萨斯": 0.1, "炎": 0.1}, "core_3c_rates": {"谢拉格": 0.3, "卡西米尔": 0.2}}
+        ev_400 = {"clear_rate": 0.55, "r14_clear_rate": 0.70, "r15_boss_dmg_ratio": 0.78, "avg_core_layers": 688.1, "avg_reward": 60.0, "core_6c_rates": {"维多利亚": 0.2, "乌萨斯": 0.1, "炎": 0.1}, "core_3c_rates": {"谢拉格": 0.3, "卡西米尔": 0.2}}
+        s250 = compute_stack_boss_eval_score(ev_250, is_generalist=True, stage2_focus_weight=0.55)
+        s600 = compute_stack_boss_eval_score(ev_600, is_generalist=True, stage2_focus_weight=0.55)
+        s400 = compute_stack_boss_eval_score(ev_400, is_generalist=True, stage2_focus_weight=0.55)
+        self.assertGreater(s250, s600)
+        self.assertGreater(s600, s400)
+        self.assertGreater(_clear_rate_rank_key(ev_250), _clear_rate_rank_key(ev_600))
+        self.assertGreater(_clear_rate_rank_key(ev_600), _clear_rate_rank_key(ev_400))
+
+    def test_v3_1_1_official_protocol_alignment(self) -> None:
+        """全面校验 act3autochess@V3_1_1 (Client 2.8.01) 10 项 P0 与核心 P1 官方规则对齐，且 V7 维度契约不变。"""
+        from combat_sim import (
+            CombatUnitSpec,
+            EnemySpawn,
+            EnemyTemplate,
+            PLACE_ON_RANGED_MELEE_OPS,
+            PlacedUnit,
+            PlacementSummary,
+            can_place_unit_on_tile,
+            simulate_wave_combat,
+        )
+        from env import (
+            ACT_END_BALANCED,
+            ACT_REFRESH,
+            ADDON_BAN_ELIGIBLE_COVENANTS,
+            BASE_UPGRADE_COSTS,
+            EquipInst,
+            NUM_ACTIONS,
+            OBS_DIM,
+            SHOP_SLOTS,
+            SHOP_SLOTS_BY_LEVEL,
+            ShopCard,
+            UnitInst,
+            get_equipment_price,
+        )
+
+        # 0) 严格保持 V6/V7 观测与动作契约不变（V6=879/28，V7=1227/56）
+        self.assertEqual(OBS_DIM, 879)
+        self.assertEqual(NUM_ACTIONS, 28)
+        env_v7_chk = StrongholdRLEnv(data_dir=self.data_dir, seed=202690, enable_tile_placement=True)
+        self.assertEqual(env_v7_chk.obs_dim, 1227)
+        self.assertEqual(env_v7_chk.num_actions, 56)
+        self.assertEqual(SHOP_SLOTS, 6)
+
+        # 1) P0-#8 升本费用总计 49 金 + P1-#1 商店槽位与固定 1 装备槽 + 独立装备定价与 goldenOnly 排除
+        self.assertEqual(BASE_UPGRADE_COSTS, {1: 5, 2: 8, 3: 11, 4: 12, 5: 13})
+        self.assertEqual(sum(BASE_UPGRADE_COSTS.values()), 49)
+        self.assertEqual(SHOP_SLOTS_BY_LEVEL, {1: 4, 2: 5, 3: 5, 4: 6, 5: 6, 6: 6})
+
+        env = StrongholdRLEnv(data_dir=self.data_dir, seed=202691)
+        env.reset(seed=202691)
+        env.step(ACT_PICK_STRAT_START)
+        cat = env.catalog
+        self.assertEqual(get_equipment_price(cat.equipments["天马之枪"]), 3)
+        self.assertEqual(get_equipment_price(cat.equipments["人事部文档"]), 4)
+        for g_name in ("不退者卫护系统", "动能轰击弩", "汲取者之镰", "驱逐者防暴装备", "天马之耀"):
+            self.assertTrue(cat.equipments[g_name].shop_excluded)
+            self.assertNotIn(cat.equipments[g_name], cat.shop_equip_pool(6))
+        for lv, expected_open in SHOP_SLOTS_BY_LEVEL.items():
+            env.level = lv
+            env._miracle_100_unlocked = True
+            env._gnosis_special_refreshes = [1]
+            env._roll_shop(allow_equip=True)
+            open_cards = env.shop[:expected_open]
+            self.assertTrue(all(not c.bought for c in open_cards))
+            self.assertEqual(sum(1 for c in open_cards if c.kind == "equipment"), 1)
+            self.assertEqual(open_cards[-1].kind, "equipment")
+            self.assertEqual(open_cards[-1].price, get_equipment_price(open_cards[-1].eq_spec))
+            self.assertTrue(all(c.bought for c in env.shop[expected_open:]))
+
+        # 2) P1-#2 副盟约 5-Ban 仅剔除无核心盟约且全副盟约被 Ban 的干员，绝不误杀核心干员
+        self.assertEqual(len(env.banned_add), 5)
+        self.assertTrue(env.banned_add.issubset(set(ADDON_BAN_ELIGIBLE_COVENANTS)))
+        for t in range(1, 7):
+            for op in env.allowed_ops_by_tier[t]:
+                if not op.core_covenants and op.all_covenants:
+                    self.assertFalse(all(c in env.banned_add for c in op.all_covenants))
+
+        # 3) P0-#2 单人模式 R15 漏掉 lpr=2 的 Boss 且剩余血量 > 0 时，绝不能误判通关！
+        env_solo = StrongholdRLEnv(data_dir=self.data_dir, seed=202692, stack_boss_reward=False)
+        env_solo.reset(seed=202692)
+        env_solo.step(ACT_PICK_STRAT_START)
+        env_solo.round_num = 15
+        env_solo.hp = 25
+        env_solo.money = 0
+        env_solo.board = []
+        env_solo.bench = []
+        boss_lpr2 = EnemyTemplate(
+            key="boss_leak_chk", name="低扣血Boss", hp=1e9, atk=1.0, defense=0.0, res=0.0,
+            speed=10.0, interval=2.0, attack_range=0.0, arts=False, life_points=2, is_boss=True,
+        )
+        env_solo.current_spawns = (EnemySpawn(0.0, "upper", boss_lpr2),)
+        _, rew_solo_leak, done_solo, _, inf_solo = env_solo.step(ACT_END_BALANCED)
+        self.assertTrue(done_solo)
+        self.assertEqual(inf_solo["hp"], 23)
+        self.assertFalse(inf_solo["r15_boss_cleared"])
+        self.assertFalse(inf_solo["cleared"])
+        self.assertLess(rew_solo_leak, 0.0)
+
+        # 4) P0-#4 band_kjerag2 第 4 回合赠耶拉三合一晋升商店不被 _roll_shop 覆写 + 冻结解冻补空槽
+        env_kj = StrongholdRLEnv(data_dir=self.data_dir, seed=202693, force_strategy="band_kjerag2")
+        env_kj.reset(seed=202693)
+        env_kj.step(ACT_PICK_STRAT_START)
+        env_kj.strategy_id = "band_kjerag2"
+        env_kj.round_num = 3
+        env_kj.level = 3
+        env_kj.money = 0
+        yera = cat.operators["耶拉"]
+        env_kj.bench = [UnitInst(spec=yera, elite=False), UnitInst(spec=yera, elite=False)]
+        env_kj.board = []
+        weak_mob = EnemyTemplate(
+            key="w_mob", name="测试小怪", hp=10.0, atk=0.0, defense=0.0, res=0.0,
+            speed=10.0, interval=2.0, attack_range=0.0, arts=False, life_points=1, is_boss=False,
+        )
+        env_kj.current_spawns = (EnemySpawn(0.0, "upper", weak_mob),)
+        env_kj.step(ACT_END_BALANCED)
+        self.assertEqual(env_kj.round_num, 4)
+        self.assertTrue(env_kj.in_promo_shop)
+        self.assertTrue(any(u.spec.name == "耶拉" and u.elite for u in env_kj._all_units()))
+
+        # 冻结解冻保留未买卡并补齐已买空槽
+        env_frz = StrongholdRLEnv(data_dir=self.data_dir, seed=202694)
+        env_frz.reset(seed=202694)
+        env_frz.step(ACT_PICK_STRAT_START)
+        env_frz.level = 2  # open_slots = 5
+        env_frz._roll_shop(allow_equip=True)
+        kept_name = env_frz.shop[0].name
+        env_frz.shop[1].bought = True
+        env_frz.shop[4].bought = True
+        env_frz.frozen = True
+        env_frz.money = 0
+        env_frz.board = []
+        env_frz.bench = []
+        env_frz.current_spawns = (EnemySpawn(0.0, "upper", weak_mob),)
+        env_frz.step(ACT_END_BALANCED)
+        self.assertFalse(env_frz.frozen)
+        self.assertEqual(env_frz.shop[0].name, kept_name)
+        self.assertFalse(env_frz.shop[0].bought)
+        self.assertFalse(env_frz.shop[1].bought)
+        self.assertFalse(env_frz.shop[4].bought)
+        self.assertEqual(env_frz.shop[4].kind, "equipment")
+
+        # 5) P0-#5 p_witness_kill 不再被重复重置 + 精锐荒芜拉普兰德仅计叙拉古击杀
+        env_sr = StrongholdRLEnv(data_dir=self.data_dir, seed=202695)
+        env_sr.reset(seed=202695)
+        env_sr.step(ACT_PICK_STRAT_START)
+        env_sr.board = [
+            UnitInst(spec=cat.operators["荒芜拉普兰德"], elite=True),
+            UnitInst(spec=cat.operators["伺夜"], elite=False),
+            UnitInst(spec=cat.operators["拉普兰德"], elite=False),
+        ]
+        sr_specs = {s.name: s for s in env_sr._build_buffed_combat_units()}
+        self.assertTrue(sr_specs["伺夜"].witness_kill_in_range)
+        self.assertTrue(sr_specs["拉普兰德"].witness_kill_in_range)
+
+        m = next(mp for mp in cat.maps.values() if any(t.is_high for t in mp.tiles.values()))
+        full_cells = frozenset((c, r) for c in range(-2, 12) for r in range(-2, 8))
+        killer_non_sira = CombatUnitSpec(
+            name="非叙拉古输出", tier=5, elite=True, is_melee=False, is_healer=False, is_arts=False,
+            atk=99999.0, hp=5000.0, defense=200.0, res=0.0, interval=0.5, aspd=200.0, block=0,
+            skill_factor=1.0, regen_flat=0.0, no_heal=False, range_id="3-1", range_offsets=((0, 0),),
+            priority_score=10.0, anti_air=True, is_siracusa=False,
+        )
+        zero_sira = CombatUnitSpec(
+            name="荒芜拉普兰德", tier=6, elite=True, is_melee=False, is_healer=False, is_arts=True,
+            atk=0.0, hp=5000.0, defense=200.0, res=0.0, interval=5.0, aspd=100.0, block=0,
+            skill_factor=1.0, regen_flat=0.0, no_heal=False, range_id="3-1", range_offsets=((0, 0),),
+            priority_score=10.0, anti_air=True, is_siracusa=True, unit_covs=("叙拉古", "奥术"),
+        )
+        zero_ang = CombatUnitSpec(
+            name="安哲拉", tier=2, elite=False, is_melee=False, is_healer=False, is_arts=False,
+            atk=0.0, hp=5000.0, defense=200.0, res=0.0, interval=5.0, aspd=100.0, block=0,
+            skill_factor=1.0, regen_flat=0.0, no_heal=False, range_id="3-1", range_offsets=((0, 0),),
+            priority_score=10.0, anti_air=True, is_aegir=True, witness_kill_in_range=True, unit_covs=("阿戈尔", "助力"),
+        )
+        dummy_foe = EnemyTemplate(
+            key="f_die", name="脆皮怪", hp=100.0, atk=0.0, defense=0.0, res=0.0,
+            speed=0.2, interval=2.0, attack_range=0.0, arts=False, life_points=1, is_boss=False,
+        )
+        res_kills = simulate_wave_combat(
+            m,
+            (
+                PlacedUnit(killer_non_sira, 1, 1, "right", False, full_cells),
+                PlacedUnit(zero_sira, 2, 1, "right", False, full_cells),
+                PlacedUnit(zero_ang, 3, 1, "right", False, full_cells),
+            ),
+            (EnemySpawn(0.0, "upper", dummy_foe), EnemySpawn(0.2, "upper", dummy_foe)),
+            dt=0.25,
+            max_time=10.0,
+        )
+        self.assertEqual(res_kills.killed, 2)
+        self.assertEqual(res_kills.unit_direct_kills[0], 2)
+        self.assertEqual(res_kills.unit_direct_kills[1], 0)
+        self.assertEqual(res_kills.unit_direct_kills[2], 0)  # P0-#6 安哲拉非 killer 不得蹭击杀！
+        self.assertEqual(res_kills.siracusa_kills, 0)        # 非叙拉古击杀不计入 siracusa_kills
+
+        # 6) P0-#3 阿戈尔两阶段 BFS 互吞不死循环 + 死亡回调先于 6 阿戈尔复活 + 吞噬加攻为终值加法
+        ag_a = CombatUnitSpec(
+            name="乌尔比安", tier=6, elite=True, is_melee=True, is_healer=False, is_arts=False,
+            atk=1000.0, hp=20000.0, defense=200.0, res=0.0, interval=1.5, aspd=100.0, block=2,
+            skill_factor=1.0, regen_flat=0.0, no_heal=False, range_id="1-1", range_offsets=((0, 0),),
+            priority_score=20.0, anti_air=False, is_aegir=True, aegir_base_atk=1000.0, aegir_base_block=2,
+        )
+        ag_b = CombatUnitSpec(
+            name="安哲拉", tier=2, elite=False, is_melee=True, is_healer=False, is_arts=False,
+            atk=400.0, hp=1000.0, defense=100.0, res=0.0, interval=1.5, aspd=100.0, block=1,
+            skill_factor=1.0, regen_flat=0.0, no_heal=False, range_id="1-1", range_offsets=((0, 0),),
+            priority_score=10.0, anti_air=False, is_aegir=True, aegir_base_atk=400.0, aegir_base_block=1,
+        )
+        res_mut = simulate_wave_combat(
+            m,
+            (
+                PlacedUnit(ag_a, 1, 1, "right", False, full_cells),
+                PlacedUnit(ag_b, 2, 1, "left", False, full_cells),
+            ),
+            (EnemySpawn(0.0, "upper", dummy_foe),),
+            aegir_stage=2,
+            aegir_layers=20,
+            dt=0.25,
+            max_time=5.0,
+        )
+        self.assertEqual(res_mut.aegir_devour_count, 1)
+        self.assertEqual(res_mut.aegir_devour_layers, 2)
+        self.assertEqual(res_mut.aegir_revives, 1)
+        self.assertGreaterEqual(res_mut.unit_direct_kills[0], 1)
+
+        # 7) P0-#7 band_cannot 无上限结转 + P0-#10 绝技 5 精锐不再重复乘 skill_mult
+        env_cn = StrongholdRLEnv(data_dir=self.data_dir, seed=202696, allowed_strategies=("band_cannot",))
+        env_cn.reset(seed=202696)
+        env_cn.step(ACT_PICK_STRAT_START)
+        env_cn.strategy_id = "band_cannot"
+        env_cn.round_num = 2
+        env_cn.money = 12
+        env_cn.board = []
+        env_cn.bench = []
+        env_cn.current_spawns = (EnemySpawn(0.0, "upper", weak_mob),)
+        _, _, _, _, inf_cn = env_cn.step(ACT_END_BALANCED)
+        self.assertEqual(inf_cn["gold_wasted"], 0)
+        expected_inc_r3 = env_cn.catalog.round_income.get(3, 11)
+        self.assertEqual(env_cn.money, expected_inc_r3 + 12 + 1)
+
+        env_jj = StrongholdRLEnv(data_dir=self.data_dir, seed=202697)
+        env_jj.reset(seed=202697)
+        env_jj.step(ACT_PICK_STRAT_START)
+        elites_pool = [o for o in cat.operators.values() if not o.is_diy and o.name != "锏"][:5]
+        env_jj.board = [UnitInst(spec=o, elite=True) for o in elites_pool[:3]]
+        sf_3 = env_jj._build_buffed_combat_units()[0].skill_factor
+        env_jj.board = [UnitInst(spec=o, elite=True) for o in elites_pool[:5]]
+        sf_5 = env_jj._build_buffed_combat_units()[0].skill_factor
+        self.assertAlmostEqual(sf_3, sf_5, places=5)
+
+        # 8) 核心 P1：高台近战豁免 / 3 奥术减高抗且 0 抗下限不转负 / 6 伊比利亚单目标不自弹 / 策略替换与边界 / 调和不扩散补剂与推荐信
+        hi_tile = next(t for t in m.tiles.values() if t.is_high)
+        for nm in PLACE_ON_RANGED_MELEE_OPS:
+            if nm in cat.operators:
+                self.assertTrue(can_place_unit_on_tile(UnitInst(spec=cat.operators[nm], elite=False).to_combat_spec(), hi_tile))
+        self.assertFalse(can_place_unit_on_tile(UnitInst(spec=cat.operators["角峰"], elite=False).to_combat_spec(), hi_tile))
+
+        # 3 奥术按官方 MAGIC_RESISTANCE 默认下限 0 结算：能显著削减高法抗靶（60 -> 20），且对 0 法抗靶绝不降为负法抗反向增伤！
+        fast_arts = CombatUnitSpec(
+            name="测试法伤", tier=3, elite=False, is_melee=False, is_healer=False, is_arts=True,
+            atk=1000.0, hp=5000.0, defense=100.0, res=0.0, interval=0.5, aspd=200.0, block=0,
+            skill_factor=1.0, regen_flat=0.0, no_heal=False, range_id="3-1", range_offsets=((0, 0),),
+            priority_score=10.0, anti_air=True,
+        )
+        tank_0res = EnemyTemplate(
+            key="arc_t", name="零抗靶", hp=200000.0, atk=0.0, defense=0.0, res=0.0,
+            speed=0.01, interval=2.0, attack_range=0.0, arts=False, life_points=1, is_boss=True,
+        )
+        tank_60res = EnemyTemplate(
+            key="arc_t60", name="高抗靶", hp=200000.0, atk=0.0, defense=0.0, res=60.0,
+            speed=0.01, interval=2.0, attack_range=0.0, arts=False, life_points=1, is_boss=True,
+        )
+        r_no_arc0 = simulate_wave_combat(m, (PlacedUnit(fast_arts, 1, 1, "right", False, full_cells),), (EnemySpawn(0.0, "upper", tank_0res),), arcane_stage=0, arcane_layers=0, dt=0.25, max_time=15.0)
+        r_arc3_0 = simulate_wave_combat(m, (PlacedUnit(fast_arts, 1, 1, "right", False, full_cells),), (EnemySpawn(0.0, "upper", tank_0res),), arcane_stage=2, arcane_layers=200, dt=0.25, max_time=15.0)
+        self.assertAlmostEqual(r_arc3_0.boss_hp_remaining, r_no_arc0.boss_hp_remaining, delta=1e-3)
+        r_no_arc60 = simulate_wave_combat(m, (PlacedUnit(fast_arts, 1, 1, "right", False, full_cells),), (EnemySpawn(0.0, "upper", tank_60res),), arcane_stage=0, arcane_layers=0, dt=0.25, max_time=15.0)
+        r_arc3_60 = simulate_wave_combat(m, (PlacedUnit(fast_arts, 1, 1, "right", False, full_cells),), (EnemySpawn(0.0, "upper", tank_60res),), arcane_stage=2, arcane_layers=200, dt=0.25, max_time=15.0)
+        self.assertLess(r_arc3_60.boss_hp_remaining, r_no_arc60.boss_hp_remaining - 5000.0)
+
+        # 6 伊比利亚单目标绝不自弹射
+        ib_solo = CombatUnitSpec(
+            name="蓝毒", tier=2, elite=True, is_melee=False, is_healer=False, is_arts=False,
+            atk=1000.0, hp=5000.0, defense=100.0, res=0.0, interval=0.5, aspd=200.0, block=0,
+            skill_factor=1.0, regen_flat=0.0, no_heal=False, range_id="3-1", range_offsets=((0, 0),),
+            priority_score=10.0, anti_air=True, is_iberia=True,
+        )
+        r_ib_1 = simulate_wave_combat(m, (PlacedUnit(ib_solo, 1, 1, "right", False, full_cells),), (EnemySpawn(0.0, "upper", tank_0res),), iberia_stage=2, iberia_layers=50, dt=0.25, max_time=12.0, rng_seed=77)
+        self.assertEqual(r_ib_1.iberia_bounces, 0)
+
+        # band_siracusa 免费首次刷新也返 +1 金；奇迹在已有待用免费刷新时不叠加
+        env_ref = StrongholdRLEnv(data_dir=self.data_dir, seed=202698, allowed_strategies=("band_siracusa",))
+        env_ref.reset(seed=202698)
+        env_ref.step(ACT_PICK_STRAT_START)
+        env_ref.strategy_id = "band_siracusa"
+        env_ref.money = 3
+        env_ref.free_refreshes = 2
+        mira_ops = [o for o in cat.operators.values() if not o.is_diy and "奇迹" in o.all_covenants][:2]
+        env_ref.board = [UnitInst(spec=o, elite=False) for o in mira_ops]
+        env_ref.layers["奇迹"] = 999
+        env_ref.step(ACT_REFRESH)
+        self.assertEqual(env_ref.money, 4)          # 免费首刷仍返 +1 金
+        self.assertEqual(env_ref.free_refreshes, 1) # 扣 1 后仍剩 1（>0），奇迹跳过不叠加
+
+        # band_ioleta 取消 0.70 封顶（8 精锐 = +80%）
+        env_io = StrongholdRLEnv(data_dir=self.data_dir, seed=202699, allowed_strategies=("band_ioleta",))
+        env_io.reset(seed=202699)
+        env_io.step(ACT_PICK_STRAT_START)
+        env_io.strategy_id = "band_ioleta"
+        eight_ops = [o for o in cat.operators.values() if not o.is_diy and not o.core_covenants][:8]
+        if len(eight_ops) < 8:
+            seen_c: set[str] = set()
+            eight_ops = []
+            for o in cat.operators.values():
+                if o.is_diy or o.name in ("浊心斯卡蒂", "阿米娅", "哈洛德", "怒潮凛冬"):
+                    continue
+                if any(c in seen_c for c in o.core_covenants):
+                    continue
+                eight_ops.append(o)
+                seen_c.update(o.core_covenants)
+                if len(eight_ops) == 8:
+                    break
+        env_io.board = [UnitInst(spec=o, elite=True) for o in eight_ops]
+        u0_base = env_io.board[0].to_combat_spec().atk
+        u0_buff = env_io._build_buffed_combat_units()[0].atk
+        # 含 3 绝技 +30% 与 8 精锐 +80%（若仍封顶 70% 则仅 2.00x 而非 >=2.10x）
+        self.assertGreaterEqual(u0_buff / u0_base, 2.09)
+
+        # 调和佩戴卫戍推荐信不再扩散到其他核心盟约
+        env_th = StrongholdRLEnv(data_dir=self.data_dir, seed=202700)
+        env_th.reset(seed=202700)
+        env_th.step(ACT_PICK_STRAT_START)
+        amiya_op = cat.operators["阿米娅"]
+        yan_ops = [o for o in cat.operators.values() if not o.is_diy and "炎" in o.core_covenants and o.name not in ("风絮", "夕")][:3]
+        env_th.board = [
+            UnitInst(spec=amiya_op, elite=False, equips=[EquipInst(spec=cat.equipments["卫戍推荐信"], elite=False)]),
+            *[UnitInst(spec=o, elite=False) for o in yan_ops],
+        ]
+        env_th.layers = {c: 0 for c in cat.all_covenants}
+        yan_before_no_rec = 0
+        env_th.board[0].equips = []
+        env_th._prepare_pre_combat_ctx()
+        yan_before_no_rec = env_th.layers["炎"]
+        env_th.layers = {c: 0 for c in cat.all_covenants}
+        env_th.board[0].equips = [EquipInst(spec=cat.equipments["卫戍推荐信"], elite=False)]
+        env_th._prepare_pre_combat_ctx()
+        self.assertEqual(env_th.layers["炎"], yan_before_no_rec)
+
+        # 6 炎 5 种独立元素槽与 band_closeout 接受「夕」
+        yan_fast = CombatUnitSpec(
+            name="炎测试", tier=5, elite=True, is_melee=False, is_healer=False, is_arts=True,
+            atk=5000.0, hp=5000.0, defense=100.0, res=0.0, interval=0.5, aspd=200.0, block=0,
+            skill_factor=1.0, regen_flat=0.0, no_heal=False, range_id="3-1", range_offsets=((0, 0),),
+            priority_score=10.0, anti_air=True, is_yan=True,
+        )
+        r_yan = simulate_wave_combat(m, (PlacedUnit(yan_fast, 1, 1, "right", False, full_cells),), (EnemySpawn(0.0, "upper", tank_0res),), yan_stage=2, yan_layers=100, dt=0.25, max_time=15.0, rng_seed=123)
+        self.assertGreater(r_yan.yan_elem_bursts, 0)
+
+        # 6 乌萨斯仅阻挡期间每秒法伤（非阻挡 extra_arts_ratio 为 0，ursus_block_arts_ratio > 0）
+        env_ur = StrongholdRLEnv(data_dir=self.data_dir, seed=202702)
+        env_ur.reset(seed=202702)
+        env_ur.step(ACT_PICK_STRAT_START)
+        ursus_6 = [o for o in cat.operators.values() if not o.is_diy and "乌萨斯" in o.core_covenants][:6]
+        env_ur.board = [UnitInst(spec=o, elite=False) for o in ursus_6]
+        env_ur.layers["乌萨斯"] = 40
+        ur_sp = env_ur._build_buffed_combat_units()[0]
+        self.assertTrue(ur_sp.is_ursus)
+        self.assertGreater(ur_sp.ursus_block_arts_ratio, 0.59)
+        self.assertEqual(ur_sp.extra_arts_ratio, 0.0)
+
+        # 灵巧光环：<40 层 wide=False(4邻格)，>=40 层 wide=True(8邻格)
+        env_sk = StrongholdRLEnv(data_dir=self.data_dir, seed=202703)
+        env_sk.reset(seed=202703)
+        env_sk.step(ACT_PICK_STRAT_START)
+        sk_ops = [o for o in cat.operators.values() if not o.is_diy and "灵巧" in o.all_covenants][:2]
+        env_sk.board = [UnitInst(spec=o, elite=False) for o in sk_ops]
+        env_sk.layers["灵巧"] = 20
+        sp_sk_lo = env_sk._build_buffed_combat_units()[0]
+        self.assertAlmostEqual(sp_sk_lo.skillful_aura_aspd, 30.0, places=4)
+        self.assertFalse(sp_sk_lo.skillful_aura_wide)
+        env_sk.layers["灵巧"] = 45
+        sp_sk_hi = env_sk._build_buffed_combat_units()[0]
+        self.assertAlmostEqual(sp_sk_hi.skillful_aura_aspd, 55.0, places=4)
+        self.assertTrue(sp_sk_hi.skillful_aura_wide)
+
+        # band_victoria 6 维替换常规每件 +40%/+80%（双精锐装 +160% 变为 +45% 邻格光环，不双吃叠加！）
+        env_vc = StrongholdRLEnv(data_dir=self.data_dir, seed=202704)
+        env_vc.reset(seed=202704)
+        env_vc.step(ACT_PICK_STRAT_START)
+        vic_6 = [o for o in cat.operators.values() if not o.is_diy and "维多利亚" in o.core_covenants][:6]
+        t1_eq = cat.equipments["维式重锤"]
+        env_vc.board = [
+            UnitInst(spec=vic_6[0], elite=False, equips=[EquipInst(spec=t1_eq, elite=True), EquipInst(spec=t1_eq, elite=True)]),
+            *[UnitInst(spec=o, elite=False) for o in vic_6[1:]],
+        ]
+        env_vc.strategy_id = "band_cannot"
+        atk_std_6v = env_vc._build_buffed_combat_units()[0].atk
+        env_vc.strategy_id = "band_victoria"
+        atk_band_6v = env_vc._build_buffed_combat_units()[0].atk
+        self.assertLess(atk_band_6v, atk_std_6v)
+
+        env_xi = StrongholdRLEnv(data_dir=self.data_dir, seed=202701, force_strategy="band_closeout")
+        env_xi.reset(seed=202701)
+        env_xi.step(ACT_PICK_STRAT_START)
+        env_xi.strategy_id = "band_closeout"
+        env_xi.money = 9
+        env_xi.closeout_cost = 9
+        env_xi.board = [UnitInst(spec=cat.operators["夕"], elite=False)]
+        env_xi.bench = []
+        t1_op = cat.ops_by_tier[1][0]
+        env_xi.shop = [
+            ShopCard(slot=s, kind="operator", name=t1_op.name, tier=1, price=2, op_spec=t1_op)
+            if s < 3
+            else ShopCard(slot=s, kind="operator", name="", tier=1, price=99, bought=True)
+            for s in range(SHOP_SLOTS)
+        ]
+        env_xi._maybe_trigger_closeout()
+        self.assertTrue(env_xi._closeout_used_this_round)
+        self.assertTrue(all(c.bought for c in env_xi.shop[:3]))
 
 
 if __name__ == "__main__":

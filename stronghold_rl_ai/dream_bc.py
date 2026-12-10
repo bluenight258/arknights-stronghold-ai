@@ -511,11 +511,14 @@ def collect_dream_bc_dataset(
     allowed_strategies: tuple[str, ...] = (),
     only_stage2_or_clear: bool = True,
     enable_tile_placement: bool = False,
+    enable_v8_obs: bool = False,
     force_strategy: str | None = None,
     force_strategy_prob: float = 0.0,
     stage2_focus_weight: float = 0.0,
     upgrade_elite_gate: bool = False,
     pure_outcome_reward: bool = False,
+    stack_boss_reward: bool = False,
+    smooth_boss_reward: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, dict[str, Any]]:
     """
     批量采集定制胡局毕业示范轨迹（零盲刷）：
@@ -533,11 +536,14 @@ def collect_dream_bc_dataset(
         exclude_factions=exclude_factions,
         allowed_strategies=strats,
         stage2_focus_weight=stage2_focus_weight,
-        enable_tile_placement=enable_tile_placement,
+        enable_tile_placement=enable_tile_placement or enable_v8_obs,
+        enable_v8_obs=enable_v8_obs,
         force_strategy=force_strategy,
         force_strategy_prob=force_strategy_prob,
         upgrade_elite_gate=upgrade_elite_gate,
         pure_outcome_reward=pure_outcome_reward,
+        stack_boss_reward=stack_boss_reward,
+        smooth_boss_reward=smooth_boss_reward,
     )
     teacher = DreamLineupTeacher(bp)
     gamma = 0.99

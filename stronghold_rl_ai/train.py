@@ -30,6 +30,7 @@ except ImportError:
     nn = None  # type: ignore[assignment]
     F = None  # type: ignore[assignment]
 
+from combat_sim import TacticalPlacer, search_lookahead_placement
 from dream_bc import DREAM_BLUEPRINTS, collect_dream_bc_dataset
 from env import (
     ACT_END_BALANCED,
@@ -37,6 +38,7 @@ from env import (
     ACT_END_TURTLE,
     ACT_PICK_STRAT_START,
     ACT_PLACE_START,
+    BOARD_COLS,
     NUM_ACTIONS,
     NUM_STRAT_CANDIDATES,
     OBS_DIM,
@@ -44,7 +46,17 @@ from env import (
     TOTAL_ROUNDS,
     V7_NUM_ACTIONS,
     V7_OBS_DIM,
+    V8_NUM_ACTIONS,
+    V8_OBS_DIM,
     normalize_faction_name,
+)
+from v8_algo import (
+    AdaptiveBossCurriculum,
+    EliteTrajectorySILBuffer,
+    blend_crn_group_advantages,
+    compute_discounted_mc_returns,
+    compute_phase_loss_weights,
+    compute_round_level_gae,
 )
 if torch is not None:
     from model import StrongholdActorCritic, predict_single
@@ -52,6 +64,72 @@ else:
     StrongholdActorCritic = Any  # type: ignore[misc,assignment]
     predict_single = None  # type: ignore[assignment]
 from teacher import TeacherPolicy
+
+
+def _torch_normalized_entropy(logits: Any, mask: Any) -> Any:
+    """动作空间归一化熵 H(pi) / ln(|A_valid|) ∈ [0, 1]（PyTorch 可微版，单合法动作严格归零无 NaN）。"""
+    m = mask.bool()
+    valid_cnt = m.sum(dim=-1)
+    neg_large = torch.tensor(-1e9, dtype=torch.float32, device=logits.device)
+    lg_m = torch.where(m, logits.float(), neg_large)
+    log_p = F.log_softmax(lg_m, dim=-1)
+    p = torch.where(m, log_p.exp(), torch.zeros_like(log_p))
+    ent = -(p * torch.where(m, log_p, torch.zeros_like(log_p))).sum(dim=-1)
+    max_ent = torch.log(torch.clamp(valid_cnt.float(), min=2.0))
+    return torch.where(valid_cnt >= 2, ent / max_ent, torch.zeros_like(ent))
+
+
+def compute_stack_boss_eval_score(
+    ev_d: dict[str, Any],
+    *,
+    is_generalist: bool = False,
+    stage2_focus_weight: float = 0.0,
+) -> float:
+    """
+    4 人叠层 + Boss 决战（stack_boss_reward）选模评分（单次通关率绝对主导）：
+      - 彻底修复旧版 stack_m * 0.65（688 层占 447 分）把通关率（120 分）淹没的问题；
+      - +1% 通关率 = +2.2 分（约等同 +73 层），层数仅作同通关率时的轻量决胜项；
+      - 通才模式不歧视双 3 核 / 精准奥术灵巧流派，同时兼顾 3 核与 6 核活跃阵营多样性防坍缩。
+    """
+    boss_cr = float(ev_d.get("clear_rate", 0.0))
+    r14_cr = float(ev_d.get("r14_clear_rate", 0.0))
+    boss_dmg = float(ev_d.get("r15_boss_dmg_ratio", 0.0))
+    if is_generalist:
+        stack_raw = min(650.0, float(ev_d.get("avg_core_layers", 0.0)))
+    else:
+        stack_raw = min(650.0, float(ev_d.get("avg_focus_layers", 0.0)))
+    avg_leaks = float(ev_d.get("avg_leaks", 0.0))
+    def_seal = float(ev_d.get("defender_sealed_rate", 0.0))
+    waste = float(ev_d.get("avg_gold_wasted", 0.0))
+    score = (
+        boss_cr * 220.0
+        + r14_cr * 25.0
+        + boss_dmg * 18.0
+        + stack_raw * 0.03
+        - min(6.0, avg_leaks * 0.06)
+        - max(0.0, def_seal - 0.01) * 150.0
+        - max(0.0, waste - 4.0) * 0.35
+    )
+    if is_generalist:
+        c3_map = ev_d.get("core_3c_rates") or {}
+        c6_map = ev_d.get("core_6c_rates") or {}
+        active_3c = sum(1 for v in c3_map.values() if float(v) >= 0.05)
+        active_6c = sum(1 for v in c6_map.values() if float(v) >= 0.03)
+        score += min(active_6c, 8) * 1.2 + min(active_3c, 8) * 0.8
+    else:
+        s2_r = float(ev_d.get("focus_stage2_rate", 0.0))
+        score += s2_r * (18.0 if float(stage2_focus_weight) > 0.0 else 0.0)
+    return score
+
+
+def _clear_rate_rank_key(ev_d: dict[str, Any]) -> tuple[float, float, float, float]:
+    """纯单次通关率优先排序键（用于独立维护 best_clear.pt / best_clear.onnx，防止丢失峰值通关权重）。"""
+    return (
+        float(ev_d.get("clear_rate", -1.0)),
+        float(ev_d.get("r14_clear_rate", -1.0)),
+        float(ev_d.get("r15_boss_dmg_ratio", -1.0)),
+        float(ev_d.get("avg_reward", -1e9)),
+    )
 
 
 def compute_generalist_eval_score(ev_d: dict[str, Any], stage2_focus_weight: float) -> float:
@@ -138,6 +216,7 @@ class EvalStats:
     would_die_rate: float = 0.0
     avg_ethan_flips: float = 0.0
     avg_ethan_focus_hits: float = 0.0
+    clear_rate_lcb: float = 0.0
     core_3c_rates: dict[str, float] = field(default_factory=dict)
     core_6c_rates: dict[str, float] = field(default_factory=dict)
     top_strategies: dict[str, int] = field(default_factory=dict)
@@ -169,18 +248,22 @@ def _collect_teacher_chunk(
     upgrade_elite_gate = bool(rest[0]) if len(rest) >= 1 else False
     pure_outcome_reward = bool(rest[1]) if len(rest) >= 2 else False
     stack_boss_reward = bool(rest[2]) if len(rest) >= 3 else False
+    enable_v8_obs = bool(rest[3]) if len(rest) >= 4 else False
+    smooth_boss_reward = bool(rest[4]) if len(rest) >= 5 else False
     env = StrongholdRLEnv(
         data_dir=data_dir,
         focus_faction=focus_faction,
         exclude_factions=exclude_factions,
         allowed_strategies=allowed_strategies or None,
         stage2_focus_weight=stage2_focus_weight,
-        enable_tile_placement=enable_tile_placement,
+        enable_tile_placement=enable_tile_placement or enable_v8_obs,
+        enable_v8_obs=enable_v8_obs,
         force_strategy=force_strategy,
         force_strategy_prob=force_strategy_prob,
         upgrade_elite_gate=upgrade_elite_gate,
         pure_outcome_reward=pure_outcome_reward,
         stack_boss_reward=stack_boss_reward,
+        smooth_boss_reward=smooth_boss_reward,
     )
     teacher = TeacherPolicy()
     gamma = 0.99
@@ -225,6 +308,137 @@ def _collect_teacher_chunk(
     )
 
 
+class _EvalAccumulator:
+    """串行与批量向量化评测共享的统一统计汇总器，确保 EvalStats 字段与数值 100% 一致。"""
+
+    def __init__(self, core_covenants: tuple[str, ...]):
+        self.clears = 0
+        self.rounds: list[int] = []
+        self.hps: list[int] = []
+        self.rewards: list[float] = []
+        self.elites: list[int] = []
+        self.layers: list[int] = []
+        self.core_layers: list[int] = []
+        self.zhuli_layers: list[int] = []
+        self.focus_stage2 = 0
+        self.focus_layers: list[int] = []
+        self.levels: list[int] = []
+        self.wasted: list[int] = []
+        self.frozen_exempt_gold: list[int] = []
+        self.frozen_exempt_rounds: list[int] = []
+        self.equips: list[int] = []
+        self.ranged_deaths: list[int] = []
+        self.r14_clears = 0
+        self.r15_boss_dmgs: list[float] = []
+        self.leaks_list: list[int] = []
+        self.hp_dmg_list: list[int] = []
+        self.would_dies = 0
+        self.ethan_flips_list: list[int] = []
+        self.ethan_hits_list: list[int] = []
+        self.pure_6c = 0
+        self.dual_3c = 0
+        self.flex_mix = 0
+        self.def_pl_tot = 0
+        self.def_sl_tot = 0
+        self.rng_pl_tot = 0
+        self.rng_hi_tot = 0
+        self.core_3c_cnt: dict[str, int] = {c: 0 for c in core_covenants}
+        self.core_6c_cnt: dict[str, int] = {c: 0 for c in core_covenants}
+        self.strat_cnt: dict[str, int] = {}
+
+    def record(self, info: dict[str, Any], ep_rew: float) -> None:
+        if info["cleared"]:
+            self.clears += 1
+        self.rounds.append(info["round"])
+        self.hps.append(info["hp"])
+        self.rewards.append(ep_rew)
+        self.elites.append(info["elites"])
+        self.layers.append(info["total_layers"])
+        self.core_layers.append(info.get("core_layers", 0))
+        self.zhuli_layers.append(info.get("zhuli_layers", 0))
+        if info.get("focus_stage", 0) >= 2:
+            self.focus_stage2 += 1
+        self.focus_layers.append(info.get("focus_layers", 0))
+        self.levels.append(info["level"])
+        self.wasted.append(info["gold_wasted"])
+        self.frozen_exempt_gold.append(int(info.get("frozen_exempt_gold", 0)))
+        self.frozen_exempt_rounds.append(int(info.get("frozen_exempt_rounds", 0)))
+        self.equips.append(info.get("equip_worn", 0))
+        self.ranged_deaths.append(info.get("ranged_deaths", 0))
+        if info.get("r14_boss_cleared", False):
+            self.r14_clears += 1
+        self.r15_boss_dmgs.append(float(info.get("r15_boss_dmg_ratio", 0.0)))
+        self.leaks_list.append(int(info.get("leaks", 0)))
+        self.hp_dmg_list.append(int(info.get("hp_damage_taken", 0)))
+        if info.get("would_have_died", False):
+            self.would_dies += 1
+        self.ethan_flips_list.append(int(info.get("ethan_flips", 0)))
+        self.ethan_hits_list.append(int(info.get("ethan_focus_hits", 0)))
+        c_stages: dict[str, int] = info.get("core_stages") or {}
+        n_s2 = sum(1 for st in c_stages.values() if st >= 2)
+        n_s1 = sum(1 for st in c_stages.values() if st >= 1)
+        if n_s2 >= 1:
+            self.pure_6c += 1
+        elif n_s1 >= 2:
+            self.dual_3c += 1
+        else:
+            self.flex_mix += 1
+        for cname, st in c_stages.items():
+            if st >= 1:
+                self.core_3c_cnt[cname] = self.core_3c_cnt.get(cname, 0) + 1
+            if st >= 2:
+                self.core_6c_cnt[cname] = self.core_6c_cnt.get(cname, 0) + 1
+        sid = str(info.get("strategy") or "")
+        if sid:
+            self.strat_cnt[sid] = self.strat_cnt.get(sid, 0) + 1
+        self.def_pl_tot += int(info.get("defender_placements", 0))
+        self.def_sl_tot += int(info.get("defender_sealed", 0))
+        self.rng_pl_tot += int(info.get("ranged_placements", 0))
+        self.rng_hi_tot += int(info.get("ranged_high", 0))
+
+    def finalize(self, num_episodes: int) -> EvalStats:
+        denom = max(1, int(num_episodes))
+        cr = self.clears / denom
+        se = math.sqrt(max(0.0, cr * (1.0 - cr)) / float(denom))
+        cr_lcb = max(0.0, cr - 0.5 * se)
+        top_strats = dict(sorted(self.strat_cnt.items(), key=lambda kv: kv[1], reverse=True)[:5])
+        return EvalStats(
+            episodes=num_episodes,
+            clear_rate=cr,
+            avg_round=float(np.mean(self.rounds)),
+            avg_hp=float(np.mean(self.hps)),
+            avg_reward=float(np.mean(self.rewards)),
+            avg_elites=float(np.mean(self.elites)),
+            avg_layers=float(np.mean(self.layers)),
+            avg_level=float(np.mean(self.levels)),
+            avg_gold_wasted=float(np.mean(self.wasted)),
+            avg_frozen_exempt_gold=float(np.mean(self.frozen_exempt_gold)),
+            avg_frozen_exempt_rounds=float(np.mean(self.frozen_exempt_rounds)),
+            avg_equip_worn=float(np.mean(self.equips)),
+            avg_core_layers=float(np.mean(self.core_layers)),
+            avg_zhuli_layers=float(np.mean(self.zhuli_layers)),
+            focus_stage2_rate=self.focus_stage2 / denom,
+            avg_focus_layers=float(np.mean(self.focus_layers)),
+            avg_ranged_deaths=float(np.mean(self.ranged_deaths)),
+            pure_6core_rate=self.pure_6c / denom,
+            dual_3core_rate=self.dual_3c / denom,
+            flex_mix_rate=self.flex_mix / denom,
+            defender_sealed_rate=self.def_sl_tot / max(1, self.def_pl_tot),
+            ranged_high_rate=self.rng_hi_tot / max(1, self.rng_pl_tot),
+            r14_clear_rate=self.r14_clears / denom,
+            r15_boss_dmg_ratio=float(np.mean(self.r15_boss_dmgs)),
+            avg_leaks=float(np.mean(self.leaks_list)),
+            avg_hp_damage=float(np.mean(self.hp_dmg_list)),
+            would_die_rate=self.would_dies / denom,
+            avg_ethan_flips=float(np.mean(self.ethan_flips_list)),
+            avg_ethan_focus_hits=float(np.mean(self.ethan_hits_list)),
+            clear_rate_lcb=cr_lcb,
+            core_3c_rates={k: round(v / denom, 4) for k, v in self.core_3c_cnt.items()},
+            core_6c_rates={k: round(v / denom, 4) for k, v in self.core_6c_cnt.items()},
+            top_strategies=top_strats,
+        )
+
+
 def evaluate_teacher(
     data_dir: Path,
     num_episodes: int = 100,
@@ -235,11 +449,13 @@ def evaluate_teacher(
     stage2_focus_weight: float = 0.0,
     greedy_stack_mode: bool = False,
     enable_tile_placement: bool = False,
+    enable_v8_obs: bool = False,
     force_strategy: str | None = None,
     force_strategy_prob: float = 0.0,
     upgrade_elite_gate: bool = False,
     pure_outcome_reward: bool = False,
     stack_boss_reward: bool = False,
+    smooth_boss_reward: bool = False,
 ) -> EvalStats:
     env = StrongholdRLEnv(
         data_dir=data_dir,
@@ -248,12 +464,15 @@ def evaluate_teacher(
         allowed_strategies=allowed_strategies or None,
         stage2_focus_weight=stage2_focus_weight,
         greedy_stack_mode=greedy_stack_mode,
-        enable_tile_placement=enable_tile_placement,
+        enable_tile_placement=enable_tile_placement or enable_v8_obs,
+        enable_v8_obs=enable_v8_obs,
         force_strategy=force_strategy,
         force_strategy_prob=force_strategy_prob,
         upgrade_elite_gate=upgrade_elite_gate,
         pure_outcome_reward=pure_outcome_reward,
         stack_boss_reward=stack_boss_reward,
+        smooth_boss_reward=smooth_boss_reward,
+        boss_hp_scale=1.0,
     )
     teacher = TeacherPolicy()
     return _evaluate_loop(env, lambda o, m, e: teacher.select_action(e), num_episodes, seed_base)
@@ -271,69 +490,93 @@ def evaluate_model(
     stage2_focus_weight: float = 0.0,
     greedy_stack_mode: bool = False,
     enable_tile_placement: bool = False,
+    enable_v8_obs: bool = False,
     force_strategy: str | None = None,
     force_strategy_prob: float = 0.0,
     upgrade_elite_gate: bool = False,
     pure_outcome_reward: bool = False,
     stack_boss_reward: bool = False,
+    smooth_boss_reward: bool = False,
+    eval_batch_envs: int = 32,
+    use_bf16: bool = False,
 ) -> EvalStats:
-    env = StrongholdRLEnv(
+    """固定种子评测（默认 32 环境批量推理提速 10–25x，且永远锁定 boss_hp_scale=1.0 满血官方深渊）。"""
+    env_kwargs = dict(
         data_dir=data_dir,
         focus_faction=focus_faction,
         exclude_factions=exclude_factions,
         allowed_strategies=allowed_strategies or None,
         stage2_focus_weight=stage2_focus_weight,
         greedy_stack_mode=greedy_stack_mode,
-        enable_tile_placement=enable_tile_placement,
+        enable_tile_placement=enable_tile_placement or enable_v8_obs,
+        enable_v8_obs=enable_v8_obs,
         force_strategy=force_strategy,
         force_strategy_prob=force_strategy_prob,
         upgrade_elite_gate=upgrade_elite_gate,
         pure_outcome_reward=pure_outcome_reward,
         stack_boss_reward=stack_boss_reward,
+        smooth_boss_reward=smooth_boss_reward,
+        boss_hp_scale=1.0,
     )
     was_training = model.training
     model.eval()
-    stats = _evaluate_loop(env, lambda o, m, e: predict_single(model, o, m, device, deterministic=True), num_episodes, seed_base)
-    if was_training:
-        model.train()
-    return stats
+    try:
+        batch_n = max(1, min(int(eval_batch_envs), int(num_episodes)))
+        if batch_n <= 1:
+            env = StrongholdRLEnv(**env_kwargs)
+            return _evaluate_loop(env, lambda o, m, e: predict_single(model, o, m, device, deterministic=True), num_episodes, seed_base)
+
+        envs = [StrongholdRLEnv(**env_kwargs) for _ in range(batch_n)]
+        acc = _EvalAccumulator(envs[0].catalog.core_covenants)
+        obs_dim = envs[0].obs_dim
+        num_actions = envs[0].num_actions
+        cur_obs = np.zeros((batch_n, obs_dim), dtype=np.float32)
+        cur_mask = np.zeros((batch_n, num_actions), dtype=np.bool_)
+        ep_rews = np.zeros(batch_n, dtype=np.float64)
+        active = np.ones(batch_n, dtype=np.bool_)
+        next_ep = 0
+        for i in range(batch_n):
+            o, info = envs[i].reset(seed=seed_base + next_ep)
+            next_ep += 1
+            cur_obs[i] = o
+            cur_mask[i] = info["action_mask"]
+
+        amp_ok = bool(use_bf16 and device.type == "cuda" and torch.cuda.is_bf16_supported())
+        with torch.no_grad():
+            while bool(active.any()):
+                idx_act = np.flatnonzero(active)
+                obs_t = torch.from_numpy(cur_obs[idx_act]).to(device)
+                mask_t = torch.from_numpy(cur_mask[idx_act]).to(device)
+                if amp_ok:
+                    with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+                        logits, _ = model(obs_t, mask_t)
+                else:
+                    logits, _ = model(obs_t, mask_t)
+                acts = torch.argmax(logits, dim=-1).cpu().numpy()
+                for local_k, slot_i in enumerate(idx_act):
+                    o, r, done, _, info = envs[int(slot_i)].step(int(acts[local_k]))
+                    ep_rews[slot_i] += float(r)
+                    if done:
+                        acc.record(info, float(ep_rews[slot_i]))
+                        ep_rews[slot_i] = 0.0
+                        if next_ep < num_episodes:
+                            o_new, info_new = envs[int(slot_i)].reset(seed=seed_base + next_ep)
+                            next_ep += 1
+                            cur_obs[slot_i] = o_new
+                            cur_mask[slot_i] = info_new["action_mask"]
+                        else:
+                            active[slot_i] = False
+                    else:
+                        cur_obs[slot_i] = o
+                        cur_mask[slot_i] = info["action_mask"]
+        return acc.finalize(num_episodes)
+    finally:
+        if was_training:
+            model.train()
 
 
 def _evaluate_loop(env: StrongholdRLEnv, policy_fn: Any, num_episodes: int, seed_base: int) -> EvalStats:
-    clears = 0
-    rounds: list[int] = []
-    hps: list[int] = []
-    rewards: list[float] = []
-    elites: list[int] = []
-    layers: list[int] = []
-    core_layers: list[int] = []
-    zhuli_layers: list[int] = []
-    focus_stage2 = 0
-    focus_layers: list[int] = []
-    levels: list[int] = []
-    wasted: list[int] = []
-    frozen_exempt_gold: list[int] = []
-    frozen_exempt_rounds: list[int] = []
-    equips: list[int] = []
-    ranged_deaths: list[int] = []
-    r14_clears = 0
-    r15_boss_dmgs: list[float] = []
-    leaks_list: list[int] = []
-    hp_dmg_list: list[int] = []
-    would_dies = 0
-    ethan_flips_list: list[int] = []
-    ethan_hits_list: list[int] = []
-    pure_6c = 0
-    dual_3c = 0
-    flex_mix = 0
-    def_pl_tot = 0
-    def_sl_tot = 0
-    rng_pl_tot = 0
-    rng_hi_tot = 0
-    core_3c_cnt: dict[str, int] = {c: 0 for c in env.catalog.core_covenants}
-    core_6c_cnt: dict[str, int] = {c: 0 for c in env.catalog.core_covenants}
-    strat_cnt: dict[str, int] = {}
-
+    acc = _EvalAccumulator(env.catalog.core_covenants)
     for i in range(num_episodes):
         obs, info = env.reset(seed=seed_base + i)
         ep_rew = 0.0
@@ -342,95 +585,12 @@ def _evaluate_loop(env: StrongholdRLEnv, policy_fn: Any, num_episodes: int, seed
             act = policy_fn(obs, info["action_mask"], env)
             obs, rew, done, _, info = env.step(act)
             ep_rew += rew
-        if info["cleared"]:
-            clears += 1
-        rounds.append(info["round"])
-        hps.append(info["hp"])
-        rewards.append(ep_rew)
-        elites.append(info["elites"])
-        layers.append(info["total_layers"])
-        core_layers.append(info.get("core_layers", 0))
-        zhuli_layers.append(info.get("zhuli_layers", 0))
-        if info.get("focus_stage", 0) >= 2:
-            focus_stage2 += 1
-        focus_layers.append(info.get("focus_layers", 0))
-        levels.append(info["level"])
-        wasted.append(info["gold_wasted"])
-        frozen_exempt_gold.append(int(info.get("frozen_exempt_gold", 0)))
-        frozen_exempt_rounds.append(int(info.get("frozen_exempt_rounds", 0)))
-        equips.append(info.get("equip_worn", 0))
-        ranged_deaths.append(info.get("ranged_deaths", 0))
-        if info.get("r14_boss_cleared", False):
-            r14_clears += 1
-        r15_boss_dmgs.append(float(info.get("r15_boss_dmg_ratio", 0.0)))
-        leaks_list.append(int(info.get("leaks", 0)))
-        hp_dmg_list.append(int(info.get("hp_damage_taken", 0)))
-        if info.get("would_have_died", False):
-            would_dies += 1
-        ethan_flips_list.append(int(info.get("ethan_flips", 0)))
-        ethan_hits_list.append(int(info.get("ethan_focus_hits", 0)))
-        c_stages: dict[str, int] = info.get("core_stages") or {}
-        n_s2 = sum(1 for st in c_stages.values() if st >= 2)
-        n_s1 = sum(1 for st in c_stages.values() if st >= 1)
-        if n_s2 >= 1:
-            pure_6c += 1
-        elif n_s1 >= 2:
-            dual_3c += 1
-        else:
-            flex_mix += 1
-        for cname, st in c_stages.items():
-            if st >= 1:
-                core_3c_cnt[cname] = core_3c_cnt.get(cname, 0) + 1
-            if st >= 2:
-                core_6c_cnt[cname] = core_6c_cnt.get(cname, 0) + 1
-        sid = str(info.get("strategy") or "")
-        if sid:
-            strat_cnt[sid] = strat_cnt.get(sid, 0) + 1
-        def_pl_tot += int(info.get("defender_placements", 0))
-        def_sl_tot += int(info.get("defender_sealed", 0))
-        rng_pl_tot += int(info.get("ranged_placements", 0))
-        rng_hi_tot += int(info.get("ranged_high", 0))
-
-    denom = max(1, num_episodes)
-    top_strats = dict(sorted(strat_cnt.items(), key=lambda kv: kv[1], reverse=True)[:5])
-    return EvalStats(
-        episodes=num_episodes,
-        clear_rate=clears / denom,
-        avg_round=float(np.mean(rounds)),
-        avg_hp=float(np.mean(hps)),
-        avg_reward=float(np.mean(rewards)),
-        avg_elites=float(np.mean(elites)),
-        avg_layers=float(np.mean(layers)),
-        avg_level=float(np.mean(levels)),
-        avg_gold_wasted=float(np.mean(wasted)),
-        avg_frozen_exempt_gold=float(np.mean(frozen_exempt_gold)),
-        avg_frozen_exempt_rounds=float(np.mean(frozen_exempt_rounds)),
-        avg_equip_worn=float(np.mean(equips)),
-        avg_core_layers=float(np.mean(core_layers)),
-        avg_zhuli_layers=float(np.mean(zhuli_layers)),
-        focus_stage2_rate=focus_stage2 / denom,
-        avg_focus_layers=float(np.mean(focus_layers)),
-        avg_ranged_deaths=float(np.mean(ranged_deaths)),
-        pure_6core_rate=pure_6c / denom,
-        dual_3core_rate=dual_3c / denom,
-        flex_mix_rate=flex_mix / denom,
-        defender_sealed_rate=def_sl_tot / max(1, def_pl_tot),
-        ranged_high_rate=rng_hi_tot / max(1, rng_pl_tot),
-        r14_clear_rate=r14_clears / denom,
-        r15_boss_dmg_ratio=float(np.mean(r15_boss_dmgs)),
-        avg_leaks=float(np.mean(leaks_list)),
-        avg_hp_damage=float(np.mean(hp_dmg_list)),
-        would_die_rate=would_dies / denom,
-        avg_ethan_flips=float(np.mean(ethan_flips_list)),
-        avg_ethan_focus_hits=float(np.mean(ethan_hits_list)),
-        core_3c_rates={k: round(v / denom, 4) for k, v in core_3c_cnt.items()},
-        core_6c_rates={k: round(v / denom, 4) for k, v in core_6c_cnt.items()},
-        top_strategies=top_strats,
-    )
+        acc.record(info, ep_rew)
+    return acc.finalize(num_episodes)
 
 
 class VectorizedEnvs:
-    """单进程向量环境（--env-workers 1 或冒烟模式使用）。"""
+    """单进程向量环境（支持 V8 观测、CRN 同种子分组、动态 Boss 课程与回合边界信号）。"""
 
     def __init__(
         self,
@@ -443,12 +603,19 @@ class VectorizedEnvs:
         stage2_focus_weight: float = 0.0,
         greedy_stack_mode: bool = False,
         enable_tile_placement: bool = False,
+        enable_v8_obs: bool = False,
         force_strategy: str | None = None,
         force_strategy_prob: float = 0.0,
         upgrade_elite_gate: bool = False,
         pure_outcome_reward: bool = False,
         stack_boss_reward: bool = False,
+        smooth_boss_reward: bool = False,
+        boss_hp_scale: float = 1.0,
+        crn_group_size: int = 1,
+        group_id_base: int = 0,
     ):
+        from collections import deque as _deque
+
         self.envs = [
             StrongholdRLEnv(
                 data_dir=data_dir,
@@ -458,30 +625,82 @@ class VectorizedEnvs:
                 allowed_strategies=allowed_strategies or None,
                 stage2_focus_weight=stage2_focus_weight,
                 greedy_stack_mode=greedy_stack_mode,
-                enable_tile_placement=enable_tile_placement,
+                enable_tile_placement=enable_tile_placement or enable_v8_obs,
+                enable_v8_obs=enable_v8_obs,
                 force_strategy=force_strategy,
                 force_strategy_prob=force_strategy_prob,
                 upgrade_elite_gate=upgrade_elite_gate,
                 pure_outcome_reward=pure_outcome_reward,
                 stack_boss_reward=stack_boss_reward,
+                smooth_boss_reward=smooth_boss_reward,
+                boss_hp_scale=boss_hp_scale,
             )
             for i in range(num_envs)
         ]
         self.num_envs = num_envs
-        self.obs_dim = self.envs[0].obs_dim if self.envs else (V7_OBS_DIM if enable_tile_placement else OBS_DIM)
-        self.num_actions = self.envs[0].num_actions if self.envs else (V7_NUM_ACTIONS if enable_tile_placement else NUM_ACTIONS)
+        if self.envs:
+            self.obs_dim = self.envs[0].obs_dim
+            self.num_actions = self.envs[0].num_actions
+        elif enable_v8_obs:
+            self.obs_dim = V8_OBS_DIM
+            self.num_actions = V8_NUM_ACTIONS
+        elif enable_tile_placement:
+            self.obs_dim = V7_OBS_DIM
+            self.num_actions = V7_NUM_ACTIONS
+        else:
+            self.obs_dim = OBS_DIM
+            self.num_actions = NUM_ACTIONS
         self._next_seed = seed_base + num_envs
+        self._group_size = max(1, int(crn_group_size)) if num_envs >= max(2, int(crn_group_size)) else 1
+        self._next_group_id = int(group_id_base)
+        self._pending_seeds: list[Any] = [_deque() for _ in range(num_envs)]
+        self._cur_group_ids = np.full(num_envs, -1, dtype=np.int64)
         self.ep_returns = np.zeros(num_envs, dtype=np.float32)
+        self.last_round_ends = np.zeros(num_envs, dtype=np.bool_)
+        self.last_wave_leaked = np.zeros(num_envs, dtype=np.bool_)
+        self.last_seed_groups = np.full(num_envs, -1, dtype=np.int64)
+        self.last_boss_scales = np.full(num_envs, float(boss_hp_scale), dtype=np.float32)
+
+    def _alloc_seed_for_slot(self, slot_i: int) -> tuple[int, int]:
+        g = self._group_size
+        if g <= 1:
+            sd = self._next_seed
+            self._next_seed += 1
+            return -1, sd
+        if not self._pending_seeds[slot_i]:
+            grp_idx = slot_i // g
+            s0 = grp_idx * g
+            s1 = min(self.num_envs, s0 + g)
+            gid = self._next_group_id
+            self._next_group_id += 1
+            sd = self._next_seed
+            self._next_seed += 1
+            for k in range(s0, s1):
+                self._pending_seeds[k].append((gid, sd))
+        return self._pending_seeds[slot_i].popleft()
+
+    def set_boss_hp_scales(self, scales: list[float]) -> None:
+        for i, env in enumerate(self.envs):
+            sc = float(scales[i]) if i < len(scales) else float(scales[-1] if scales else 1.0)
+            env.set_boss_hp_scale(sc)
+            self.last_boss_scales[i] = env.boss_hp_scale
 
     def reset_all(self) -> tuple[np.ndarray, np.ndarray]:
         obs_arr = np.zeros((self.num_envs, self.obs_dim), dtype=np.float32)
         mask_arr = np.zeros((self.num_envs, self.num_actions), dtype=np.bool_)
+        for q in self._pending_seeds:
+            q.clear()
         for i, env in enumerate(self.envs):
-            o, info = env.reset(seed=self._next_seed)
-            self._next_seed += 1
+            gid, sd = self._alloc_seed_for_slot(i)
+            o, info = env.reset(seed=sd)
+            self._cur_group_ids[i] = gid
             obs_arr[i] = o
             mask_arr[i] = info["action_mask"]
+            self.last_boss_scales[i] = env.boss_hp_scale
         self.ep_returns.fill(0.0)
+        self.last_round_ends.fill(False)
+        self.last_wave_leaked.fill(False)
+        self.last_seed_groups[:] = self._cur_group_ids
         return obs_arr, mask_arr
 
     def step_all(self, actions: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[dict[str, Any]]]:
@@ -491,17 +710,25 @@ class VectorizedEnvs:
         dones = np.zeros(self.num_envs, dtype=np.bool_)
         finished: list[dict[str, Any]] = []
 
+        self.last_seed_groups[:] = self._cur_group_ids
         for i, env in enumerate(self.envs):
             o, r, done, _, info = env.step(int(actions[i]))
             rews[i] = r
             dones[i] = done
+            self.last_round_ends[i] = bool(info.get("round_ended", False))
+            self.last_wave_leaked[i] = bool(info.get("wave_leaked", False))
+            self.last_boss_scales[i] = float(info.get("boss_hp_scale", env.boss_hp_scale))
             self.ep_returns[i] += r
             if done:
                 info["episode_return"] = float(self.ep_returns[i])
+                info["env_idx"] = i
+                info["seed_group_id"] = int(self._cur_group_ids[i])
+                info["boss_hp_scale"] = float(env.boss_hp_scale)
                 finished.append(info)
                 self.ep_returns[i] = 0.0
-                o, info_new = env.reset(seed=self._next_seed)
-                self._next_seed += 1
+                gid, sd = self._alloc_seed_for_slot(i)
+                o, info_new = env.reset(seed=sd)
+                self._cur_group_ids[i] = gid
                 obs_arr[i] = o
                 mask_arr[i] = info_new["action_mask"]
             else:
@@ -530,6 +757,11 @@ def _env_worker_loop(
     upgrade_elite_gate: bool = False,
     pure_outcome_reward: bool = False,
     stack_boss_reward: bool = False,
+    enable_v8_obs: bool = False,
+    smooth_boss_reward: bool = False,
+    boss_hp_scale: float = 1.0,
+    crn_group_size: int = 1,
+    group_id_base: int = 0,
 ) -> None:
     """多核并行采样工作进程：独立承载 count 个物理塔防仿真环境，吃满多核 CPU 喂饱 RTX 5090。"""
     vec = VectorizedEnvs(
@@ -542,19 +774,39 @@ def _env_worker_loop(
         stage2_focus_weight=stage2_focus_weight,
         greedy_stack_mode=greedy_stack_mode,
         enable_tile_placement=enable_tile_placement,
+        enable_v8_obs=enable_v8_obs,
         force_strategy=force_strategy,
         force_strategy_prob=force_strategy_prob,
         upgrade_elite_gate=upgrade_elite_gate,
         pure_outcome_reward=pure_outcome_reward,
         stack_boss_reward=stack_boss_reward,
+        smooth_boss_reward=smooth_boss_reward,
+        boss_hp_scale=boss_hp_scale,
+        crn_group_size=crn_group_size,
+        group_id_base=group_id_base,
     )
     try:
         while True:
             cmd, payload = conn.recv()
             if cmd == "reset":
-                conn.send(vec.reset_all())
+                o, m = vec.reset_all()
+                conn.send((o, m, vec.last_seed_groups.copy(), vec.last_boss_scales.copy()))
             elif cmd == "step":
-                conn.send(vec.step_all(payload))
+                o, m, r, d, fin = vec.step_all(payload)
+                conn.send((
+                    o,
+                    m,
+                    r,
+                    d,
+                    fin,
+                    vec.last_round_ends.copy(),
+                    vec.last_wave_leaked.copy(),
+                    vec.last_seed_groups.copy(),
+                    vec.last_boss_scales.copy(),
+                ))
+            elif cmd == "set_scales":
+                vec.set_boss_hp_scales(payload)
+                conn.send(True)
             elif cmd == "close":
                 break
     finally:
@@ -562,7 +814,7 @@ def _env_worker_loop(
 
 
 class SubprocVecEnv:
-    """多进程并行仿真器（Windows spawn 安全），将 CPU 物理仿真吞吐提升 5~8 倍！"""
+    """多进程并行仿真器（Windows spawn 安全，支持 V8 / CRN 同组对齐 / 动态 Boss 课程）。"""
 
     def __init__(
         self,
@@ -576,25 +828,46 @@ class SubprocVecEnv:
         stage2_focus_weight: float = 0.0,
         greedy_stack_mode: bool = False,
         enable_tile_placement: bool = False,
+        enable_v8_obs: bool = False,
         force_strategy: str | None = None,
         force_strategy_prob: float = 0.0,
         upgrade_elite_gate: bool = False,
         pure_outcome_reward: bool = False,
         stack_boss_reward: bool = False,
+        smooth_boss_reward: bool = False,
+        boss_hp_scale: float = 1.0,
+        crn_group_size: int = 1,
     ):
         self.num_envs = num_envs
-        self.num_workers = max(1, min(num_workers, num_envs))
+        g = max(1, int(crn_group_size))
+        # 开启 CRN 时按整组切分到各 worker，避免跨进程拆组
+        if g > 1 and num_envs >= g:
+            max_w = max(1, num_envs // g)
+            self.num_workers = max(1, min(num_workers, max_w))
+            n_groups = num_envs // g
+            rem_envs = num_envs - n_groups * g
+            g_base = n_groups // self.num_workers
+            g_rem = n_groups % self.num_workers
+            counts = [(g_base + (1 if wi < g_rem else 0)) * g for wi in range(self.num_workers)]
+            counts[-1] += rem_envs
+        else:
+            self.num_workers = max(1, min(num_workers, num_envs))
+            base = num_envs // self.num_workers
+            rem = num_envs % self.num_workers
+            counts = [base + (1 if wi < rem else 0) for wi in range(self.num_workers)]
+
         ctx = mp.get_context("spawn")
         self.conns: list[Any] = []
         self.procs: list[Any] = []
         self.slices: list[tuple[int, int]] = []
+        self.last_round_ends = np.zeros(num_envs, dtype=np.bool_)
+        self.last_wave_leaked = np.zeros(num_envs, dtype=np.bool_)
+        self.last_seed_groups = np.full(num_envs, -1, dtype=np.int64)
+        self.last_boss_scales = np.full(num_envs, float(boss_hp_scale), dtype=np.float32)
 
-        base = num_envs // self.num_workers
-        rem = num_envs % self.num_workers
         cursor = 0
         try:
-            for wi in range(self.num_workers):
-                cnt = base + (1 if wi < rem else 0)
+            for wi, cnt in enumerate(counts):
                 parent_c, child_c = ctx.Pipe()
                 try:
                     p = ctx.Process(
@@ -615,6 +888,11 @@ class SubprocVecEnv:
                             upgrade_elite_gate,
                             pure_outcome_reward,
                             stack_boss_reward,
+                            enable_v8_obs,
+                            smooth_boss_reward,
+                            boss_hp_scale,
+                            g,
+                            wi * 1000000,
                         ),
                         daemon=True,
                     )
@@ -638,28 +916,54 @@ class SubprocVecEnv:
             self.close()
             raise
 
+    def set_boss_hp_scales(self, scales: list[float]) -> None:
+        for c, (s0, s1) in zip(self.conns, self.slices):
+            sub = [float(scales[i]) if i < len(scales) else float(scales[-1] if scales else 1.0) for i in range(s0, s1)]
+            c.send(("set_scales", sub))
+        for c in self.conns:
+            c.recv()
+        for i in range(self.num_envs):
+            self.last_boss_scales[i] = float(scales[i]) if i < len(scales) else float(scales[-1] if scales else 1.0)
+
     def reset_all(self) -> tuple[np.ndarray, np.ndarray]:
         for c in self.conns:
             c.send(("reset", None))
-        obs_list, mask_list = [], []
+        obs_list, mask_list, gid_list, sc_list = [], [], [], []
         for c in self.conns:
-            o, m = c.recv()
+            o, m, gids, scs = c.recv()
             obs_list.append(o)
             mask_list.append(m)
+            gid_list.append(gids)
+            sc_list.append(scs)
+        self.last_round_ends.fill(False)
+        self.last_wave_leaked.fill(False)
+        self.last_seed_groups = np.concatenate(gid_list, axis=0)
+        self.last_boss_scales = np.concatenate(sc_list, axis=0)
         return np.concatenate(obs_list, axis=0), np.concatenate(mask_list, axis=0)
 
     def step_all(self, actions: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[dict[str, Any]]]:
         for c, (s0, s1) in zip(self.conns, self.slices):
             c.send(("step", actions[s0:s1]))
         obs_list, mask_list, rew_list, done_list = [], [], [], []
+        re_list, lk_list, gid_list, sc_list = [], [], [], []
         finished: list[dict[str, Any]] = []
-        for c in self.conns:
-            o, m, r, d, fin = c.recv()
+        for c, (s0, _s1) in zip(self.conns, self.slices):
+            o, m, r, d, fin, re_arr, lk_arr, gid_arr, sc_arr = c.recv()
             obs_list.append(o)
             mask_list.append(m)
             rew_list.append(r)
             done_list.append(d)
+            re_list.append(re_arr)
+            lk_list.append(lk_arr)
+            gid_list.append(gid_arr)
+            sc_list.append(sc_arr)
+            for item in fin:
+                item["env_idx"] = int(item.get("env_idx", 0)) + s0
             finished.extend(fin)
+        self.last_round_ends = np.concatenate(re_list, axis=0)
+        self.last_wave_leaked = np.concatenate(lk_list, axis=0)
+        self.last_seed_groups = np.concatenate(gid_list, axis=0)
+        self.last_boss_scales = np.concatenate(sc_list, axis=0)
         return (
             np.concatenate(obs_list, axis=0),
             np.concatenate(mask_list, axis=0),
@@ -728,6 +1032,10 @@ def save_checkpoint(
             "num_actions": model.num_actions,
             "hidden_dim": model.hidden_dim,
             "num_blocks": model.num_blocks,
+            "use_hl_gauss_value": bool(getattr(model, "use_hl_gauss_value", False)),
+            "hl_num_bins": int(getattr(model, "hl_num_bins", 51)),
+            "use_aux_heads": bool(getattr(model, "use_aux_heads", False)),
+            "use_simba_norm": bool(getattr(model, "use_simba_norm", False)),
             "meta": meta,
         },
         path,
@@ -753,18 +1061,20 @@ def run_bc_pretraining(
     exclude_factions: tuple[str, ...] = (),
     allowed_strategies: tuple[str, ...] = (),
     enable_tile_placement: bool = False,
+    enable_v8_obs: bool = False,
     force_strategy: str | None = None,
     force_strategy_prob: float = 0.0,
     stage2_focus_weight: float = 0.0,
     upgrade_elite_gate: bool = False,
     pure_outcome_reward: bool = False,
     stack_boss_reward: bool = False,
+    smooth_boss_reward: bool = False,
 ) -> None:
     if bc_episodes <= 0 or bc_epochs <= 0:
         return
     t0 = time.perf_counter()
     logger.info(
-        f"[Stage 1 模仿学习 BC] 正在用规则老师采集 {bc_episodes} 局示范轨迹（workers={workers} | 专精={focus_faction or '通才'} | 6核权重={stage2_focus_weight:.2f} | 升本门控={upgrade_elite_gate} | 纯胜负={pure_outcome_reward} | 叠层Boss={stack_boss_reward} | 混采={force_strategy or '无'}@{force_strategy_prob:.2f} | V7逐格={enable_tile_placement}）..."
+        f"[Stage 1 模仿学习 BC] 正在用规则老师采集 {bc_episodes} 局示范轨迹（workers={workers} | 专精={focus_faction or '通才'} | 6核权重={stage2_focus_weight:.2f} | 升本门控={upgrade_elite_gate} | 纯胜负={pure_outcome_reward} | 叠层Boss={stack_boss_reward} | 混采={force_strategy or '无'}@{force_strategy_prob:.2f} | V7逐格={enable_tile_placement} | V8实体={enable_v8_obs}）..."
     )
 
     if workers > 1 and bc_episodes >= 40:
@@ -782,13 +1092,15 @@ def run_bc_pretraining(
                     focus_faction,
                     exclude_factions,
                     allowed_strategies,
-                    enable_tile_placement,
+                    enable_tile_placement or enable_v8_obs,
                     force_strategy,
                     force_strategy_prob,
                     stage2_focus_weight,
                     upgrade_elite_gate,
                     pure_outcome_reward,
                     stack_boss_reward,
+                    enable_v8_obs,
+                    smooth_boss_reward,
                 )
             )
             seed_cursor += cnt
@@ -808,13 +1120,15 @@ def run_bc_pretraining(
                 focus_faction,
                 exclude_factions,
                 allowed_strategies,
-                enable_tile_placement,
+                enable_tile_placement or enable_v8_obs,
                 force_strategy,
                 force_strategy_prob,
                 stage2_focus_weight,
                 upgrade_elite_gate,
                 pure_outcome_reward,
                 stack_boss_reward,
+                enable_v8_obs,
+                smooth_boss_reward,
             )
         )
 
@@ -843,12 +1157,16 @@ def run_bc_pretraining(
         batches = 0
         for start in range(0, n_samples, bc_bs):
             idx = perm[start : start + bc_bs]
-            logits, values = model(obs_t[idx], mask_t[idx])
+            if getattr(model, "use_hl_gauss_value", False):
+                logits, values, v_logits, _ = model.forward_train(obs_t[idx], mask_t[idx])
+                v_loss = model.hl_gauss_value_loss(v_logits, ret_t[idx])
+            else:
+                logits, values = model(obs_t[idx], mask_t[idx])
+                v_loss = F.smooth_l1_loss(values, ret_t[idx], beta=5.0)
             if sample_w is not None:
                 pi_loss = (F.cross_entropy(logits, act_t[idx], reduction="none") * sample_w[idx]).mean()
             else:
                 pi_loss = F.cross_entropy(logits, act_t[idx])
-            v_loss = F.smooth_l1_loss(values, ret_t[idx], beta=5.0)
             loss = pi_loss + 0.05 * v_loss
             opt.zero_grad(set_to_none=True)
             loss.backward()
@@ -884,22 +1202,25 @@ def run_dream_bc_injection(
     stage2_focus_weight: float = 0.0,
     upgrade_elite_gate: bool = False,
     pure_outcome_reward: bool = False,
+    stack_boss_reward: bool = False,
+    smooth_boss_reward: bool = False,
     enable_tile_placement: bool = False,
+    enable_v8_obs: bool = False,
     force_strategy: str | None = None,
     force_strategy_prob: float = 0.0,
     migrated_tile_head: bool = False,
     v6_ref_state: dict[str, torch.Tensor] | None = None,
     kl_weight: float = 3.20,
 ) -> None:
-    """用定制理论最胡毕业阵容录像对模型做轻度 BC 注入（支持同维可调 KL 保护与 V6->V7 分阶段 KL：运营步锁真实 V6 KL 保 6 核脑，摆位步 0-KL 全力训新指针头！）。"""
+    """用定制理论最胡毕业阵容录像对模型做轻度 BC 注入（支持同维可调 KL 保护与 V6->V7 分阶段 KL 及 V8 2119 维实体观测）。"""
     if episodes <= 0 or epochs <= 0 or faction not in DREAM_BLUEPRINTS:
         return
     t0 = time.perf_counter()
-    split_v7_kl = bool(enable_tile_placement and migrated_tile_head)
+    split_v7_kl = bool((enable_tile_placement or enable_v8_obs) and migrated_tile_head and (not enable_v8_obs))
     kl_w = max(0.0, float(kl_weight))
     logger.info(
         f"[定制胡局 BC 注入] 正在为「{faction}」生成 {episodes} 局理论最胡毕业示范录像"
-        f"（混采={force_strategy or '无'}@{force_strategy_prob:.2f} | V7逐格={enable_tile_placement} | V6->V7分段KL={split_v7_kl} | KL权重={kl_w:.2f}）..."
+        f"（混采={force_strategy or '无'}@{force_strategy_prob:.2f} | V7逐格={enable_tile_placement} | V8实体={enable_v8_obs} | V6->V7分段KL={split_v7_kl} | KL权重={kl_w:.2f}）..."
     )
     obs_all, mask_all, act_all, ret_all, dstats = collect_dream_bc_dataset(
         data_dir=data_dir,
@@ -907,12 +1228,15 @@ def run_dream_bc_injection(
         episodes=episodes,
         exclude_factions=exclude_factions,
         allowed_strategies=allowed_strategies,
-        enable_tile_placement=enable_tile_placement,
+        enable_tile_placement=enable_tile_placement or enable_v8_obs,
+        enable_v8_obs=enable_v8_obs,
         force_strategy=force_strategy,
         force_strategy_prob=force_strategy_prob,
         stage2_focus_weight=stage2_focus_weight,
         upgrade_elite_gate=upgrade_elite_gate,
         pure_outcome_reward=pure_outcome_reward,
+        stack_boss_reward=stack_boss_reward,
+        smooth_boss_reward=smooth_boss_reward,
     )
     n_samples = len(act_all)
     logger.info(
@@ -930,7 +1254,6 @@ def run_dream_bc_injection(
     act_t = torch.from_numpy(act_all).to(device)
     ret_t = torch.from_numpy(ret_all).to(device)
 
-    # 冻结注入前底座快照做 KL 锚定正则：若从 V6(879/28) 迁移至 V7(1227/56)，直接构建原版 48-token V6 教师锚定运营分布，零池化偏移继承 70% 胜率运营脑！
     v6_ref_model: StrongholdActorCritic | None = None
     if (
         split_v7_kl
@@ -983,14 +1306,15 @@ def run_dream_bc_injection(
         for start in range(0, n_samples, batch_size):
             idx = perm[start : start + batch_size]
             act_mb = act_t[idx]
-            logits, values = model(obs_t[idx], mask_t[idx])
+            if getattr(model, "use_hl_gauss_value", False):
+                logits, values, v_logits, _ = model.forward_train(obs_t[idx], mask_t[idx])
+                v_loss = model.hl_gauss_value_loss(v_logits, ret_t[idx])
+            else:
+                logits, values = model(obs_t[idx], mask_t[idx])
+                v_loss = F.smooth_l1_loss(values, ret_t[idx], beta=5.0)
             log_probs = F.log_softmax(logits, dim=-1)
-            v_loss = F.smooth_l1_loss(values, ret_t[idx], beta=5.0)
 
             if split_v7_kl:
-                # V6(879/28) -> V7(1227/56) 分阶段 KL 锚定：
-                #   1) 运营动作 (act < 28)：锚定原版 48-token V6 底座 (0.30*pi + 1.80*kl)，无损对齐 77-token 主干并锁死 70% 胜率运营脑；
-                #   2) 逐格摆位 (act >= 28)：全新棋盘指针头 kl_anchor 严格置 0，纯 1.0*pi 全力学会重装站路径/远程上高台！
                 shop_m = act_mb < ACT_PLACE_START
                 place_m = ~shop_m
                 loss = 0.02 * v_loss
@@ -1036,7 +1360,6 @@ def run_dream_bc_injection(
                     pi_w = 0.15 if kl_w >= 2.0 else 0.45
                     loss = pi_w * pi_loss + kl_w * kl_anchor + 0.02 * v_loss
                 else:
-                    # 无前置预训练底座（kl_w == 0）时禁止锚定随机噪声，使用纯 1.0*pi_loss 正常监督学习
                     loss = pi_loss + 0.02 * v_loss
                 pi_loss_val = float(pi_loss.item())
 
@@ -1071,6 +1394,163 @@ def run_dream_bc_injection(
             f"模仿准确率={100.0 * total_acc / batches:.1f}%{extra_acc}"
         )
     del base_model
+
+
+def _run_exit_placement_distill(
+    model: StrongholdActorCritic,
+    device: torch.device,
+    data_dir: Path,
+    *,
+    seed_base: int,
+    episodes: int,
+    n_trials: int,
+    lr: float,
+    batch_size: int,
+    logger: TrainLogger,
+    env_kwargs: dict[str, Any],
+) -> int:
+    """
+    Expert Iteration（ExIt）前瞻摆位搜索蒸馏：
+      - 用当前模型跑到 R10–R15 摆位前，运行 Combat-Sim 前瞻局部爬山搜索；
+      - 仅当搜索摆位严格优于模型原生摆位时，采集对应逐格摆位 (obs, mask, act) 样本并轻量 CE 蒸馏，
+        把推理期前瞻搜索优势永久沉淀进 V7/V8 棋盘指针头！
+    """
+    if episodes <= 0 or n_trials <= 0 or not getattr(model, "has_tile_head", False):
+        return 0
+    t0 = time.perf_counter()
+    env = StrongholdRLEnv(data_dir=data_dir, **env_kwargs, boss_hp_scale=1.0)
+    obs_list: list[np.ndarray] = []
+    mask_list: list[np.ndarray] = []
+    act_list: list[int] = []
+    improved_waves = 0
+    checked_waves = 0
+
+    was_training = model.training
+    model.eval()
+    try:
+        for ei in range(episodes):
+            obs, info = env.reset(seed=seed_base + ei)
+            done = False
+            while not done:
+                mask = info["action_mask"]
+                act = predict_single(model, obs, mask, device, deterministic=True)
+                # 即将进入 R10–R15 或 Boss 波逐格摆位时，介入 ExIt 搜索对比
+                if (
+                    (not env.in_placement_phase)
+                    and act in (ACT_END_BALANCED, ACT_END_FRONTPUSH, ACT_END_TURTLE)
+                    and (env.round_num >= 10 or env.current_preview.is_boss)
+                    and len(env.board) >= 3
+                ):
+                    obs, _r, done, _, info = env.step(act)
+                    if done or not env.in_placement_phase:
+                        continue
+                    checked_waves += 1
+                    units = list(env._pending_place_units)
+                    if len(units) < 2:
+                        continue
+                    # 1) 模拟策略原生逐格摆位（无副作用备份环境摆位状态）
+                    saved_placed = list(env._placed_this_wave)
+                    policy_placed = []
+                    for u_idx, _cu in enumerate(units):
+                        p_obs = env.get_obs()
+                        p_mask = env.action_mask()
+                        p_act = predict_single(model, p_obs, p_mask, device, deterministic=True)
+                        row, col = divmod(max(0, p_act - ACT_PLACE_START), BOARD_COLS)
+                        pu = TacticalPlacer.sanitize_and_place_unit(
+                            env.map_data,
+                            units[u_idx],
+                            col,
+                            row,
+                            policy_placed,
+                            has_flying=env.current_preview.has_flying,
+                        )
+                        if pu is not None:
+                            policy_placed.append(pu)
+                            env._placed_this_wave = list(policy_placed)
+                    env._placed_this_wave = saved_placed
+                    seed_pl = TacticalPlacer.summarize_placements(env.map_data, policy_placed)
+
+                    # 2) Combat-Sim 前瞻搜索
+                    best_pl, meta = search_lookahead_placement(
+                        env.map_data,
+                        units,
+                        env.current_spawns,
+                        seed_placement=seed_pl,
+                        has_flying=env.current_preview.has_flying,
+                        combat_kwargs=env.build_combat_kwargs(),
+                        n_trials=n_trials,
+                        search_seed=seed_base + ei * 31 + env.round_num,
+                        combat_rng_seed=seed_base + ei * 97 + env.round_num * 13,
+                    )
+                    # 3) 若搜索结果严格优于原生摆位，采集逐格监督样本并按最优摆位继续推进该局
+                    if meta.get("improved_over_seed", False) and best_pl.placed:
+                        improved_waves += 1
+                        # 将 best_pl.placed 按干员名队列映射到 _pending_place_units 顺序
+                        by_name_cells: dict[str, list[tuple[int, int]]] = {}
+                        for bp in best_pl.placed:
+                            by_name_cells.setdefault(bp.unit.name, []).append((bp.col, bp.row))
+                        while env.in_placement_phase and not done:
+                            cur_idx = len(env._placed_this_wave)
+                            if cur_idx >= len(env._pending_place_units):
+                                break
+                            cur_u = env._pending_place_units[cur_idx]
+                            p_obs = env.get_obs()
+                            p_mask = env.action_mask()
+                            target_cells = by_name_cells.get(cur_u.name)
+                            if target_cells:
+                                tc, tr = target_cells.pop(0)
+                                t_act = ACT_PLACE_START + tr * BOARD_COLS + tc
+                            else:
+                                t_act = predict_single(model, p_obs, p_mask, device, deterministic=True)
+                            if 0 <= t_act < len(p_mask) and bool(p_mask[t_act]):
+                                obs_list.append(p_obs)
+                                mask_list.append(p_mask)
+                                act_list.append(t_act)
+                                act_exec = t_act
+                            else:
+                                act_exec = predict_single(model, p_obs, p_mask, device, deterministic=True)
+                            obs, _r, done, _, info = env.step(act_exec)
+                    else:
+                        # 按原生策略继续摆完
+                        while env.in_placement_phase and not done:
+                            p_act = predict_single(model, obs, info["action_mask"], device, deterministic=True)
+                            obs, _r, done, _, info = env.step(p_act)
+                else:
+                    obs, _r, done, _, info = env.step(act)
+
+        n_samples = len(act_list)
+        if n_samples >= 8:
+            obs_t = torch.from_numpy(np.asarray(obs_list, dtype=np.float32)).to(device)
+            mask_t = torch.from_numpy(np.asarray(mask_list, dtype=np.bool_)).to(device)
+            act_t = torch.from_numpy(np.asarray(act_list, dtype=np.int64)).to(device)
+            model.train()
+            ex_opt = torch.optim.AdamW(model.parameters(), lr=max(1e-5, lr * 0.5), weight_decay=1e-4)
+            ex_bs = min(batch_size, 256)
+            last_loss = 0.0
+            for _ in range(2):
+                perm = torch.randperm(n_samples, device=device)
+                for st in range(0, n_samples, ex_bs):
+                    mb = perm[st : st + ex_bs]
+                    lg, _ = model(obs_t[mb], mask_t[mb])
+                    ce = F.cross_entropy(lg, act_t[mb])
+                    ex_opt.zero_grad(set_to_none=True)
+                    ce.backward()
+                    nn.utils.clip_grad_norm_(model.parameters(), 0.5)
+                    ex_opt.step()
+                    last_loss = float(ce.item())
+            logger.info(
+                f"🧭 [ExIt 摆位蒸馏] 检视={checked_waves}波 | 搜索超越={improved_waves}波 | "
+                f"蒸馏样本={n_samples} | CE={last_loss:.4f} | 耗时={time.perf_counter() - t0:.1f}s"
+            )
+        else:
+            logger.info(
+                f"🧭 [ExIt 摆位蒸馏] 检视={checked_waves}波 | 搜索超越={improved_waves}波 | "
+                f"样本不足({n_samples})跳过更新 | 耗时={time.perf_counter() - t0:.1f}s"
+            )
+        return n_samples
+    finally:
+        if was_training:
+            model.train()
 
 
 def main() -> int:
@@ -1118,6 +1598,33 @@ def main() -> int:
     parser.add_argument("--greedy-stack-mode", action="store_true", help="「一瘤到底」极限叠层模式：无视回合掉血与远程阵亡惩罚，全力冲核心/专精叠层（助力仍为0）")
     parser.add_argument("--stack-boss-reward", action="store_true", help="「极限叠层 + Boss 决战」模式：R1–R14 锁 1 血兜底、漏怪仅极微弱扣分，主攻核心叠层与 R14/R15 Boss 击杀通关（默认关闭）")
     parser.add_argument("--enable-tile-placement", action="store_true", help="开启 V7「模型逐格选位(1227维/56动作) + 规则自动定朝向」架构")
+    parser.add_argument("--enable-v8-obs", action="store_true", help="开启 V8 全实体完整观测(2119维/56动作/96 Tokens，自动启用逐格选位)")
+    parser.add_argument("--v8-recipe", action="store_true", help="一键开启 V8 下一代黄金训练配方（V8实体观测 + Round-GAE + 无偏HL-Gauss + 辅助头 + 阶段均衡 + 平滑Boss奖 + 课程 + CRN + SIL + BF16）")
+    parser.add_argument("--round-gae", action="store_true", help="启用回合级双折扣 GAE（回合内 gamma=1.0，仅战斗边界折扣）")
+    parser.add_argument("--gamma-round", type=float, default=0.96, help="Round-GAE 回合边界折扣因子（默认 0.96）")
+    parser.add_argument("--lam-round", type=float, default=0.95, help="Round-GAE 回合边界 lambda（默认 0.95）")
+    parser.add_argument("--hl-gauss-value", action="store_true", help="启用无偏 Symlog 51-bin HL-Gauss 分布价值头（天然免 0.20 价值裁剪）")
+    parser.add_argument("--hl-num-bins", type=int, default=51, help="HL-Gauss 离散桶数量（默认 51）")
+    parser.add_argument("--no-value-clip", action="store_true", help="关闭 PPO 0.20 标量价值裁剪（大跨度回报场景推荐）")
+    parser.add_argument("--use-aux-heads", action="store_true", help="启用 3 路训练期辅助监督头（R15 削血 / 核心叠层 / 漏怪，导出 ONNX 自动剥离）")
+    parser.add_argument("--aux-coef", type=float, default=0.15, help="训练期辅助监督头损失权重（默认 0.15）")
+    parser.add_argument("--use-simba-norm", action="store_true", help="在融合残差块启用 SimBa 风格可学习残差缩放门")
+    parser.add_argument("--phase-balance", action="store_true", help="启用选策/商店/摆位三阶段样本均衡加权与动作空间归一化熵")
+    parser.add_argument("--strat-loss-weight", type=float, default=4.0, help="阶段均衡：开局选策略步权重（默认 4.0）")
+    parser.add_argument("--place-loss-weight", type=float, default=0.75, help="阶段均衡：逐格摆位步权重（默认 0.75）")
+    parser.add_argument("--crn-group-size", type=int, default=None, help="CRN 同种子分组大小（默认 1=关闭；v8-recipe 默认 4）")
+    parser.add_argument("--crn-alpha", type=float, default=0.25, help="CRN 同组去噪优势融合比例（默认 0.25）")
+    parser.add_argument("--boss-curriculum", action="store_true", help="启用自适应 Boss 血量混合课程（30%% 满血锚定 + 70%% 动态爬坡）")
+    parser.add_argument("--boss-scale-start", type=float, default=0.45, help="Boss 血量课程起始倍率（默认 0.45）")
+    parser.add_argument("--smooth-boss-reward", action="store_true", help="启用平滑凸进度 R15 终局 Boss 奖励并软化 stack_boss 低血倍率")
+    parser.add_argument("--sil-buffer-size", type=int, default=None, help="SIL 稀缺胜局/高削血轨迹回放池容量（默认 0=关闭；v8-recipe 默认 128）")
+    parser.add_argument("--sil-coef", type=float, default=0.15, help="SIL 自我模仿损失权重（默认 0.15）")
+    parser.add_argument("--sil-batches", type=int, default=4, help="每轮 PPO 后执行的 SIL 小批量步数（默认 4）")
+    parser.add_argument("--exit-placement-interval", type=int, default=0, help="每隔多少轮执行一次 ExIt 前瞻摆位搜索蒸馏（0=关闭，推荐 40）")
+    parser.add_argument("--exit-episodes", type=int, default=12, help="每次 ExIt 前瞻蒸馏采样的对局数（默认 12）")
+    parser.add_argument("--exit-trials", type=int, default=20, help="每次 ExIt 前瞻摆位搜索预算（默认 20）")
+    parser.add_argument("--amp-bf16", action="store_true", help="在支持的 CUDA 显卡（如 RTX 5090）上启用 BF16 混合精度加速")
+    parser.add_argument("--eval-batch-envs", type=int, default=32, help="固定集批量并行评测环境数（默认 32；1=串行）")
     parser.add_argument("--anchor-ckpt", default=None, help="冻结参考权重 .pt 路径（用于阶段2分段 KL 防遗忘锚定，默认关闭）")
     parser.add_argument("--anchor-kl-coef", type=float, default=0.0, help="参考 KL 起始权重（如 0.015；0=关闭）")
     parser.add_argument("--anchor-kl-end", type=float, default=0.002, help="参考 KL 终止权重（随轮次线性衰减）")
@@ -1127,6 +1634,29 @@ def main() -> int:
     args = parser.parse_args()
     if torch is None:
         raise RuntimeError("当前 Python 环境未安装 PyTorch，无法运行 train.py 训练，请在已安装 torch 的环境中执行。")
+
+    if args.v8_recipe:
+        args.enable_v8_obs = True
+        args.enable_tile_placement = True
+        args.round_gae = True
+        args.hl_gauss_value = True
+        args.no_value_clip = True
+        args.use_aux_heads = True
+        args.phase_balance = True
+        args.smooth_boss_reward = True
+        args.boss_curriculum = True
+        args.amp_bf16 = True
+        if args.crn_group_size is None:
+            args.crn_group_size = 4
+        if args.sil_buffer_size is None:
+            args.sil_buffer_size = 128
+    if args.enable_v8_obs:
+        args.enable_tile_placement = True
+    if args.crn_group_size is None:
+        args.crn_group_size = 1
+    if args.sil_buffer_size is None:
+        args.sil_buffer_size = 0
+
     focus_faction = normalize_faction_name(args.focus_faction)
     exclude_factions = tuple(x for x in (normalize_faction_name(s) for s in _parse_csv_tuple(args.exclude_factions)) if x)
     allowed_strategies = _parse_csv_tuple(args.allowed_strategies)
@@ -1158,6 +1688,13 @@ def main() -> int:
         args.minibatch_size = 128
         args.eval_interval = 2
         args.eval_episodes = 12
+        args.eval_batch_envs = min(args.eval_batch_envs, 8)
+        if args.crn_group_size > 1:
+            args.crn_group_size = min(args.crn_group_size, 4)
+        if args.exit_placement_interval > 0:
+            args.exit_placement_interval = 2
+            args.exit_episodes = min(args.exit_episodes, 2)
+            args.exit_trials = min(args.exit_trials, 8)
 
     data_dir = Path(args.data_dir)
     out_dir = Path(args.out_dir)
@@ -1169,28 +1706,46 @@ def main() -> int:
     else:
         device = torch.device(args.device)
 
+    use_bf16 = bool(args.amp_bf16 and device.type == "cuda" and torch.cuda.is_bf16_supported())
     if device.type == "cuda":
         torch.backends.cuda.matmul.allow_tf32 = True
         torch.backends.cudnn.allow_tf32 = True
         gpu_name = torch.cuda.get_device_name(0)
         gpu_mem = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
-        logger.info(f"🚀 已启用 GPU 加速：{gpu_name} ({gpu_mem:.1f} GB VRAM) | PyTorch {torch.__version__}")
+        logger.info(f"🚀 已启用 GPU 加速：{gpu_name} ({gpu_mem:.1f} GB VRAM) | PyTorch {torch.__version__} | BF16={use_bf16}")
     else:
         logger.info(f"💻 当前使用 CPU 训练 | PyTorch {torch.__version__}")
 
-    obs_dim = V7_OBS_DIM if args.enable_tile_placement else OBS_DIM
-    num_actions = V7_NUM_ACTIONS if args.enable_tile_placement else NUM_ACTIONS
+    if args.enable_v8_obs:
+        obs_dim = V8_OBS_DIM
+        num_actions = V8_NUM_ACTIONS
+    elif args.enable_tile_placement:
+        obs_dim = V7_OBS_DIM
+        num_actions = V7_NUM_ACTIONS
+    else:
+        obs_dim = OBS_DIM
+        num_actions = NUM_ACTIONS
+
     model = StrongholdActorCritic(
         obs_dim=obs_dim,
         num_actions=num_actions,
         hidden_dim=args.hidden_dim,
         num_blocks=args.num_blocks,
+        use_hl_gauss_value=bool(args.hl_gauss_value),
+        hl_num_bins=int(args.hl_num_bins),
+        use_aux_heads=bool(args.use_aux_heads),
+        use_simba_norm=bool(args.use_simba_norm),
     ).to(device)
-    arch_tag = "V7 逐格选位 Entity Transformer" if args.enable_tile_placement else "V6.5 顶配 Entity Transformer"
+    arch_tag = (
+        "V8 全实体 96-Token Entity Transformer"
+        if args.enable_v8_obs
+        else ("V7 逐格选位 Entity Transformer" if args.enable_tile_placement else "V6.5 顶配 Entity Transformer")
+    )
     logger.info(
         f"🧠 {arch_tag} 初始化完成：OBS_DIM={obs_dim}, NUM_ACTIONS={num_actions}, "
         f"tokens={model.total_tokens}, d_model={args.hidden_dim}, layers={args.num_blocks}, "
-        f"参数量={model.param_count():,} (~{model.param_count() * 4 / 1024 / 1024:.2f} MB)"
+        f"HL-Gauss={model.use_hl_gauss_value}({model.hl_num_bins}b), Aux={model.use_aux_heads}, SimBa={model.use_simba_norm}, "
+        f"参数量={model.param_count():,} (约 {model.param_count() * 4 / 1024 / 1024:.2f} MB)"
     )
 
     def _calc_eval_score_from_dict(ev_d: dict[str, Any]) -> float:
@@ -1198,19 +1753,10 @@ def main() -> int:
             stack_m = float(ev_d.get("avg_focus_layers", 0.0)) if focus_faction else float(ev_d.get("avg_core_layers", 0.0))
             return stack_m * 1.0 + float(ev_d.get("avg_layers", 0.0)) * 0.1
         if args.stack_boss_reward:
-            boss_cr = float(ev_d.get("clear_rate", 0.0))
-            r14_cr = float(ev_d.get("r14_clear_rate", 0.0))
-            boss_dmg = float(ev_d.get("r15_boss_dmg_ratio", 0.0))
-            stack_m = float(ev_d.get("avg_focus_layers", 0.0)) if focus_faction else float(ev_d.get("avg_core_layers", 0.0))
-            s2_r = float(ev_d.get("focus_stage2_rate", 0.0))
-            avg_leaks = float(ev_d.get("avg_leaks", 0.0))
-            return (
-                boss_cr * 120.0
-                + r14_cr * 25.0
-                + boss_dmg * 15.0
-                + stack_m * 0.65
-                + s2_r * 20.0
-                - min(5.0, avg_leaks * 0.08)
+            return compute_stack_boss_eval_score(
+                ev_d,
+                is_generalist=(focus_faction is None),
+                stage2_focus_weight=float(args.stage2_focus_weight),
             )
         if args.pure_outcome_reward:
             return float(ev_d.get("clear_rate", 0.0)) * 100.0 + float(ev_d.get("avg_reward", 0.0)) * 0.5
@@ -1235,6 +1781,17 @@ def main() -> int:
         meta_d: dict[str, Any] = {
             "stage": stage,
             "enable_tile_placement": args.enable_tile_placement,
+            "enable_v8_obs": args.enable_v8_obs,
+            "use_hl_gauss_value": bool(model.use_hl_gauss_value),
+            "hl_num_bins": int(model.hl_num_bins),
+            "use_aux_heads": bool(model.use_aux_heads),
+            "use_simba_norm": bool(model.use_simba_norm),
+            "round_gae": bool(args.round_gae),
+            "phase_balance": bool(args.phase_balance),
+            "crn_group_size": int(args.crn_group_size),
+            "boss_curriculum": bool(args.boss_curriculum),
+            "smooth_boss_reward": bool(args.smooth_boss_reward),
+            "sil_buffer_size": int(args.sil_buffer_size),
             "upgrade_elite_gate": args.upgrade_elite_gate,
             "vf_warmup_updates": args.vf_warmup_updates,
             "pure_outcome_reward": args.pure_outcome_reward,
@@ -1268,11 +1825,14 @@ def main() -> int:
         )
 
     logger.info(
-        f"🎯 训练配置：架构={'V7逐格选位' if args.enable_tile_placement else 'V6.5阵型'} | 专精阵营={focus_faction or '全阵营通才'}（锁定不被Ban） | "
+        f"🎯 训练配置：架构={'V8全实体(2119)' if args.enable_v8_obs else ('V7逐格选位(1227)' if args.enable_tile_placement else 'V6.5阵型(879)')} | "
+        f"专精阵营={focus_faction or '全阵营通才'}（锁定不被Ban） | "
         f"强制Ban={list(exclude_factions) or '无'} | 锁定策略池={list(allowed_strategies) or '全15策略'} | "
         f"特化混采={f'{force_strategy}@{force_strategy_prob:.2f}' if force_strategy else '无'} | "
-        f"一瘤到底={args.greedy_stack_mode} | 6核权重={args.stage2_focus_weight:.2f} | 升本精锐门控={args.upgrade_elite_gate} | "
-        f"VF预热={args.vf_warmup_updates} | 纯胜负零引导={args.pure_outcome_reward} | 叠层Boss={args.stack_boss_reward} | 助力奖励=0"
+        f"6核权重={args.stage2_focus_weight:.2f} | 叠层Boss={args.stack_boss_reward} | 平滑Boss奖={args.smooth_boss_reward} | "
+        f"RoundGAE={args.round_gae} | HL-Gauss={args.hl_gauss_value} | PhaseBal={args.phase_balance} | "
+        f"CRN={args.crn_group_size} | BossCurr={args.boss_curriculum}({args.boss_scale_start:.2f}) | "
+        f"SIL={args.sil_buffer_size} | ExIt={args.exit_placement_interval} | EvalBatch={args.eval_batch_envs}"
     )
 
     def _sb_tag(ev_s: EvalStats) -> str:
@@ -1293,11 +1853,13 @@ def main() -> int:
         stage2_focus_weight=args.stage2_focus_weight,
         greedy_stack_mode=args.greedy_stack_mode,
         enable_tile_placement=args.enable_tile_placement,
+        enable_v8_obs=args.enable_v8_obs,
         force_strategy=force_strategy,
         force_strategy_prob=force_strategy_prob,
         upgrade_elite_gate=args.upgrade_elite_gate,
         pure_outcome_reward=args.pure_outcome_reward,
         stack_boss_reward=args.stack_boss_reward,
+        smooth_boss_reward=args.smooth_boss_reward,
     )
     logger.info(
         f"📏 V6.5 规则老师基准线（{teacher_stats.episodes} 局）："
@@ -1314,6 +1876,7 @@ def main() -> int:
     start_update = 0
     total_env_steps = 0
     best_score = -1e9
+    best_clear_key: tuple[float, float, float, float] = (-1.0, -1.0, -1.0, -1e9)
 
     if args.resume:
         ckpt = torch.load(args.resume, map_location=device, weights_only=False)
@@ -1340,6 +1903,19 @@ def main() -> int:
             r_ev = meta.get("eval") or {}
             if "clear_rate" in r_ev and "avg_reward" in r_ev:
                 best_score = _calc_eval_score_from_dict(r_ev)
+        best_clear_pt = ckpt_dir / "best_clear.pt"
+        if best_clear_pt.is_file():
+            try:
+                bc_ckpt = torch.load(best_clear_pt, map_location="cpu", weights_only=False)
+                bc_ev = (bc_ckpt.get("meta") or {}).get("eval") or {}
+                if "clear_rate" in bc_ev:
+                    best_clear_key = _clear_rate_rank_key(bc_ev)
+            except Exception:
+                pass
+        if best_clear_key[0] < 0.0:
+            r_ev_c = meta.get("eval") or {}
+            if "clear_rate" in r_ev_c:
+                best_clear_key = _clear_rate_rank_key(r_ev_c)
         logger.info(
             f"♻️ 已无损断点续训恢复：{args.resume} | 接力轮次={start_update}/{args.ppo_updates} | "
             f"累计步数={total_env_steps:,} | 历史最优分={best_score:.2f}"
@@ -1370,11 +1946,14 @@ def main() -> int:
                     stage2_focus_weight=args.stage2_focus_weight,
                     upgrade_elite_gate=args.upgrade_elite_gate,
                     pure_outcome_reward=args.pure_outcome_reward,
+                    stack_boss_reward=args.stack_boss_reward,
+                    smooth_boss_reward=args.smooth_boss_reward,
                     enable_tile_placement=args.enable_tile_placement,
+                    enable_v8_obs=args.enable_v8_obs,
                     force_strategy=force_strategy,
                     force_strategy_prob=force_strategy_prob,
-                    migrated_tile_head=bool(args.enable_tile_placement and n_new > 0),
-                    v6_ref_state=ckpt["model_state"] if (args.enable_tile_placement and n_new > 0) else None,
+                    migrated_tile_head=bool(args.enable_tile_placement and n_new > 0 and (not args.enable_v8_obs)),
+                    v6_ref_state=ckpt["model_state"] if (args.enable_tile_placement and n_new > 0 and (not args.enable_v8_obs)) else None,
                     kl_weight=args.dream_bc_kl_weight,
                 )
 
@@ -1394,12 +1973,14 @@ def main() -> int:
                     exclude_factions=exclude_factions,
                     allowed_strategies=allowed_strategies,
                     enable_tile_placement=args.enable_tile_placement,
+                    enable_v8_obs=args.enable_v8_obs,
                     force_strategy=force_strategy,
                     force_strategy_prob=force_strategy_prob,
                     stage2_focus_weight=args.stage2_focus_weight,
                     upgrade_elite_gate=args.upgrade_elite_gate,
                     pure_outcome_reward=args.pure_outcome_reward,
                     stack_boss_reward=args.stack_boss_reward,
+                    smooth_boss_reward=args.smooth_boss_reward,
                 )
 
         if args.warm_bc_first:
@@ -1419,11 +2000,15 @@ def main() -> int:
             stage2_focus_weight=args.stage2_focus_weight,
             greedy_stack_mode=args.greedy_stack_mode,
             enable_tile_placement=args.enable_tile_placement,
+            enable_v8_obs=args.enable_v8_obs,
             force_strategy=force_strategy,
             force_strategy_prob=force_strategy_prob,
             upgrade_elite_gate=args.upgrade_elite_gate,
             pure_outcome_reward=args.pure_outcome_reward,
             stack_boss_reward=args.stack_boss_reward,
+            smooth_boss_reward=args.smooth_boss_reward,
+            eval_batch_envs=args.eval_batch_envs,
+            use_bf16=use_bf16,
         )
         logger.info(
             f"🔥 已从已有权重热启动微调：{args.init_from} | 初始基线（{init_eval.episodes} 局）："
@@ -1438,12 +2023,21 @@ def main() -> int:
             logger.info(_format_ecology_line(init_eval))
         logger.metric({"stage": "init_eval", "update": 0, **asdict(init_eval)})
         best_score = _calc_eval_score(init_eval)
+        best_clear_key = _clear_rate_rank_key(asdict(init_eval))
+        init_meta = _build_ckpt_meta("init", init_eval)
         save_checkpoint(
             model,
             optimizer,
             ckpt_dir / "best.pt",
-            _build_ckpt_meta("init", init_eval),
+            init_meta,
             ckpt_dir / "best.onnx",
+        )
+        save_checkpoint(
+            model,
+            optimizer,
+            ckpt_dir / "best_clear.pt",
+            init_meta,
+            ckpt_dir / "best_clear.onnx",
         )
     else:
         if args.dream_bc_episodes > 0 and focus_faction:
@@ -1462,7 +2056,10 @@ def main() -> int:
                 stage2_focus_weight=args.stage2_focus_weight,
                 upgrade_elite_gate=args.upgrade_elite_gate,
                 pure_outcome_reward=args.pure_outcome_reward,
+                stack_boss_reward=args.stack_boss_reward,
+                smooth_boss_reward=args.smooth_boss_reward,
                 enable_tile_placement=args.enable_tile_placement,
+                enable_v8_obs=args.enable_v8_obs,
                 force_strategy=force_strategy,
                 force_strategy_prob=force_strategy_prob,
                 kl_weight=0.0,
@@ -1481,12 +2078,14 @@ def main() -> int:
             exclude_factions=exclude_factions,
             allowed_strategies=allowed_strategies,
             enable_tile_placement=args.enable_tile_placement,
+            enable_v8_obs=args.enable_v8_obs,
             force_strategy=force_strategy,
             force_strategy_prob=force_strategy_prob,
             stage2_focus_weight=args.stage2_focus_weight,
             upgrade_elite_gate=args.upgrade_elite_gate,
             pure_outcome_reward=args.pure_outcome_reward,
             stack_boss_reward=args.stack_boss_reward,
+            smooth_boss_reward=args.smooth_boss_reward,
         )
         bc_eval = evaluate_model(
             model,
@@ -1499,11 +2098,15 @@ def main() -> int:
             stage2_focus_weight=args.stage2_focus_weight,
             greedy_stack_mode=args.greedy_stack_mode,
             enable_tile_placement=args.enable_tile_placement,
+            enable_v8_obs=args.enable_v8_obs,
             force_strategy=force_strategy,
             force_strategy_prob=force_strategy_prob,
             upgrade_elite_gate=args.upgrade_elite_gate,
             pure_outcome_reward=args.pure_outcome_reward,
             stack_boss_reward=args.stack_boss_reward,
+            smooth_boss_reward=args.smooth_boss_reward,
+            eval_batch_envs=args.eval_batch_envs,
+            use_bf16=use_bf16,
         )
         is_zero_scratch = (args.bc_episodes <= 0) and (args.dream_bc_episodes <= 0)
         init_tag = "🌱 白纸随机初始评测（0-BC 零先验）" if is_zero_scratch else "🎯 BC 预训练后评测"
@@ -1519,12 +2122,21 @@ def main() -> int:
         stage_tag = "zero_init" if is_zero_scratch else "bc"
         logger.metric({"stage": f"{stage_tag}_eval", "update": 0, **asdict(bc_eval)})
         best_score = _calc_eval_score(bc_eval)
+        best_clear_key = _clear_rate_rank_key(asdict(bc_eval))
+        bc_meta = _build_ckpt_meta(stage_tag, bc_eval)
         save_checkpoint(
             model,
             optimizer,
             ckpt_dir / "best.pt",
-            _build_ckpt_meta(stage_tag, bc_eval),
+            bc_meta,
             ckpt_dir / "best.onnx",
+        )
+        save_checkpoint(
+            model,
+            optimizer,
+            ckpt_dir / "best_clear.pt",
+            bc_meta,
+            ckpt_dir / "best_clear.onnx",
         )
 
     if args.ppo_updates <= 0:
@@ -1534,46 +2146,58 @@ def main() -> int:
 
     vec_envs: Any = None
     try:
+        common_env_kwargs = dict(
+            focus_faction=focus_faction,
+            exclude_factions=exclude_factions,
+            allowed_strategies=allowed_strategies,
+            stage2_focus_weight=args.stage2_focus_weight,
+            greedy_stack_mode=args.greedy_stack_mode,
+            enable_tile_placement=args.enable_tile_placement,
+            enable_v8_obs=args.enable_v8_obs,
+            force_strategy=force_strategy,
+            force_strategy_prob=force_strategy_prob,
+            upgrade_elite_gate=args.upgrade_elite_gate,
+            pure_outcome_reward=args.pure_outcome_reward,
+            stack_boss_reward=args.stack_boss_reward,
+            smooth_boss_reward=args.smooth_boss_reward,
+        )
         if args.env_workers > 1 and args.num_envs >= args.env_workers:
             vec_envs = SubprocVecEnv(
                 num_envs=args.num_envs,
                 num_workers=args.env_workers,
                 data_dir=data_dir,
                 seed_base=20000 + start_update * 100,
-                focus_faction=focus_faction,
-                exclude_factions=exclude_factions,
-                allowed_strategies=allowed_strategies,
-                stage2_focus_weight=args.stage2_focus_weight,
-                greedy_stack_mode=args.greedy_stack_mode,
-                enable_tile_placement=args.enable_tile_placement,
-                force_strategy=force_strategy,
-                force_strategy_prob=force_strategy_prob,
-                upgrade_elite_gate=args.upgrade_elite_gate,
-                pure_outcome_reward=args.pure_outcome_reward,
-                stack_boss_reward=args.stack_boss_reward,
+                crn_group_size=int(args.crn_group_size),
+                **common_env_kwargs,
             )
             logger.info(
-                f"⚡ 已启用多核并行采样引擎 SubprocVecEnv：workers={args.env_workers} | envs={args.num_envs} | "
-                f"V7逐格={args.enable_tile_placement} | stage2_focus_weight={args.stage2_focus_weight:.2f} | "
-                f"upgrade_elite_gate={args.upgrade_elite_gate} | vf_warmup={args.vf_warmup_updates} | pure_outcome={args.pure_outcome_reward} | greedy_stack={args.greedy_stack_mode} | stack_boss={args.stack_boss_reward}"
+                f"⚡ 已启用多核并行采样引擎 SubprocVecEnv：workers={vec_envs.num_workers} | envs={args.num_envs} | "
+                f"V7逐格={args.enable_tile_placement} | V8实体={args.enable_v8_obs} | CRN={args.crn_group_size}"
             )
         else:
             vec_envs = VectorizedEnvs(
                 num_envs=args.num_envs,
                 data_dir=data_dir,
                 seed_base=20000 + start_update * 100,
-                focus_faction=focus_faction,
-                exclude_factions=exclude_factions,
-                allowed_strategies=allowed_strategies,
-                stage2_focus_weight=args.stage2_focus_weight,
-                greedy_stack_mode=args.greedy_stack_mode,
-                enable_tile_placement=args.enable_tile_placement,
-                force_strategy=force_strategy,
-                force_strategy_prob=force_strategy_prob,
-                upgrade_elite_gate=args.upgrade_elite_gate,
-                pure_outcome_reward=args.pure_outcome_reward,
-                stack_boss_reward=args.stack_boss_reward,
+                crn_group_size=int(args.crn_group_size),
+                **common_env_kwargs,
             )
+
+        curriculum: AdaptiveBossCurriculum | None = None
+        if args.boss_curriculum:
+            curriculum = AdaptiveBossCurriculum(current_scale=float(args.boss_scale_start))
+            init_scales = curriculum.assign_env_scales(args.num_envs, crn_group_size=int(args.crn_group_size))
+            vec_envs.set_boss_hp_scales(init_scales)
+            n_anc = sum(1 for sc in init_scales if sc >= 0.999)
+            logger.info(
+                f"📈 [自适应 Boss 课程] 已启动：初始 scale={curriculum.current_scale:.2f} | "
+                f"常驻满血锚定环境={n_anc}/{args.num_envs} | 课程环境={args.num_envs - n_anc}/{args.num_envs}"
+            )
+
+        sil_buffer: EliteTrajectorySILBuffer | None = (
+            EliteTrajectorySILBuffer(max_episodes=int(args.sil_buffer_size)) if int(args.sil_buffer_size) > 0 else None
+        )
+        sil_rng = np.random.default_rng(20260412)
 
         obs_np, mask_np = vec_envs.reset_all()
 
@@ -1592,6 +2216,16 @@ def main() -> int:
         buf_rew = np.zeros((T, N), dtype=np.float32)
         buf_done = np.zeros((T, N), dtype=np.bool_)
         buf_val = np.zeros((T, N), dtype=np.float32)
+        buf_round_end = np.zeros((T, N), dtype=np.bool_)
+        buf_wave_leaked = np.zeros((T, N), dtype=np.float32)
+        buf_wave_valid = np.zeros((T, N), dtype=np.bool_)
+
+        # 轻量化整局缓存（仅在启用 SIL 时跨 rollout 累计整局轨迹）
+        ep_sil_obs: list[list[np.ndarray]] = [[] for _ in range(N)]
+        ep_sil_mask: list[list[np.ndarray]] = [[] for _ in range(N)]
+        ep_sil_act: list[list[int]] = [[] for _ in range(N)]
+        ep_sil_rew: list[list[float]] = [[] for _ in range(N)]
+        ep_sil_re: list[list[bool]] = [[] for _ in range(N)]
 
         recent_clears: list[float] = []
         recent_rounds: list[float] = []
@@ -1623,6 +2257,10 @@ def main() -> int:
                 num_actions=num_actions,
                 hidden_dim=args.hidden_dim,
                 num_blocks=args.num_blocks,
+                use_hl_gauss_value=bool(anc_ckpt.get("use_hl_gauss_value", False)),
+                hl_num_bins=int(anc_ckpt.get("hl_num_bins", 51)),
+                use_aux_heads=bool(anc_ckpt.get("use_aux_heads", False)),
+                use_simba_norm=bool(anc_ckpt.get("use_simba_norm", False)),
             ).to(device)
             anchor_model.load_pretrained_compatible(anc_ckpt["model_state"])
             anchor_model.eval()
@@ -1648,7 +2286,6 @@ def main() -> int:
                 logger.info(f"🔥 [VF 价值头预热完成] 从第 {update} 轮起解冻全参数进入完整 PPO 联合优化！")
             frac = 1.0 - (update - 1) / max(1, args.ppo_updates)
             lr_now = args.lr * (0.10 + 0.90 * 0.5 * (1.0 + math.cos(math.pi * (1.0 - frac))))
-            # V6.4 稳态 PPO 熵调度（常规 0.009->0.002, kl=0.018；纯白纸零引导模式自动 0.015->0.002, kl=0.025 防前期熵塌陷）
             ent_start = float(args.ent_coef_start) if args.ent_coef_start is not None else (0.015 if args.pure_outcome_reward else 0.009)
             ent_end = float(args.ent_coef_end) if args.ent_coef_end is not None else 0.002
             ent_coef = ent_end + (ent_start - ent_end) * frac
@@ -1656,56 +2293,183 @@ def main() -> int:
             for pg in optimizer.param_groups:
                 pg["lr"] = lr_now
 
+            buf_ep_gid = np.full((T, N), -1, dtype=np.int64)
+            buf_ep_ret = np.zeros((T, N), dtype=np.float32)
+            buf_aux_dmg = np.zeros((T, N), dtype=np.float32)
+            buf_aux_layers = np.zeros((T, N), dtype=np.float32)
+            buf_aux_ep_valid = np.zeros((T, N), dtype=np.bool_)
+            buf_wave_leaked.fill(0.0)
+            buf_wave_valid.fill(False)
+            rollout_ep_steps: list[list[int]] = [[] for _ in range(N)]
+            rollout_round_steps: list[list[int]] = [[] for _ in range(N)]
+
             model.eval()
             for t in range(T):
                 buf_obs[t] = obs_np
                 buf_mask[t] = mask_np
                 obs_t = torch.from_numpy(obs_np).to(device)
                 mask_t = torch.from_numpy(mask_np).to(device)
-                act_t, logp_t, val_t = model.act(obs_t, mask_t, deterministic=False)
+                if use_bf16:
+                    with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+                        act_t, logp_t, val_t = model.act(obs_t, mask_t, deterministic=False)
+                else:
+                    act_t, logp_t, val_t = model.act(obs_t, mask_t, deterministic=False)
 
                 act_np = act_t.cpu().numpy()
                 buf_act[t] = act_np
-                buf_logp[t] = logp_t.cpu().numpy()
-                buf_val[t] = val_t.cpu().numpy()
+                buf_logp[t] = logp_t.float().cpu().numpy()
+                buf_val[t] = val_t.float().cpu().numpy()
+
+                if sil_buffer is not None:
+                    for ei in range(N):
+                        ep_sil_obs[ei].append(obs_np[ei].copy())
+                        ep_sil_mask[ei].append(mask_np[ei].copy())
+                        ep_sil_act[ei].append(int(act_np[ei]))
 
                 obs_np, mask_np, rews, dones, finished = vec_envs.step_all(act_np)
+                re_step = vec_envs.last_round_ends
+                lk_step = vec_envs.last_wave_leaked
                 buf_rew[t] = rews
                 buf_done[t] = dones
+                buf_round_end[t] = re_step
                 total_env_steps += N
 
+                for ei in range(N):
+                    rollout_ep_steps[ei].append(t)
+                    rollout_round_steps[ei].append(t)
+                    if sil_buffer is not None:
+                        ep_sil_rew[ei].append(float(rews[ei]))
+                        ep_sil_re[ei].append(bool(re_step[ei]))
+                    if bool(re_step[ei]):
+                        lk_val = 1.0 if bool(lk_step[ei]) else 0.0
+                        for rt in rollout_round_steps[ei]:
+                            buf_wave_leaked[rt, ei] = lk_val
+                            buf_wave_valid[rt, ei] = True
+                        rollout_round_steps[ei].clear()
+
                 for fin in finished:
+                    ei = int(fin.get("env_idx", -1))
+                    ep_ret = float(fin["episode_return"])
                     recent_clears.append(1.0 if fin["cleared"] else 0.0)
                     recent_rounds.append(float(fin["round"]))
-                    recent_returns.append(float(fin["episode_return"]))
+                    recent_returns.append(ep_ret)
                     if len(recent_clears) > 200:
                         recent_clears.pop(0)
                         recent_rounds.pop(0)
                         recent_returns.pop(0)
 
-            with torch.no_grad():
-                _, next_val_t = model(torch.from_numpy(obs_np).to(device), torch.from_numpy(mask_np).to(device))
-                next_val = next_val_t.cpu().numpy()
+                    if 0 <= ei < N:
+                        gid = int(fin.get("seed_group_id", -1))
+                        r15_dmg = float(fin.get("r15_boss_dmg_ratio", 0.0))
+                        core_lay_norm = min(1.0, float(fin.get("core_layers", 0)) / 600.0)
+                        for st_t in rollout_ep_steps[ei]:
+                            buf_ep_gid[st_t, ei] = gid
+                            buf_ep_ret[st_t, ei] = ep_ret
+                            buf_aux_dmg[st_t, ei] = r15_dmg
+                            buf_aux_layers[st_t, ei] = core_lay_norm
+                            buf_aux_ep_valid[st_t, ei] = True
+                        rollout_ep_steps[ei].clear()
+                        rollout_round_steps[ei].clear()
 
-            adv = np.zeros((T, N), dtype=np.float32)
-            last_gae = np.zeros(N, dtype=np.float32)
-            for t in reversed(range(T)):
-                non_terminal = 1.0 - buf_done[t].astype(np.float32)
-                next_v = next_val if t == T - 1 else buf_val[t + 1]
-                delta = buf_rew[t] + gamma * next_v * non_terminal - buf_val[t]
-                last_gae = delta + gamma * gae_lambda * non_terminal * last_gae
-                adv[t] = last_gae
-            returns = adv + buf_val
+                        if sil_buffer is not None and ep_sil_act[ei]:
+                            mc_r = compute_discounted_mc_returns(
+                                np.asarray(ep_sil_rew[ei], dtype=np.float32),
+                                np.asarray(ep_sil_re[ei], dtype=np.bool_),
+                                gamma_round=float(args.gamma_round) if args.round_gae else 0.96,
+                            )
+                            fac_key = focus_faction or str(fin.get("strategy") or "general")
+                            sil_buffer.add_episode(
+                                obs=np.asarray(ep_sil_obs[ei], dtype=np.float32),
+                                mask=np.asarray(ep_sil_mask[ei], dtype=np.bool_),
+                                actions=np.asarray(ep_sil_act[ei], dtype=np.int64),
+                                mc_returns=mc_r,
+                                cleared=bool(fin["cleared"]),
+                                r15_boss_dmg_ratio=r15_dmg,
+                                episode_return=ep_ret,
+                                faction=fac_key,
+                            )
+                            ep_sil_obs[ei].clear()
+                            ep_sil_mask[ei].clear()
+                            ep_sil_act[ei].clear()
+                            ep_sil_rew[ei].clear()
+                            ep_sil_re[ei].clear()
+
+                    if curriculum is not None:
+                        changed, new_sc = curriculum.record_episode(
+                            cleared=bool(fin["cleared"]),
+                            env_scale=float(fin.get("boss_hp_scale", 1.0)),
+                        )
+                        if changed:
+                            new_scales = curriculum.assign_env_scales(N, crn_group_size=int(args.crn_group_size))
+                            vec_envs.set_boss_hp_scales(new_scales)
+                            logger.info(
+                                f"📈 [自适应 Boss 课程调整 @{update:04d}] boss_hp_scale -> {new_sc:.2f}"
+                            )
+
+            with torch.no_grad():
+                obs_n_t = torch.from_numpy(obs_np).to(device)
+                mask_n_t = torch.from_numpy(mask_np).to(device)
+                if use_bf16:
+                    with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+                        _, next_val_t = model(obs_n_t, mask_n_t)
+                else:
+                    _, next_val_t = model(obs_n_t, mask_n_t)
+                next_val = next_val_t.float().cpu().numpy()
+
+            if args.round_gae:
+                adv, returns = compute_round_level_gae(
+                    buf_rew,
+                    buf_val,
+                    buf_done,
+                    buf_round_end,
+                    next_val,
+                    gamma_round=float(args.gamma_round),
+                    lam_round=float(args.lam_round),
+                )
+            else:
+                adv = np.zeros((T, N), dtype=np.float32)
+                last_gae = np.zeros(N, dtype=np.float32)
+                for t in reversed(range(T)):
+                    non_terminal = 1.0 - buf_done[t].astype(np.float32)
+                    next_v = next_val if t == T - 1 else buf_val[t + 1]
+                    delta = buf_rew[t] + gamma * next_v * non_terminal - buf_val[t]
+                    last_gae = delta + gamma * gae_lambda * non_terminal * last_gae
+                    adv[t] = last_gae
+                returns = adv + buf_val
+
+            adv_flat = adv.reshape(batch_total)
+            if int(args.crn_group_size) > 1:
+                adv_flat = blend_crn_group_advantages(
+                    adv_flat,
+                    buf_ep_gid.reshape(batch_total),
+                    buf_ep_ret.reshape(batch_total),
+                    crn_alpha=float(args.crn_alpha),
+                )
+            else:
+                adv_flat = (adv_flat - float(adv_flat.mean())) / (float(adv_flat.std()) + 1e-8)
+
+            if args.phase_balance:
+                phase_w_np = compute_phase_loss_weights(
+                    buf_mask.reshape(batch_total, num_actions),
+                    strat_weight=float(args.strat_loss_weight),
+                    place_weight=float(args.place_loss_weight),
+                )
+            else:
+                phase_w_np = np.ones(batch_total, dtype=np.float32)
 
             b_obs = torch.from_numpy(buf_obs.reshape(batch_total, obs_dim)).to(device)
             b_mask = torch.from_numpy(buf_mask.reshape(batch_total, num_actions)).to(device)
             b_act = torch.from_numpy(buf_act.reshape(batch_total)).to(device)
             b_logp = torch.from_numpy(buf_logp.reshape(batch_total)).to(device)
-            b_adv = torch.from_numpy(adv.reshape(batch_total)).to(device)
+            b_adv = torch.from_numpy(adv_flat.astype(np.float32)).to(device)
             b_ret = torch.from_numpy(returns.reshape(batch_total)).to(device)
             b_val_old = torch.from_numpy(buf_val.reshape(batch_total)).to(device)
-
-            b_adv = (b_adv - b_adv.mean()) / (b_adv.std() + 1e-8)
+            b_phase_w = torch.from_numpy(phase_w_np).to(device)
+            b_aux_dmg = torch.from_numpy(buf_aux_dmg.reshape(batch_total)).to(device) if model.use_aux_heads else None
+            b_aux_lay = torch.from_numpy(buf_aux_layers.reshape(batch_total)).to(device) if model.use_aux_heads else None
+            b_aux_ep_v = torch.from_numpy(buf_aux_ep_valid.reshape(batch_total)).to(device) if model.use_aux_heads else None
+            b_aux_lk = torch.from_numpy(buf_wave_leaked.reshape(batch_total)).to(device) if model.use_aux_heads else None
+            b_aux_lk_v = torch.from_numpy(buf_wave_valid.reshape(batch_total)).to(device) if model.use_aux_heads else None
 
             model.train()
             anchor_kl_now = (
@@ -1713,7 +2477,7 @@ def main() -> int:
                 if (anchor_model is not None and float(args.anchor_kl_coef) > 0.0)
                 else 0.0
             )
-            pi_losses, v_losses, entropies, approx_kls = [], [], [], []
+            pi_losses, v_losses, entropies, approx_kls, aux_losses = [], [], [], [], []
             for _ in range(args.ppo_epochs):
                 epoch_kls: list[float] = []
                 perm = torch.randperm(batch_total, device=device)
@@ -1722,11 +2486,13 @@ def main() -> int:
                     mb_obs = b_obs[mb]
                     mb_mask = b_mask[mb]
                     mb_act = b_act[mb]
+                    if use_bf16:
+                        with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+                            new_logp, entropy, new_val, v_logits, aux_out, s_logits = model.evaluate_actions_full(mb_obs, mb_mask, mb_act)
+                    else:
+                        new_logp, entropy, new_val, v_logits, aux_out, s_logits = model.evaluate_actions_full(mb_obs, mb_mask, mb_act)
+
                     if anchor_model is not None and (not in_vf_warmup) and anchor_kl_now > 0.0:
-                        s_logits, new_val = model(mb_obs, mb_mask)
-                        dist_s = torch.distributions.Categorical(logits=s_logits)
-                        new_logp = dist_s.log_prob(mb_act)
-                        entropy = dist_s.entropy()
                         with torch.no_grad():
                             a_logits, _ = anchor_model(mb_obs, mb_mask)
                         anc_kl_term = compute_segmented_anchor_kl(
@@ -1738,9 +2504,9 @@ def main() -> int:
                             early_mult=float(args.anchor_early_mult),
                         )
                     else:
-                        new_logp, entropy, new_val = model.evaluate_actions(mb_obs, mb_mask, mb_act)
                         anc_kl_term = 0.0
-                    log_ratio = new_logp - b_logp[mb]
+
+                    log_ratio = new_logp.float() - b_logp[mb]
                     ratio = log_ratio.exp()
 
                     with torch.no_grad():
@@ -1749,19 +2515,42 @@ def main() -> int:
                         epoch_kls.append(approx_kl)
 
                     mb_adv = b_adv[mb]
+                    mb_w = b_phase_w[mb]
                     pg1 = -mb_adv * ratio
                     pg2 = -mb_adv * torch.clamp(ratio, 1.0 - clip_coef, 1.0 + clip_coef)
-                    pg_loss = torch.max(pg1, pg2).mean()
+                    pg_per = torch.max(pg1, pg2)
+                    pg_loss = (pg_per * mb_w).sum() / torch.clamp(mb_w.sum(), min=1e-6)
 
-                    if in_vf_warmup:
-                        # VF 预热期必须取消 clip_coef=0.20 价值裁剪，否则 value_head 每轮最大只能移动 0.20，无法吸收大尺度回报切换！
-                        v_loss = 0.5 * ((new_val - b_ret[mb]) ** 2).mean()
+                    if model.use_hl_gauss_value and v_logits is not None:
+                        v_loss = model.hl_gauss_value_loss(v_logits, b_ret[mb])
+                    elif in_vf_warmup or args.no_value_clip:
+                        v_loss = 0.5 * ((new_val.float() - b_ret[mb]) ** 2).mean()
                     else:
-                        v_clipped = b_val_old[mb] + torch.clamp(new_val - b_val_old[mb], -clip_coef, clip_coef)
-                        v_loss = 0.5 * torch.max((new_val - b_ret[mb]) ** 2, (v_clipped - b_ret[mb]) ** 2).mean()
-                    ent_loss = entropy.mean()
+                        v_clipped = b_val_old[mb] + torch.clamp(new_val.float() - b_val_old[mb], -clip_coef, clip_coef)
+                        v_loss = 0.5 * torch.max((new_val.float() - b_ret[mb]) ** 2, (v_clipped - b_ret[mb]) ** 2).mean()
 
-                    loss = (vf_coef * v_loss) if in_vf_warmup else (pg_loss + vf_coef * v_loss - ent_coef * ent_loss + anc_kl_term)
+                    if args.phase_balance:
+                        norm_ent = _torch_normalized_entropy(s_logits, mb_mask)
+                        ent_loss = (norm_ent * mb_w).sum() / torch.clamp(mb_w.sum(), min=1e-6)
+                    else:
+                        ent_loss = entropy.float().mean()
+
+                    aux_loss_t = torch.tensor(0.0, device=device)
+                    if model.use_aux_heads and aux_out is not None and (not in_vf_warmup):
+                        aux_f = aux_out.float()
+                        ep_v_mb = b_aux_ep_v[mb]
+                        if bool(ep_v_mb.any()):
+                            aux_loss_t = aux_loss_t + F.binary_cross_entropy_with_logits(aux_f[ep_v_mb, 0], b_aux_dmg[mb][ep_v_mb])
+                            aux_loss_t = aux_loss_t + F.mse_loss(torch.sigmoid(aux_f[ep_v_mb, 1]), b_aux_lay[mb][ep_v_mb])
+                        lk_v_mb = b_aux_lk_v[mb]
+                        if bool(lk_v_mb.any()):
+                            aux_loss_t = aux_loss_t + 0.5 * F.binary_cross_entropy_with_logits(aux_f[lk_v_mb, 2], b_aux_lk[mb][lk_v_mb])
+
+                    loss = (
+                        (vf_coef * v_loss)
+                        if in_vf_warmup
+                        else (pg_loss + vf_coef * v_loss - ent_coef * ent_loss + float(args.aux_coef) * aux_loss_t + anc_kl_term)
+                    )
                     optimizer.zero_grad(set_to_none=True)
                     loss.backward()
                     nn.utils.clip_grad_norm_(model.parameters(), 0.5)
@@ -1770,18 +2559,77 @@ def main() -> int:
                     pi_losses.append(0.0 if in_vf_warmup else float(pg_loss.item()))
                     v_losses.append(float(v_loss.item()))
                     entropies.append(float(ent_loss.item()))
+                    if model.use_aux_heads:
+                        aux_losses.append(float(aux_loss_t.item()))
                 if (not in_vf_warmup) and epoch_kls and float(np.mean(epoch_kls)) > target_kl:
                     break
+
+            # SIL 稀缺胜局/高削血轨迹自我模仿回放更新（仅正优势裁剪样本产生梯度）
+            if sil_buffer is not None and (not in_vf_warmup) and len(sil_buffer) >= 4 and int(args.sil_batches) > 0:
+                sil_bs = min(args.minibatch_size, 512)
+                for _ in range(int(args.sil_batches)):
+                    sb = sil_buffer.sample_batch(sil_bs, rng=sil_rng)
+                    if sb is None:
+                        break
+                    s_obs_t = torch.from_numpy(sb["obs"]).to(device)
+                    s_mask_t = torch.from_numpy(sb["mask"]).to(device)
+                    s_act_t = torch.from_numpy(sb["actions"]).to(device)
+                    s_ret_t = torch.from_numpy(sb["mc_returns"]).to(device)
+                    if use_bf16:
+                        with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+                            s_logp, _s_ent, s_val, s_v_logits, _, _ = model.evaluate_actions_full(s_obs_t, s_mask_t, s_act_t)
+                    else:
+                        s_logp, _s_ent, s_val, s_v_logits, _, _ = model.evaluate_actions_full(s_obs_t, s_mask_t, s_act_t)
+                    sil_adv = torch.clamp(s_ret_t - s_val.float().detach(), min=0.0, max=25.0)
+                    if float(sil_adv.max().item()) <= 1e-5:
+                        continue
+                    sil_pi = -(s_logp.float() * sil_adv).mean()
+                    if model.use_hl_gauss_value and s_v_logits is not None:
+                        sil_v = model.hl_gauss_value_loss(s_v_logits, s_ret_t, weights=(sil_adv > 0.0).float())
+                    else:
+                        sil_v = 0.5 * (sil_adv * (s_val.float() - s_ret_t) ** 2).mean() / torch.clamp(sil_adv.mean(), min=1.0)
+                    sil_loss = float(args.sil_coef) * (sil_pi + 0.25 * sil_v)
+                    optimizer.zero_grad(set_to_none=True)
+                    sil_loss.backward()
+                    nn.utils.clip_grad_norm_(model.parameters(), 0.5)
+                    optimizer.step()
+
+            # ExIt 前瞻摆位搜索周期蒸馏（将 Combat-Sim 前瞻优势沉淀进 V7/V8 棋盘头）
+            if (
+                int(args.exit_placement_interval) > 0
+                and (not in_vf_warmup)
+                and model.has_tile_head
+                and (update % int(args.exit_placement_interval) == 0)
+            ):
+                _run_exit_placement_distill(
+                    model,
+                    device,
+                    data_dir,
+                    seed_base=500000 + update * 100,
+                    episodes=int(args.exit_episodes),
+                    n_trials=int(args.exit_trials),
+                    lr=lr_now,
+                    batch_size=args.minibatch_size,
+                    logger=logger,
+                    env_kwargs=common_env_kwargs,
+                )
 
             sps = batch_total / max(1e-6, time.perf_counter() - upd_t0)
             if update == 1 or update % 5 == 0 or update == args.ppo_updates:
                 tr_clr = 100.0 * float(np.mean(recent_clears)) if recent_clears else 0.0
                 tr_rnd = float(np.mean(recent_rounds)) if recent_rounds else 0.0
                 tr_ret = float(np.mean(recent_returns)) if recent_returns else 0.0
+                extra_tags = ""
+                if aux_losses:
+                    extra_tags += f" aux={np.mean(aux_losses):.3f}"
+                if curriculum is not None:
+                    extra_tags += f" bsc={curriculum.current_scale:.2f}"
+                if sil_buffer is not None:
+                    extra_tags += f" sil={len(sil_buffer)}"
                 logger.info(
                     f"[PPO {update:04d}/{args.ppo_updates:04d}] 步数={total_env_steps:,} ({sps:.0f} sps) | "
                     f"训练近200局 通关={tr_clr:5.1f}% 均回={tr_rnd:5.2f} 均回报={tr_ret:6.2f} | "
-                    f"pi={np.mean(pi_losses):.4f} vf={np.mean(v_losses):.3f} ent={np.mean(entropies):.3f} kl={np.mean(approx_kls):.4f}"
+                    f"pi={np.mean(pi_losses):.4f} vf={np.mean(v_losses):.3f} ent={np.mean(entropies):.3f} kl={np.mean(approx_kls):.4f}{extra_tags}"
                 )
                 logger.metric(
                     {
@@ -1796,6 +2644,9 @@ def main() -> int:
                         "vf_loss": round(float(np.mean(v_losses)), 5),
                         "entropy": round(float(np.mean(entropies)), 5),
                         "approx_kl": round(float(np.mean(approx_kls)), 5),
+                        "aux_loss": round(float(np.mean(aux_losses)), 5) if aux_losses else 0.0,
+                        "boss_hp_scale": round(curriculum.current_scale, 4) if curriculum is not None else 1.0,
+                        "sil_episodes": len(sil_buffer) if sil_buffer is not None else 0,
                         "lr": lr_now,
                     }
                 )
@@ -1812,14 +2663,20 @@ def main() -> int:
                     stage2_focus_weight=args.stage2_focus_weight,
                     greedy_stack_mode=args.greedy_stack_mode,
                     enable_tile_placement=args.enable_tile_placement,
+                    enable_v8_obs=args.enable_v8_obs,
                     force_strategy=force_strategy,
                     force_strategy_prob=force_strategy_prob,
                     upgrade_elite_gate=args.upgrade_elite_gate,
                     pure_outcome_reward=args.pure_outcome_reward,
                     stack_boss_reward=args.stack_boss_reward,
+                    smooth_boss_reward=args.smooth_boss_reward,
+                    eval_batch_envs=args.eval_batch_envs,
+                    use_bf16=use_bf16,
                 )
                 score = _calc_eval_score(ev)
                 is_best = score > best_score
+                clear_key = _clear_rate_rank_key(asdict(ev))
+                is_best_clear = clear_key > best_clear_key
                 ckpt_meta = _build_ckpt_meta("ppo", ev, update=update, env_steps=total_env_steps)
                 if is_best:
                     best_score = score
@@ -1829,6 +2686,15 @@ def main() -> int:
                         ckpt_dir / "best.pt",
                         ckpt_meta,
                         ckpt_dir / "best.onnx",
+                    )
+                if is_best_clear:
+                    best_clear_key = clear_key
+                    save_checkpoint(
+                        model,
+                        optimizer,
+                        ckpt_dir / "best_clear.pt",
+                        ckpt_meta,
+                        ckpt_dir / "best_clear.onnx",
                     )
                 save_checkpoint(
                     model,
@@ -1849,7 +2715,12 @@ def main() -> int:
                     if focus_faction
                     else ""
                 )
-                tag = "🌟 新纪录！已保存 best.pt / best.onnx" if is_best else ""
+                tag_parts: list[str] = []
+                if is_best:
+                    tag_parts.append("🌟 综合新纪录 best.pt/onnx")
+                if is_best_clear:
+                    tag_parts.append("🏅 通关率新高 best_clear.pt/onnx")
+                tag = " | ".join(tag_parts)
                 logger.info(
                     f"📊 [固定集评测 @{update:04d}] 通关率={100 * ev.clear_rate:5.1f}% ({delta_clr:+5.1f}% vs 老师) | "
                     f"均回={ev.avg_round:.2f}/{TOTAL_ROUNDS} | 均本={ev.avg_level:.2f} | 均血={ev.avg_hp:.1f} | "

@@ -23,10 +23,11 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import math
 import random
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -115,11 +116,28 @@ SIRACUSA_6_BAND_DUR_BASE: float = 1.5
 SIRACUSA_6_BAND_DUR_PER_STACK: float = 0.003
 SIRACUSA_6_BAND_TRUE_BASE: float = 1400.0
 SIRACUSA_6_BAND_TRUE_PER_STACK: float = 12.0
+SIRACUSA_6_BAND_CD: float = 0.2             # 官方 act3autochess_bond_eff_siracusa_power create_cd = 0.2s
+SIRACUSA_6_BAND_RADIUS: float = 1.1         # 官方 act3autochess_bond_eff_siracusa_power[enemy] AOEDamage._radius = 1.1
+IBERIA_6_BOUNCE_RADIUS: float = 1.7         # 官方 bondeffect_iberia range_radius = 1.7（严格排除目标自身随机弹射 1 名敌人）
 # 2.8.01 (V3_1_1) 官方 specialEnemyInfoDict randomWeight=0 移除的怪组
 V3_1_1_REMOVED_PACK_KEYS: frozenset[str] = frozenset({
     "enemy_1104_lfkght_3",  # “左手”泰特斯·白杨
     "enemy_1431_lrmzrd_2",
 })
+
+
+# 2.8.01 (V3_1_1) 官方特质「可以放置于远程位」的近战干员（钩索师/推击手分支，站高台时仍不阻挡）
+PLACE_ON_RANGED_MELEE_OPS: frozenset[str] = frozenset({"歌蕾蒂娅", "温蒂", "崖心", "见行者"})
+# 难度模式 -> bosses.json bloodPoint 键映射
+_MODE_TO_BLOOD_KEY: dict[str, str] = {
+    "mode_multi_funny": "FUNNY",
+    "mode_multi_normal": "NORMAL",
+    "mode_multi_hard": "HARD",
+    "mode_multi_abyss": "ABYSS",
+}
+# 6 炎 5 种独立元素槽爆发伤害（0:灼燃 1:神经 2:侵蚀 3:凋亡[持续15s×800/s] 4:爆裂）
+_YAN_ELEM_SLOT_COUNT: int = 5
+_YAN_ELEM_INSTANT_DMG: tuple[float, ...] = (7000.0, 6000.0, 5000.0, 0.0, 7000.0)
 
 
 @dataclass(frozen=True)
@@ -333,6 +351,29 @@ class CombatUnitSpec:
     elem_buildup_ratio: float = 0.0          # 烛煌/酒神/Miss.Christine/余等自带元素损伤积累系数
     witness_elem_burst_mode: str = ""        # "" | "adj8"(余周围8格) | "range"(烛煌攻击范围)
     irene_kill_sp_12: float = 0.0            # 艾丽妮：周围12格每击倒1名敌人回复 3/6 点技力
+    place_on_ranged: bool = False            # 官方「可以放置于远程位」近战豁免（歌蕾蒂娅/温蒂/崖心/见行者）
+    is_ursus: bool = False                   # 是否激活享受【乌萨斯】盟约
+    ursus_block_arts_ratio: float = 0.0      # 6乌萨斯：仅对正在阻挡的敌人每秒造成 (50+0.25*层数)% 攻击力法伤
+    skillful_aura_aspd: float = 0.0          # 【灵巧】光环攻速 +(10+1*层数)（满额）
+    skillful_aura_wide: bool = False         # 【灵巧】<40层周围4格，>=40层周围8格（均含自身）
+    # ── 独立最终伤害乘区 / 条件增伤 / 麻痹穿防抗 / 迅捷回技力（严格扣防抗后结算，绝不乘进面板攻或治疗！）──
+    dmg_deal_mult: float = 1.0               # 3维多利亚 (125+0.8L)% / 协防干员 120%/140% / 异客 108%/110% 最终伤害乘区
+    control_dmg_mult: float = 1.0            # 驱逐者警棍/防暴装备：对晕眩/冻结/束缚/麻痹/异常目标最终伤害 ×1.30
+    paralyze_ignore_ratio: float = 0.0       # 电流/终极维式重锤：仅对麻痹目标无视 30% 防御与法抗
+    distant_dmg_mult: float = 1.0            # 精准狙击镜：对曼哈顿距离 >=3 目标最终伤害 ×1.30/1.50
+    elem_burst_dmg_mult: float = 1.0         # 瓶装烈性反应：对元素爆发期间目标最终伤害 ×1.30/1.50
+    swift_sp_prob: float = 0.0               # 【迅捷】技能结束回技力概率 (20+0.35*L)%
+    swift_sp_refund: float = 0.0             # 【迅捷】技能结束回复技力点数（迅捷12，>=40层全员+15）
+    equip_lifesteal: float = 0.0             # 汲取者之喙/之镰：造成伤害回复生命比例 (5%)
+    equip_crit_prob: float = 0.0             # 动能单手弩/轰击弩：30% 概率本次攻击力提升至 130%
+    # ── 官方洛洛『自发制造』6【维多利亚】动态 8 邻格装备共享（act3autochess_bond_eff_victoria_power[share_equip]）──
+    victoria_share_dur: float = 0.0          # 开启技能后共享自身穿戴装备给周围 8 格友军持续秒数 min(200, 30+0.1*L)
+    victoria_share_atk_pct: float = 0.0      # 可共享的穿戴装备 %ATK 之和
+    victoria_share_aspd: float = 0.0         # 可共享的穿戴装备 +ASPD 之和
+    victoria_share_extra_arts: float = 0.0   # 可共享的穿戴装备额外法伤比例（如伊比利亚骨刺刀）
+    victoria_share_extra_true: float = 0.0   # 可共享的穿戴装备额外真伤比例（如天马之耀）
+    victoria_share_crit_prob: float = 0.0    # 可共享的穿戴装备暴击概率（如动能单手弩/轰击弩）
+    victoria_share_lifesteal: float = 0.0    # 可共享的穿戴装备吸血比例（如汲取者之喙/之镰）
 
 
 @dataclass(frozen=True)
@@ -411,19 +452,25 @@ class CombatResult:
     boss_leaks: int = 0
     boss_hp_total: float = 0.0
     boss_hp_remaining: float = 0.0
+    unit_direct_kills: tuple[int, ...] = ()
+    siracusa_kills: int = 0
 
 
 def can_place_unit_on_tile(unit: CombatUnitSpec, tile: TileInfo) -> bool:
     """
-    卫戍协议严格地形放置规则：
-      - 地面干员（is_melee=True）：不能放置在高台格（H），但可以放在普通地面格与封锁地面格；
-      - 高台干员（is_melee=False）：哪里都能放（高台 H、封锁地面格、普通地面格均可）。
+    卫戍协议严格地形放置规则（对齐 V3_1_1 shared/highGround.js）：
+      - 常规地面干员（is_melee=True）：不能放置在高台格（H），可放普通地面格与封锁地面格；
+      - 具「可以放置于远程位」特性的钩索师/推击手（歌蕾蒂娅/温蒂/崖心/见行者）：允许放高台格（站高台不阻挡）；
+      - 高台干员（is_melee=False）：任意格均可放。
     """
     if unit.is_melee and tile.is_high:
+        if getattr(unit, "place_on_ranged", False) or getattr(unit, "name", "") in PLACE_ON_RANGED_MELEE_OPS:
+            return True
         return False
     return True
 
 
+@functools.lru_cache(maxsize=4096)
 def rotate_offsets(offsets: tuple[tuple[int, int], ...], facing: str) -> tuple[tuple[int, int], ...]:
     """将默认朝右的攻击范围偏移表旋转到指定朝向（right/left/down/up）。"""
     if facing == "right":
@@ -462,6 +509,7 @@ def behind_cell_of(col: int, row: int, facing: str) -> tuple[int, int]:
 back_cell_of = behind_cell_of
 
 
+@functools.lru_cache(maxsize=16384)
 def compute_attack_cells(col: int, row: int, offsets: tuple[tuple[int, int], ...], facing: str) -> frozenset[tuple[int, int]]:
     cells: set[tuple[int, int]] = set()
     for dx, dy in rotate_offsets(offsets, facing):
@@ -636,6 +684,8 @@ class WaveCatalog:
         self.enemies_raw: dict[str, dict[str, Any]] = raw.get("enemies") or {}
         self.rounds_raw: dict[str, list[dict[str, Any]]] = raw.get("rounds") or {}
         self.endgame_raw: dict[str, list[dict[str, Any]]] = raw.get("endgame") or {}
+        self.boss_blood_points: dict[str, dict[str, int]] = raw.get("boss_blood_points") or {}
+        self.boss_lpr: dict[str, int] = raw.get("boss_lpr") or {}
 
         # 全量加载地面 + 飞行波次（遵守模式 inactive 列表；mode_multi_abyss 全波次开启）
         self.groups_by_round: dict[int, list[tuple[float, list[dict[str, Any]], bool]]] = {}
@@ -677,12 +727,17 @@ class WaveCatalog:
         b_idx = min(len(self.round_buffs) - 1, max(0, round_num - 1))
         atk_m, hp_m, aspd_add, spd_m = self.round_buffs[b_idx]
 
-        # 2.8.01 (V3_1_1) 终极模拟（模拟强度 +20）：全 16 名首领血量相对单人规程20额外 ×1.50，敌人移速/攻速加成已在 round_buffs 清零
+        # 2.8.01 (V3_1_1) 官方独立 bloodPoint 血池（unaffectedByEnemyScale: true，不乘回合 hp_m！）
         rank = str(e.get("rank") or "NORMAL")
-        boss_hp_scale = BOSS_V3_1_1_HP_SCALE.get(key, 1.0)
-        if self.difficulty_mode == "mode_multi_abyss" and (key in BOSS_V3_1_1_HP_SCALE or rank == "BOSS"):
-            boss_hp_scale *= ABYSS_V3_1_1_BOSS_HP_MULT
-        hp = float(e.get("hp") or 2000) * float(hp_m) * boss_hp_scale
+        bp_map = self.boss_blood_points.get(key)
+        bp_diff_key = _MODE_TO_BLOOD_KEY.get(self.difficulty_mode, "ABYSS")
+        if bp_map and bp_diff_key in bp_map:
+            hp = float(bp_map[bp_diff_key])
+        else:
+            boss_hp_scale = BOSS_V3_1_1_HP_SCALE.get(key, 1.0)
+            if self.difficulty_mode == "mode_multi_abyss" and (key in BOSS_V3_1_1_HP_SCALE or rank == "BOSS"):
+                boss_hp_scale *= ABYSS_V3_1_1_BOSS_HP_MULT
+            hp = float(e.get("hp") or 2000) * float(hp_m) * boss_hp_scale
         atk = float(e.get("atk") or 260) * float(atk_m)
         defense = float(e.get("def") or 100)
         res = float(e.get("res") or 0)
@@ -691,7 +746,7 @@ class WaveCatalog:
         interval = max(0.45, base_iv / max(0.5, 1.0 + float(aspd_add) / 100.0))
         rng = float(e.get("range") or 0.0)
         arts = bool(e.get("arts", False))
-        lp = max(1, int(e.get("lifePoints") or 1))
+        lp = max(1, int(self.boss_lpr.get(key) or e.get("lifePoints") or 1))
         flying = bool(e.get("flying", False))
         weight = int(e.get("weight") or 1)
         traits = e.get("traits") or {}
@@ -714,18 +769,29 @@ class WaveCatalog:
             invisible=invisible,
         )
 
-    def sample_wave(self, round_num: int, rng: random.Random) -> tuple[tuple[EnemySpawn, ...], WavePreview]:
-        """按联机终极模拟真实回合出怪表随机抽取波次（含地面与飞行怪），并返回预告观测。"""
+    def sample_wave(
+        self,
+        round_num: int,
+        rng: random.Random,
+        *,
+        boss_hp_scale: float = 1.0,
+    ) -> tuple[tuple[EnemySpawn, ...], WavePreview]:
+        """按联机终极模拟真实回合出怪表随机抽取波次（含地面与飞行怪），支持训练课程 boss_hp_scale 缩放 Boss 血量。"""
         groups = self.groups_by_round.get(round_num) or self.groups_by_round[13]
         weights = [w for w, _, _ in groups]
         _, acts, is_boss_round = rng.choices(groups, weights=weights, k=1)[0]
+        eff_boss_scale = max(0.05, min(2.0, float(boss_hp_scale)))
+        scale_boss = abs(eff_boss_scale - 1.0) > 1e-6
 
         spawns: list[EnemySpawn] = []
         cache: dict[str, EnemyTemplate] = {}
         for a in acts:
             ek = str(a["enemy"])
             if ek not in cache:
-                cache[ek] = self._build_enemy(ek, round_num, is_boss_round)
+                tmpl0 = self._build_enemy(ek, round_num, is_boss_round)
+                if scale_boss and tmpl0.is_boss:
+                    tmpl0 = replace(tmpl0, hp=max(1000.0, tmpl0.hp * eff_boss_scale))
+                cache[ek] = tmpl0
             tmpl = cache[ek]
             gate = "upper" if str(a.get("gate") or "lower") == "upper" else "lower"
             cnt = min(14, int(a.get("count") or 1))
@@ -1438,6 +1504,9 @@ def simulate_wave_combat(
     band_siracusa_6: bool = False,
     iberia_layers: int = 0,
     iberia_stage: int = 0,
+    arcane_layers: int = 0,
+    arcane_stage: int = 0,
+    unyielding_stage: int = 0,
     raid_active: bool = False,
     rng_seed: int | None = None,
     dt: float = 0.5,
@@ -1482,6 +1551,8 @@ def simulate_wave_combat(
             kazimierz_deploys=n_placed,
             unit_elem_burst_witness=zeros_p,
             surviving_allies=n_placed,
+            unit_direct_kills=zeros_p,
+            siracusa_kills=0,
         )
 
     sim_rng = random.Random(
@@ -1530,6 +1601,11 @@ def simulate_wave_combat(
     yan_elem_bursts: int = 0
     siracusa_true_aoe_dmg: float = 0.0
     iberia_bounces: int = 0
+    arcane_eff_lay = max(0, min(999, int(arcane_layers)))
+    arcane_res_floor = max(-100.0, -(30.0 + 0.05 * arcane_eff_lay)) if arcane_stage >= 2 else 0.0
+    direct_kill_counts: list[int] = [0] * n_placed
+    siracusa_kills: int = 0
+    pending_aegir_revives: list[int] = []
 
     upper_cum, upper_total = _build_route_lengths(map_data.upper_route)
     lower_cum, lower_total = _build_route_lengths(map_data.lower_route)
@@ -1580,7 +1656,7 @@ def simulate_wave_combat(
 
     for p in placements:
         u = p.unit
-        if p.is_high and u.is_melee:
+        if p.is_high and u.is_melee and not (u.place_on_ranged or u.name in PLACE_ON_RANGED_MELEE_OPS):
             raise ValueError(f"卫戍协议规则禁止地面干员 {u.name} 放置在高台格（H）上")
         sp_t = p.special_terrain or special_map.get((p.col, p.row), "")
         max_hp = max(100.0, u.hp * team_hp_mult)
@@ -1691,6 +1767,17 @@ def simulate_wave_combat(
             False,                # 59: sturdy_used (坚固维式重锤首次致命伤免死)
             0.0,                  # 60: sturdy_timer (坚固维式重锤8秒锁血计时)
             0.0,                  # 61: siracusa_suit_adj_aspd (来自左右邻格叙拉古正装的攻速加成)
+            0.0,                  # 62: devour_atk_final (阿戈尔吞噬继承基础攻，最终加算不吃%ATK)
+            0,                    # 63: deploy_gen (部署代次，用于取消已被击倒/复活干员的剩余吞噬标记)
+            0.0,                  # 64: skillful_bonus_aspd (灵巧周围4/8格满额攻速光环)
+            0.0,                  # 65: sira_ab_next_t (裁度6叙拉古异常施加 0.2s CD 下次可触发时间)
+            0.0,                  # 66: vic_share_timer (洛洛6维开启技能后周围8格装备共享剩余秒数)
+            0.0,                  # 67: vic_recv_atk_pct (接收自邻格维多利亚共享装备的 %ATK)
+            0.0,                  # 68: vic_recv_aspd (接收自邻格维多利亚共享装备的 +ASPD)
+            0.0,                  # 69: vic_recv_extra_arts (接收自邻格维多利亚共享装备的额外法伤比例)
+            0.0,                  # 70: vic_recv_extra_true (接收自邻格维多利亚共享装备的额外真伤比例)
+            0.0,                  # 71: vic_recv_crit_prob (接收自邻格维多利亚共享装备的暴击概率)
+            0.0,                  # 72: vic_recv_lifesteal (接收自邻格维多利亚共享装备的吸血比例)
         ])
         if (not p.is_high) and (not p.is_sealed_ground) and (eff_block > 0 or u.skill_extra_block > 0 or u.deploy_extra_block > 0):
             ground_cell_to_op[(p.col, p.row)] = idx
@@ -1704,7 +1791,6 @@ def simulate_wave_combat(
     giant_route_len = upper_total
     giant_dist = max(0.8, min(giant_route_len * 0.42, giant_route_len - 1.5))
     snow_giant_shatters = 0
-    team_res_ignore = max((p_u.unit.res_ignore_ratio for p_u in placements), default=0.0)
     wind_cd = chill_wind_interval if chill_wind_interval > 0.0 else 99999.0
 
     if summon_snow_giant:
@@ -1747,7 +1833,7 @@ def simulate_wave_combat(
             priority_score=100.0,
             anti_air=True,
             max_targets=1,
-            res_ignore_ratio=team_res_ignore,
+            res_ignore_ratio=0.0,
             is_kjerag=True,
         )
         giant_idx = len(ops)
@@ -1778,7 +1864,7 @@ def simulate_wave_combat(
             0,                 # 23: mire_stacks
             0.0,               # 24: mire_timer
             0.0,               # 25: def_ignore_ratio
-            team_res_ignore,   # 26: res_ignore_ratio (共享奥术3人减法抗！)
+            0.0,               # 26: res_ignore_ratio（3奥术减抗由 _calc_eff_res 统一结算，不再跨干员串台 team_res_ignore）
             0.0,               # 27: extra_arts_ratio
             0.82,              # 28: dmg_taken_mult
             22.0,              # 29: redeploy_sec
@@ -1814,6 +1900,17 @@ def simulate_wave_combat(
             False,             # 59
             0.0,               # 60
             0.0,               # 61
+            0.0,               # 62
+            0,                 # 63
+            0.0,               # 64
+            0.0,               # 65
+            0.0,               # 66
+            0.0,               # 67
+            0.0,               # 68
+            0.0,               # 69
+            0.0,               # 70
+            0.0,               # 71
+            0.0,               # 72
         ])
 
     # 活跃敌人：[0:tmpl, 1:poly, 2:cum, 3:total_len, 4:dist, 5:x, 6:y, 7:hp, 8:atk_cd,
@@ -1912,12 +2009,18 @@ def simulate_wave_combat(
         if len(lei_summons) > leithanien_peak_summons:
             leithanien_peak_summons = len(lei_summons)
 
-    def _on_enemy_killed(en_k: list[Any]) -> None:
-        nonlocal killed, boss_killed
+    def _on_enemy_killed(en_k: list[Any], killer_idx: int = -1) -> None:
+        nonlocal killed, boss_killed, siracusa_kills
         if en_k[7] <= -1e8:
             return
         en_k[7] = -1e9
         killed += 1
+        if 0 <= killer_idx < n_placed and killer_idx != giant_idx:
+            u_kill_src: CombatUnitSpec = ops[killer_idx][34]
+            if u_kill_src is orig_slot_specs[killer_idx]:
+                direct_kill_counts[killer_idx] += 1
+            if u_kill_src.is_siracusa or ("叙拉古" in u_kill_src.unit_covs):
+                siracusa_kills += 1
         if en_k[0].is_boss:
             boss_killed += 1
         if en_k[9] >= 0:
@@ -1990,33 +2093,155 @@ def simulate_wave_combat(
                     oi_idx,
                 ))
 
-    def _op_live_atks(op_o: list[Any], sarg_m: float, *, force_skill_active: bool = False) -> tuple[float, float]:
-        """计算干员当前实时面板攻与普攻攻（含 3 卡西米尔动态部署+20%攻、持续技能倍率、车尔尼受击叠层、卡西米尔竞技旗部署15s爆发）。"""
+    def _op_live_atks(
+        op_o: list[Any],
+        band_sarg_pct: float = 0.0,
+        zy_dyn_pct: float = 0.0,
+        *,
+        force_skill_active: bool = False,
+    ) -> tuple[float, float]:
+        """计算干员当前实时面板攻与普攻攻：动态 %ATK（3卡/6萨策略/真言/炎国短刀/乌尔比安光环）统一在基础攻加算区合并，绝不外乘，也不掺入最终伤害乘区！"""
         u_o: CombatUnitSpec = op_o[34]
-        kaz_add_p = 0.0
-        if kazimierz_stage >= 1 and u_o.is_kazimierz and u_o.kaz_base_atk > 0.0 and cur_kaz_atk_bonus > 0.0:
-            kaz_add_p = u_o.kaz_base_atk * team_atk_mult * cur_kaz_atk_bonus
+        dyn_atk_pct = band_sarg_pct + zy_dyn_pct
+        if kazimierz_stage >= 1 and u_o.is_kazimierz and cur_kaz_atk_bonus > 0.0:
+            dyn_atk_pct += cur_kaz_atk_bonus
+        if op_o[58] > 0 and u_o.yan_dagger_per_cast > 0.0:
+            dyn_atk_pct += op_o[58] * u_o.yan_dagger_per_cast
+        if op_o[56] > 0.0 and op_o[55] > 0.0:
+            dyn_atk_pct += op_o[55]
+        if op_o[67] > 0.0:
+            dyn_atk_pct += op_o[67]
+        dyn_add_p = 0.0
+        if dyn_atk_pct > 0.0:
+            base_p = (u_o.kaz_base_atk if u_o.kaz_base_atk > 0.0 else op_o[35]) * team_atk_mult
             if op_o[22] == "infection":
-                kaz_add_p *= INFECTION_ATK
+                base_p *= INFECTION_ATK
+            dyn_add_p = base_p * dyn_atk_pct
         sk_active = force_skill_active or (op_o[40] > 0.0)
         sk_m = u_o.skill_atk_mult if sk_active else 1.0
         if op_o[50] > 0 and sk_active:
             sk_m *= (1.0 + op_o[50] * (0.24 if u_o.elite else 0.20))
-        flag_m = 1.0
-        if u_o.kaz_flag_dmg_mult > 1.0:
-            el_f = max(0.0, t - op_o[47])
-            decay_f = 1.0 if el_f <= 15.0 else max(0.0, 1.0 - (el_f - 15.0) / 15.0)
-            flag_m = 1.0 + (u_o.kaz_flag_dmg_mult - 1.0) * decay_f
-        dagger_m = (1.0 + op_o[58] * u_o.yan_dagger_per_cast) if (op_o[58] > 0 and u_o.yan_dagger_per_cast > 0.0) else 1.0
-        aegir_m = 1.0 + (op_o[55] if op_o[56] > 0.0 else 0.0)
         dep_atk_m = (
             u_o.deploy_atk_mult
             if (u_o.deploy_atk_mult > 1.0 and u_o.deploy_atk_dur > 0.0 and (t - op_o[47]) <= u_o.deploy_atk_dur)
             else 1.0
         )
-        panel_a = (op_o[35] + kaz_add_p) * sarg_m * sk_m * flag_m * dagger_m * aegir_m * dep_atk_m
-        hit_a = (op_o[7] + kaz_add_p * u_o.skill_factor) * sarg_m * sk_m * flag_m * dagger_m * aegir_m * dep_atk_m
+        panel_a = (op_o[35] + dyn_add_p) * sk_m * dep_atk_m + op_o[62]
+        hit_a = (op_o[7] + dyn_add_p * u_o.skill_factor) * sk_m * dep_atk_m + op_o[62] * u_o.skill_factor
         return panel_a, hit_a
+
+    def _op_flag_dmg_mult(op_o: list[Any], u_o: CombatUnitSpec) -> float:
+        """卡西米尔竞技旗（官方：部署后 15s 内造成的伤害提升至 135%/160%，随后衰减；仅作用于最终伤害，绝不放大面板/治疗/附伤）。"""
+        if u_o.kaz_flag_dmg_mult <= 1.0:
+            return 1.0
+        el_f = max(0.0, t - op_o[47])
+        decay_f = 1.0 if el_f <= 15.0 else max(0.0, 1.0 - (el_f - 15.0) / 15.0)
+        return 1.0 + (u_o.kaz_flag_dmg_mult - 1.0) * decay_f
+
+    def _enemy_cond_dmg_mult(op_o: list[Any], u_o: CombatUnitSpec, en_obj: list[Any], ec_i: int, er_i: int) -> float:
+        """汇总扣防/扣抗后的最终伤害乘区：3维多利亚/协防/异客 dmg_deal_mult × 竞技旗 × 驱逐者异常增伤 × 精准狙击镜距离增伤 × 瓶装烈性反应元素爆发增伤。"""
+        m = u_o.dmg_deal_mult * _op_flag_dmg_mult(op_o, u_o)
+        if u_o.control_dmg_mult > 1.0:
+            if (
+                en_obj[15] > 0.0
+                or en_obj[19] > 0.0
+                or en_obj[20] > 0.0
+                or en_obj[27] > 0
+                or en_obj[39] > 0.0
+            ):
+                m *= u_o.control_dmg_mult
+        if u_o.distant_dmg_mult > 1.0 and (abs(ec_i - op_o[2]) + abs(er_i - op_o[3])) >= 3:
+            m *= u_o.distant_dmg_mult
+        if u_o.elem_burst_dmg_mult > 1.0:
+            if en_obj[36] > 0.0 or en_obj[37] > 0.0 or en_obj[38] > 0.0 or any(c_e > 0.0 for c_e in en_obj[34]):
+                m *= u_o.elem_burst_dmg_mult
+        return m
+
+    def _refresh_skillful_aura() -> None:
+        """官方【灵巧】光环：<40 层周围 4 格（含自身）满额 +(10+L)，>=40 层扩至周围 8 格（含自身）满额。"""
+        for oi_r in range(n_placed):
+            ops[oi_r][64] = 0.0
+        sources = [
+            (ops[i][2], ops[i][3], ops[i][34].skillful_aura_aspd, ops[i][34].skillful_aura_wide)
+            for i in range(n_placed)
+            if ops[i][17] <= 0.0 and ops[i][34].skillful_aura_aspd > 0.0
+        ]
+        if not sources:
+            return
+        for oi_r in range(n_placed):
+            op_r = ops[oi_r]
+            if op_r[17] > 0.0:
+                continue
+            rc, rr = op_r[2], op_r[3]
+            best_v = 0.0
+            for sc, sr, sv, wide in sources:
+                if wide:
+                    ok = max(abs(rc - sc), abs(rr - sr)) <= 1
+                else:
+                    ok = (abs(rc - sc) + abs(rr - sr)) <= 1
+                if ok and sv > best_v:
+                    best_v = sv
+            op_r[64] = best_v
+
+    def _refresh_victoria_share() -> None:
+        """官方洛洛『自发制造』6【维多利亚】：开启技能后周围 8 格（不含自身）友军共享该维多利亚干员穿戴装备效果，持续 min(200, 30+0.1*L) 秒。"""
+        for oi_v in range(n_placed):
+            op_v = ops[oi_v]
+            op_v[67] = 0.0
+            op_v[68] = 0.0
+            op_v[69] = 0.0
+            op_v[70] = 0.0
+            op_v[71] = 0.0
+            op_v[72] = 0.0
+        share_sources = [
+            (i, ops[i][2], ops[i][3], ops[i][34])
+            for i in range(n_placed)
+            if ops[i][17] <= 0.0 and ops[i][66] > 0.0
+        ]
+        if not share_sources:
+            return
+        for oi_v in range(n_placed):
+            op_v = ops[oi_v]
+            if op_v[17] > 0.0:
+                continue
+            rc, rr = op_v[2], op_v[3]
+            atk_s = 0.0
+            aspd_s = 0.0
+            arts_s = 0.0
+            true_s = 0.0
+            crit_miss = 1.0
+            life_s = 0.0
+            for si, sc, sr, su in share_sources:
+                if si == oi_v:
+                    continue
+                if max(abs(rc - sc), abs(rr - sr)) <= 1:
+                    atk_s += su.victoria_share_atk_pct
+                    aspd_s += su.victoria_share_aspd
+                    arts_s += su.victoria_share_extra_arts
+                    true_s += su.victoria_share_extra_true
+                    if su.victoria_share_crit_prob > 0.0:
+                        crit_miss *= (1.0 - su.victoria_share_crit_prob)
+                    life_s += su.victoria_share_lifesteal
+            op_v[67] = atk_s
+            op_v[68] = aspd_s
+            op_v[69] = arts_s
+            op_v[70] = true_s
+            op_v[71] = 1.0 - crit_miss
+            op_v[72] = life_s
+
+    def _calc_eff_res(base_res: float, r_sub: float, arcane_acc: float, res_ignore_pct: float) -> float:
+        """官方法抗结算（核实 buff_template_data.json）：3 奥术为普通 ADDITION 减抗（累计减抗量至多 -100），最终生效法抗严格遵循 MAGIC_RESISTANCE 默认区间 [0, 100]，绝不降为负数反向增伤！"""
+        raw_r = float(base_res) - float(r_sub) + float(arcane_acc)
+        if raw_r <= 0.0:
+            return 0.0
+        if res_ignore_pct > 0.0:
+            raw_r *= (1.0 - float(res_ignore_pct))
+        return max(0.0, min(100.0, raw_r))
+
+    def _apply_arcane_res_shred(en_t: list[Any]) -> None:
+        """官方 3【奥术】：敌人每次受到非元素伤害累计法抗减益 -1，减抗量上限 max(-100, -(30+0.05*L))（最终有效法抗仍由 _calc_eff_res 钳位在 >=0）。"""
+        if arcane_stage >= 2 and en_t[7] > 0.0 and en_t[35] > arcane_res_floor:
+            en_t[35] = max(arcane_res_floor, en_t[35] - 1.0)
 
     def _swap_in_bench_unit(oi_s: int, op_s: list[Any], res_u: CombatUnitSpec) -> None:
         """6 卡西米尔 / 历阵锐枪芬 / 耀骑士临光：将整备区最右侧替补干员无缝召唤到该格入场战斗（不改变盟约激活状态）。"""
@@ -2091,11 +2316,23 @@ def simulate_wave_combat(
         op_s[58] = 0
         op_s[59] = False
         op_s[60] = 0.0
+        op_s[62] = 0.0
+        op_s[63] += 1
+        op_s[64] = 0.0
+        op_s[65] = 0.0
+        op_s[66] = 0.0
+        op_s[67] = 0.0
+        op_s[68] = 0.0
+        op_s[69] = 0.0
+        op_s[70] = 0.0
+        op_s[71] = 0.0
+        op_s[72] = 0.0
         if can_blk_s and (e_blk > 0 or res_u.skill_extra_block > 0 or res_u.deploy_extra_block > 0):
             ground_cell_to_op[(c_s, r_s)] = oi_s
         elif ground_cell_to_op.get((c_s, r_s)) == oi_s:
             ground_cell_to_op.pop((c_s, r_s), None)
         _rebuild_static_op_indices()
+        _refresh_victoria_share()
 
     def _on_op_deployed(oi_dep: int, *, is_initial: bool = False) -> None:
         """统一结算干员部署/复活触发的阿戈尔空间联动（深巡周围4格+攻速30s、乌尔比安周围4格+攻%30s、浊心斯卡蒂攻击范围部署叠层）。"""
@@ -2130,8 +2367,44 @@ def simulate_wave_combat(
             if (dc_d, dr_d) in op_sk[18]:
                 ally_deploy_witness_counts[oi_sk] += 1
 
-    def _handle_op_knockdown(oi_k: int, *, from_devour: bool = False) -> None:
-        """统一结算干员被击倒事件：幽灵鲨锁血 -> 圣聆初雪免死 -> 归溟幽灵鲨8格回技/崇高牺牲/安哲拉计数 -> 6阿戈尔前3次立刻复活 -> 莱塔尼亚小鼓/6莱召唤 -> 历阵锐枪芬减CD -> 不屈复活 -> 6卡替补召唤 -> 常规再部署。"""
+    def _execute_aegir_6_revive(oi_rv: int) -> None:
+        """执行官方 6【阿戈尔】满血复活（清空异常、增加部署代次、触发再部署联动）。"""
+        nonlocal aegir_revives_used
+        op_rv = ops[oi_rv]
+        u_rv: CombatUnitSpec = op_rv[34]
+        aegir_revives_used += 1
+        aegir_revived_ops.add(oi_rv)
+        for e2 in active_enemies:
+            if e2[9] == oi_rv:
+                e2[9] = -1
+        op_rv[19] = 0
+        op_rv[6] = op_rv[5]
+        op_rv[17] = 0.0
+        op_rv[23] = 0
+        op_rv[24] = 0.0
+        op_rv[39] = 0.0
+        op_rv[40] = 0.0
+        op_rv[42] = 0.0
+        op_rv[47] = t
+        op_rv[48] = u_rv.deploy_shields
+        op_rv[50] = 0
+        op_rv[63] += 1
+        op_rv[11] = op_rv[45] + (u_rv.deploy_extra_block if (op_rv[46] and u_rv.deploy_extra_block_dur > 0.0) else 0)
+        op_rv[36] = u_rv.periodic_skill_init_cd if u_rv.periodic_skill_iv > 0.0 else 9999.0
+        if u_rv is orig_slot_specs[oi_rv]:
+            redeploy_counts[oi_rv] += 1
+        _record_deploy()
+        _on_op_deployed(oi_rv)
+        _refresh_skillful_aura()
+
+    def _handle_op_knockdown(
+        oi_k: int,
+        *,
+        from_devour: bool = False,
+        killer_idx: int = -1,
+        defer_aegir_revive: bool = False,
+    ) -> None:
+        """统一结算干员被击倒事件（对齐 V3_1_1：吞噬击杀归属 killer、死亡回调先于 6 阿戈尔复活、开局吞噬延后批处理复活、3 不屈地面倒下全队 +5 SP）。"""
         nonlocal op_deaths, ranged_deaths, kazimierz_bench_summons
         nonlocal aegir_revives_used, ally_knockdowns_total, aegir_sp_restored
         op_k = ops[oi_k]
@@ -2159,6 +2432,9 @@ def simulate_wave_combat(
 
         if oi_k != giant_idx:
             ally_knockdowns_total += 1
+            if 0 <= killer_idx < n_placed and killer_idx != giant_idx:
+                if ops[killer_idx][34] is orig_slot_specs[killer_idx]:
+                    direct_kill_counts[killer_idx] += 1
             if u_k.is_aegir:
                 aegir_knockdown_tiers.append(u_k.tier)
             if u_k.aegir_death_sp_8adj > 0.0:
@@ -2170,37 +2446,26 @@ def simulate_wave_combat(
                         if ally_s[36] < 9000.0:
                             ally_s[36] = max(0.0, ally_s[36] - sp_a)
                         aegir_sp_restored += sp_a
+            # 官方 3【不屈】：地面干员被击倒时，全队在场干员回复 5 点技力
+            if unyielding_stage >= 2 and (not op_k[4]) and u_k.is_melee:
+                for ai_u, ally_u in enumerate(ops):
+                    if ai_u != oi_k and ai_u != giant_idx and ally_u[17] <= 0.0 and ally_u[36] < 9000.0:
+                        ally_u[36] = max(0.0, ally_u[36] - 5.0)
+            # 真击倒死亡回调（莱塔尼亚小鼓 / 6 莱塔尼亚死亡召唤）在 6 阿戈尔复活前正常触发
+            _notify_unit_death_drum(op_k[2], op_k[3])
+            if leithanien_stage >= 2:
+                _spawn_lei_summon(op_k[0], op_k[1])
 
-        # 官方 6 【阿戈尔】：前 3 名【阿戈尔】干员首次被击倒时立刻满血复活、清空异常、不计远程阵亡且触发再部署联动！
-        if (
+        can_aegir_revive = (
             aegir_stage >= 2
             and u_k.is_aegir
             and oi_k < n_placed
             and oi_k not in aegir_revived_ops
             and aegir_revives_used < 3
-        ):
-            aegir_revives_used += 1
-            aegir_revived_ops.add(oi_k)
-            for e2 in active_enemies:
-                if e2[9] == oi_k:
-                    e2[9] = -1
-            op_k[19] = 0
-            op_k[6] = op_k[5]
-            op_k[17] = 0.0
-            op_k[23] = 0
-            op_k[24] = 0.0
-            op_k[39] = 0.0
-            op_k[40] = 0.0
-            op_k[42] = 0.0
-            op_k[47] = t
-            op_k[48] = u_k.deploy_shields
-            op_k[50] = 0
-            op_k[11] = op_k[45] + (u_k.deploy_extra_block if (op_k[46] and u_k.deploy_extra_block_dur > 0.0) else 0)
-            op_k[36] = u_k.periodic_skill_init_cd if u_k.periodic_skill_iv > 0.0 else 9999.0
-            if u_k is orig_slot_specs[oi_k]:
-                redeploy_counts[oi_k] += 1
-            _record_deploy()
-            _on_op_deployed(oi_k)
+        )
+        # 非开局吞噬期间：6【阿戈尔】前 3 名首次被击倒时立刻满血复活
+        if can_aegir_revive and (not defer_aegir_revive):
+            _execute_aegir_6_revive(oi_k)
             return
 
         for e2 in active_enemies:
@@ -2215,19 +2480,17 @@ def simulate_wave_combat(
             op_deaths += 1
             if op_k[32] or op_k[4]:
                 ranged_deaths += 1
-            _notify_unit_death_drum(op_k[2], op_k[3])
-            if leithanien_stage >= 2:
-                _spawn_lei_summon(op_k[0], op_k[1])
 
         if u_k.death_bench_cd_reduce_ratio > 0.0 and kaz_bench_pool:
             keep_r = max(0.0, 1.0 - u_k.death_bench_cd_reduce_ratio)
             for b_ent in kaz_bench_pool:
                 b_ent[1] *= keep_r
 
-        # 【不屈】盟约：地面干员被击倒时 (18+0.4*层数)% 概率立刻重新部署（触发 3卡+20%攻、6卡30s真伤与砾/瑕光部署叠层！）
+        # 【不屈】盟约：地面干员被击倒时 min(1.0, 0.18+0.004*层数) 概率立刻重新部署（开局吞噬窗口内先于 6 阿戈尔批处理扫描）
         if (not op_k[4]) and u_k.unyielding_revive_prob > 0.0 and sim_rng.random() < u_k.unyielding_revive_prob:
             op_k[6] = op_k[5]
             op_k[17] = 0.0
+            op_k[63] += 1
             op_k[11] = op_k[45] + (u_k.deploy_extra_block if (op_k[46] and u_k.deploy_extra_block_dur > 0.0) else 0)
             op_k[47] = t
             op_k[48] = u_k.deploy_shields
@@ -2236,7 +2499,12 @@ def simulate_wave_combat(
                 redeploy_counts[oi_k] += 1
             _record_deploy()
             _on_op_deployed(oi_k)
+            _refresh_skillful_aura()
+            _refresh_victoria_share()
             return
+
+        if can_aegir_revive and defer_aegir_revive and (oi_k not in pending_aegir_revives):
+            pending_aegir_revives.append(oi_k)
 
         # 6 卡西米尔 / 历阵锐枪芬 / 耀骑士临光：离场并召唤整备区最右侧匹配的干员加入战斗！
         summon_mode = ""
@@ -2275,6 +2543,11 @@ def simulate_wave_combat(
         op_k[6] = 0.0
         op_k[17] = op_k[29]
         op_k[11] = op_k[45]
+        op_k[63] += 1
+        if op_k[66] > 0.0:
+            op_k[66] = 0.0
+        _refresh_skillful_aura()
+        _refresh_victoria_share()
 
     def _notify_stun_around8(c_i: int, r_i: int) -> None:
         """周围八格有敌人或干员陷入沉睡或眩晕时，触发在场佩佩的叠层计数。"""
@@ -2316,17 +2589,46 @@ def simulate_wave_combat(
         if newly_stunned:
             _notify_stun_around8(ec_i, er_i)
 
-    def _apply_elem_damage(en_obj: list[Any], elem_amt: float, ec_i: int, er_i: int) -> None:
-        """结算元素损伤积累与爆发（普通 1000 / 首领 2000 触发 12000 元素爆发伤害，6炎加快敌方冷却恢复从而更高频二次爆发，同步通知余/烛煌叠层！）。"""
+    def _apply_elem_damage(
+        en_obj: list[Any],
+        elem_amt: float,
+        ec_i: int,
+        er_i: int,
+        *,
+        elem_kind: int = 0,
+    ) -> None:
+        """
+        官方 V3_1_1 五独立元素槽结算（0:灼燃 7000+减20抗 / 1:神经 6000+麻痹 / 2:侵蚀 5000+减120防 / 3:凋亡 15s×800/s / 4:爆裂 7000）。
+        elem_kind < 0 时（6 炎随机元素）按等概率 20% 落入 5 种独立元素槽之一。
+        """
         nonlocal yan_elem_bursts
-        if elem_amt <= 0.0 or en_obj[7] <= 0.0 or en_obj[26] > 0.0:
+        if elem_amt <= 0.0 or en_obj[7] <= 0.0:
             return
-        en_obj[25] += elem_amt
+        slot = sim_rng.randrange(_YAN_ELEM_SLOT_COUNT) if elem_kind < 0 else (elem_kind % _YAN_ELEM_SLOT_COUNT)
+        pools = en_obj[33]
+        cds = en_obj[34]
+        if cds[slot] > 0.0:
+            return
+        pools[slot] += elem_amt
+        en_obj[25] = pools[0]
         burst_th = 2000.0 if en_obj[0].is_boss else 1000.0
-        if en_obj[25] >= burst_th:
-            en_obj[25] = 0.0
-            en_obj[26] = 10.0 / max(1.0, yan_recov_mult)
-            en_obj[7] -= 12000.0
+        if pools[slot] >= burst_th:
+            pools[slot] = 0.0
+            cds[slot] = 10.0 / max(1.0, yan_recov_mult)
+            en_obj[25] = pools[0]
+            en_obj[26] = cds[0]
+            inst_dmg = _YAN_ELEM_INSTANT_DMG[slot]
+            if inst_dmg > 0.0:
+                en_obj[7] -= inst_dmg
+            if slot == 0:
+                en_obj[36] = max(en_obj[36], 10.0)
+            elif slot == 1:
+                _inflict_stun(en_obj, 1.0, ec_i, er_i)
+                en_obj[39] = max(en_obj[39], 3.0)
+            elif slot == 2:
+                en_obj[37] = max(en_obj[37], 10.0)
+            elif slot == 3:
+                en_obj[38] = max(en_obj[38], 15.0)
             yan_elem_bursts += 1
             for w_idx in range(n_placed):
                 w_op = ops[w_idx]
@@ -2348,6 +2650,9 @@ def simulate_wave_combat(
         op_cast[57] = t
         if u_cast.yan_dagger_per_cast > 0.0 and op_cast[58] < 10:
             op_cast[58] += 1
+        if u_cast.victoria_share_dur > 0.0:
+            op_cast[66] = max(op_cast[66], u_cast.victoria_share_dur)
+            _refresh_victoria_share()
         if oi_cast < n_placed and (u_cast is orig_slot_specs[oi_cast]):
             skill_cast_counts[oi_cast] += 1
         if u_cast.periodic_skill_dur > 0.0:
@@ -2379,8 +2684,8 @@ def simulate_wave_combat(
                 cur_sargon_aspd = min(SARGON_ASPD_CAP, SARGON_ASPD_PER_CAST * sum(1 for ex_t in sargon_aspd_expiries if ex_t > t + 1e-9))
                 if cur_sargon_aspd > sargon_peak_aspd:
                     sargon_peak_aspd = cur_sargon_aspd
-            if sargon_stage >= 2:
-                # 官方 6 萨尔贡：每次开启技能，在攻击范围内制造【一个】流沙地面（优先选尚未铺流沙且有非飞行敌人/高权重的地面路径格；持续整场战斗）
+            if sargon_stage >= 2 and (not use_band_sargon_6):
+                # 官方 6 萨尔贡（娜仁图亚策略 band_sargon 会用限时 +12% 攻替换流沙，不共存！）：每次开技能制造 1 格流沙地面
                 cand_qcs: list[tuple[tuple[int, int, int, int, float, int, int], tuple[int, int]]] = []
                 for qc in op_cast[44]:
                     if qc in quicksand_tiles:
@@ -2411,7 +2716,7 @@ def simulate_wave_combat(
     def _enemy_debuffs(ec_i: int, er_i: int, en_obj: list[Any]) -> tuple[float, float, float]:
         """汇总初雪/鸿雪降防减抗与灵知寒霜脆弱光环。"""
         d_mult = 1.0
-        r_sub = FREEZE_RES_SUB if en_obj[15] > 0.0 else 0.0
+        r_sub = (FREEZE_RES_SUB if en_obj[15] > 0.0 else 0.0) + (20.0 if en_obj[36] > 0.0 else 0.0)
         frag_bonus = 0.0
         if aura_ops:
             is_frz = en_obj[15] > 0.0
@@ -2441,55 +2746,88 @@ def simulate_wave_combat(
         _on_op_deployed(oi_init, is_initial=True)
 
     if aegir_stage >= 1 and n_placed >= 2:
-        # 官方原文：战斗开始时【阿戈尔】干员依次吞噬身前一格干员造成5000点物理伤害并获得其基础攻击力和阻挡数，
-        # 并叠加等于被吞噬者等阶的盟约层数（【阿戈尔】之间优先对更靠左和靠上的干员发起吞噬）
-        aegir_eaters = [oi_e for oi_e in range(n_placed) if ops[oi_e][34].is_aegir]
-        aegir_eaters.sort(
-            key=lambda oi_e: (
-                front_cell_of(ops[oi_e][2], ops[oi_e][3], ops[oi_e][41])[0],
-                front_cell_of(ops[oi_e][2], ops[oi_e][3], ops[oi_e][41])[1],
-                ops[oi_e][2],
-                ops[oi_e][3],
-            )
+        # 官方 V3_1_1 两阶段 BFS 吞噬 + 阶段三延后批处理 6 核复活（对齐 server/sim/content/bonds/core.js:385-520）：
+        #   ① BFS 链式标记：按 (row, col, oi) 顺序，经已标记【阿戈尔】链式传递，跳过已标记与互吞环 (marked_by[t] 含 m)；
+        #      继承基础攻击力为「最终加算」(op[62], 不吃 %ATK/技能倍率) 与基础阻挡数；
+        #   ② 物理流失结算：5000 点受防衰减、无视护盾与免伤倍率；目标首次击倒即取消剩余未结算标记；layered 去重每人仅加 1 次等阶层数；
+        #      击杀归属记在标记来源 m 上（供安哲拉精准计数）；
+        #   ③ 6 核 3 次免费复活延后至全部吞噬 pass 结束后，按 (row, col, oi) 扫描仍倒地的阿戈尔执行。
+        tile_to_op: dict[tuple[int, int], int] = {
+            (ops[i][2], ops[i][3]): i for i in range(n_placed) if ops[i][17] <= 0.0
+        }
+        aegir_eaters = sorted(
+            (i for i in range(n_placed) if ops[i][34].is_aegir and ops[i][17] <= 0.0),
+            key=lambda i: (ops[i][3], ops[i][2], i),
         )
-        for eater_i in aegir_eaters:
-            eater_op = ops[eater_i]
-            if eater_op[17] > 0.0:
+        marked_by: dict[int, set[int]] = {}
+        marks: list[tuple[int, int]] = []
+        for m_i in aegir_eaters:
+            mine: list[int] = []
+            seen: set[int] = {m_i}
+            queue: list[int] = [m_i]
+            guard = 0
+            while queue and guard < 64:
+                guard += 1
+                cur_x = queue.pop(0)
+                fc_x = front_cell_of(ops[cur_x][2], ops[cur_x][3], ops[cur_x][41])
+                t_i = tile_to_op.get(fc_x)
+                if t_i is None or t_i in seen:
+                    continue
+                if m_i in marked_by.get(t_i, ()):
+                    continue
+                seen.add(t_i)
+                mine.append(t_i)
+                if ops[t_i][34].is_aegir:
+                    queue.append(t_i)
+            marked_by[m_i] = set(mine)
+            if not mine:
                 continue
-            fc_e = front_cell_of(eater_op[2], eater_op[3], eater_op[41])
-            vic_i = -1
-            for cand_i in range(n_placed):
-                if cand_i != eater_i and ops[cand_i][17] <= 0.0 and (ops[cand_i][2], ops[cand_i][3]) == fc_e:
-                    vic_i = cand_i
-                    break
-            if vic_i < 0:
-                continue
+            eater_op = ops[m_i]
+            add_atk_final = 0.0
+            add_blk = 0
+            for t_i in mine:
+                u_t: CombatUnitSpec = ops[t_i][34]
+                add_atk_final += (u_t.aegir_base_atk if u_t.aegir_base_atk > 0.0 else u_t.atk)
+                add_blk += (u_t.aegir_base_block if u_t.aegir_base_block > 0 else max(0, u_t.block))
+                marks.append((m_i, t_i))
+            if add_atk_final > 0.0:
+                eater_op[62] += add_atk_final
+            if add_blk > 0 and eater_op[46]:
+                eater_op[45] += add_blk
+                eater_op[11] += add_blk
+                ground_cell_to_op[(eater_op[2], eater_op[3])] = m_i
+
+        init_gen = {t_i: ops[t_i][63] for _, t_i in marks}
+        layered_victims: set[int] = set()
+        for m_i, vic_i in marks:
             vic_op = ops[vic_i]
+            # 若目标在本轮 pass 中已被击倒（离场或被不屈等重新部署导致代次改变），取消其剩余吞噬标记
+            if vic_op[17] > 0.0 or vic_op[63] != init_gen[vic_i]:
+                continue
             u_vic: CombatUnitSpec = vic_op[34]
-            u_eat: CombatUnitSpec = eater_op[34]
-            # 对被吞噬者造成 5000 点物理伤害（尊重护盾、防御力与承伤倍率）
-            if vic_op[48] > 0:
-                vic_op[48] -= 1
-                dmg_dev = 0.0
-            else:
-                dmg_dev = max(5000.0 * 0.05, 5000.0 - vic_op[8]) * vic_op[28]
+            # 官方 5000 点物理流失：受目标当前防御力衰减，无视护盾与承伤倍率
+            dmg_dev = max(5000.0 * 0.05, 5000.0 - vic_op[8])
             vic_op[6] -= dmg_dev
-            # 吞噬者继承被吞噬者的基础攻击力与阻挡数
-            inh_atk = (u_vic.aegir_base_atk if u_vic.aegir_base_atk > 0.0 else u_vic.atk) * team_atk_mult
-            if eater_op[22] == "infection":
-                inh_atk *= INFECTION_ATK
-            eater_op[35] += inh_atk
-            eater_op[7] += inh_atk * u_eat.skill_factor
-            inh_blk = u_vic.aegir_base_block if u_vic.aegir_base_block > 0 else max(0, u_vic.block)
-            if inh_blk > 0 and eater_op[46]:
-                eater_op[45] += inh_blk
-                eater_op[11] += inh_blk
-                ground_cell_to_op[(eater_op[2], eater_op[3])] = eater_i
             aegir_devour_count += 1
-            aegir_devour_layers += u_vic.tier
-            live_aegir_lay = min(999, live_aegir_lay + u_vic.tier)
+            if vic_i not in layered_victims:
+                layered_victims.add(vic_i)
+                aegir_devour_layers += u_vic.tier
+                live_aegir_lay = min(999, live_aegir_lay + u_vic.tier)
             if vic_op[6] <= 0.0:
-                _handle_op_knockdown(vic_i, from_devour=True)
+                _handle_op_knockdown(vic_i, from_devour=True, killer_idx=m_i, defer_aegir_revive=True)
+
+        # 阶段三：全部吞噬 pass 结束后，按棋盘顺序 (row, col, oi) 批处理 6 核 3 次免费复活（仅复活仍倒地者）
+        if pending_aegir_revives and aegir_stage >= 2:
+            pending_aegir_revives.sort(key=lambda i: (ops[i][3], ops[i][2], i))
+            for rv_i in pending_aegir_revives:
+                if aegir_revives_used >= 3:
+                    break
+                if rv_i in aegir_revived_ops or ops[rv_i][17] <= 0.0:
+                    continue
+                _execute_aegir_6_revive(rv_i)
+            pending_aegir_revives.clear()
+
+    _refresh_skillful_aura()
 
     # 战前统一建立静态索引表（含水月、光环与见证干员，替补换入时自动重建）
     _rebuild_static_op_indices()
@@ -2519,6 +2857,7 @@ def simulate_wave_combat(
                 sp.enemy, poly, cum, tot, 0.0, sx, sy, sp.enemy.hp, 0.0, -1, False, 0, 0.0, "",
                 0.0, 0.0, 0, False, 0.0, 0.0, 0.0, 0.0, -1, 0.0, 0.0,
                 0.0, 0.0, 0, 0.0, 0, 0.0, 0.0, 0,
+                [0.0] * _YAN_ELEM_SLOT_COUNT, [0.0] * _YAN_ELEM_SLOT_COUNT, 0.0, 0.0, 0.0, 0.0, 0.0,
             ])
 
         # 1a. 维护 3 萨尔贡动态技能攻速栈（每次开技能 +12，至多 +300，独立持续 5+0.22*层数 秒）
@@ -2606,7 +2945,7 @@ def simulate_wave_combat(
                         if tgt_e is not None:
                             ec_s, er_s = int(math.floor(tgt_e[5])), int(math.floor(tgt_e[6]))
                             _, r_s_l, frag_l = _enemy_debuffs(ec_s, er_s, tgt_e)
-                            eff_res_l = max(0.0, (tgt_e[0].res - r_s_l) * (1.0 - team_res_ignore))
+                            eff_res_l = _calc_eff_res(tgt_e[0].res, r_s_l, tgt_e[35], 0.0)
                             hits_l = 1
                             if ls[0]:
                                 ls[13] += 1
@@ -2614,6 +2953,7 @@ def simulate_wave_combat(
                                     hits_l = 2
                             dmg_l = max(ls[7] * 0.05, ls[7] * (1.0 - eff_res_l / 100.0)) * frag_l * hits_l
                             tgt_e[7] -= dmg_l
+                            _apply_arcane_res_shred(tgt_e)
                             ls[10] = YUEBU_INTERVAL if ls[0] else XIAOJIE_INTERVAL
                             if tgt_e[7] <= 0.0:
                                 _on_enemy_killed(tgt_e)
@@ -2676,6 +3016,8 @@ def simulate_wave_combat(
                     if oi != giant_idx:
                         _record_deploy()
                         _on_op_deployed(oi)
+                        _refresh_skillful_aura()
+                        _refresh_victoria_share()
             else:
                 u_sp: CombatUnitSpec = op[34]
                 if op[54] > 0.0:
@@ -2699,25 +3041,36 @@ def simulate_wave_combat(
                         op[52] = 1.0
                 if op[60] > 0.0:
                     op[60] = max(0.0, op[60] - dt)
+                if op[66] > 0.0:
+                    op[66] = max(0.0, op[66] - dt)
+                    if op[66] <= 1e-9:
+                        op[66] = 0.0
+                        _refresh_victoria_share()
                 if op[40] > 0.0:
                     if u_sp.skill_self_regen_pct > 0.0:
                         op[6] = min(op[5], op[6] + op[5] * u_sp.skill_self_regen_pct * dt)
                     op[40] = max(0.0, op[40] - dt)
                     if op[40] <= 1e-9:
                         if u_sp.skill_end_aoe_mult > 0.0 and active_enemies:
-                            # 车尔尼『曲惊四座』技能结束对周围所有敌人造成 170%/190% 攻击力法术伤害（吃受击叠层！）
-                            end_panel_a, _ = _op_live_atks(op, 1.0, force_skill_active=True)
+                            # 车尔尼『曲惊四座』技能结束对周围所有敌人造成 170%/190% 攻击力法术伤害（吃受击叠层与3奥术减抗！）
+                            end_panel_a, _ = _op_live_atks(op, force_skill_active=True)
                             end_raw = end_panel_a * u_sp.skill_end_aoe_mult
                             for en_ch in active_enemies:
                                 if en_ch[7] > 0.0 and (en_ch[5] - op[0]) ** 2 + (en_ch[6] - op[1]) ** 2 <= 1.75 ** 2:
                                     ec_ch, er_ch = int(math.floor(en_ch[5])), int(math.floor(en_ch[6]))
                                     _, r_s_ch, frag_ch = _enemy_debuffs(ec_ch, er_ch, en_ch)
-                                    eff_res_ch = max(0.0, (en_ch[0].res - r_s_ch) * (1.0 - op[26]))
-                                    en_ch[7] -= max(end_raw * 0.05, end_raw * (1.0 - eff_res_ch / 100.0)) * frag_ch
+                                    eff_res_ign_ch = max(op[26], u_sp.paralyze_ignore_ratio) if en_ch[39] > 0.0 else op[26]
+                                    eff_res_ch = _calc_eff_res(en_ch[0].res, r_s_ch, en_ch[35], eff_res_ign_ch)
+                                    cond_m_ch = _enemy_cond_dmg_mult(op, u_sp, en_ch, ec_ch, er_ch)
+                                    en_ch[7] -= max(end_raw * 0.05, end_raw * (1.0 - eff_res_ch / 100.0)) * cond_m_ch * frag_ch
+                                    _apply_arcane_res_shred(en_ch)
                                     if en_ch[7] <= 0.0:
-                                        _on_enemy_killed(en_ch)
+                                        _on_enemy_killed(en_ch, killer_idx=oi)
                         op[40] = 0.0
                         op[50] = 0
+                        if u_sp.swift_sp_refund > 0.0 and u_sp.swift_sp_prob > 0.0 and op[36] < 9000.0:
+                            if sim_rng.random() < u_sp.swift_sp_prob:
+                                op[36] = max(0.0, op[36] - u_sp.swift_sp_refund)
                         op[11] = op[45]
                         if op[19] > op[11]:
                             released = 0
@@ -2820,6 +3173,7 @@ def simulate_wave_combat(
                     pulsing_qs_cells.add(qc_cell)
 
         # 3. 敌人寒冷/冻结/束缚/眩晕/凝滞计时、流沙法伤与束缚、推进、特殊地形结算、阻挡判定与漏怪结算
+        tick_1s = int(t + 1e-9) != int(max(0.0, t - dt) + 1e-9)
         still_alive_enemies: list[list[Any]] = []
         live_lei_sids = {ls_i[14] for ls_i in lei_summons} if lei_summons else set()
         for en in active_enemies:
@@ -2852,8 +3206,37 @@ def simulate_wave_combat(
                 if en[23] <= 1e-9:
                     en[23] = 0.0
                     en[24] = 0.0
-            if en[26] > 0.0:
-                en[26] = max(0.0, en[26] - dt)
+            cds_e = en[34]
+            for si_e in range(_YAN_ELEM_SLOT_COUNT):
+                if cds_e[si_e] > 0.0:
+                    cds_e[si_e] = max(0.0, cds_e[si_e] - dt)
+            en[26] = cds_e[0]
+            if en[36] > 0.0:
+                en[36] = max(0.0, en[36] - dt)
+            if en[37] > 0.0:
+                en[37] = max(0.0, en[37] - dt)
+            if en[39] > 0.0:
+                en[39] = max(0.0, en[39] - dt)
+            if en[38] > 0.0:
+                en[38] = max(0.0, en[38] - dt)
+                en[7] -= 800.0 * dt
+                if en[7] <= 0.0:
+                    _on_enemy_killed(en)
+                    continue
+            # 官方 6【乌萨斯】：仅对正在阻挡的敌人每秒造成 (50+0.25*层数)% 攻击力法伤（含 3 奥术减抗，每秒最多触发 1 次减抗）
+            if b_idx >= 0 and ops[b_idx][34].ursus_block_arts_ratio > 0.0:
+                blk_op = ops[b_idx]
+                bp_a, _ = _op_live_atks(blk_op)
+                ec_u, er_u = int(math.floor(en[5])), int(math.floor(en[6]))
+                _, r_su, frag_u = _enemy_debuffs(ec_u, er_u, en)
+                eff_ru = _calc_eff_res(tmpl.res, r_su, en[35], blk_op[26])
+                u_raw = bp_a * blk_op[34].ursus_block_arts_ratio * dt
+                en[7] -= max(u_raw * 0.05, u_raw * (1.0 - eff_ru / 100.0)) * frag_u
+                if tick_1s:
+                    _apply_arcane_res_shred(en)
+                if en[7] <= 0.0:
+                    _on_enemy_killed(en, killer_idx=b_idx)
+                    continue
             if en[28] > 0.0:
                 en[28] = max(0.0, en[28] - dt)
                 if en[28] <= 1e-9:
@@ -2872,24 +3255,26 @@ def simulate_wave_combat(
             is_stunned = en[20] > 0.0
             is_decel = en[21] > 0.0
 
-            # 3/6 【伊比利亚】持续法术伤害 DOT（10秒，上限10层）
+            # 3/6 【伊比利亚】持续法术伤害 DOT（10秒，上限10层；接入3奥术减抗，绝不串台他人的穿抗！）
             if en[29] > 0 and en[30] > 0.0 and en[31] > 0.0:
                 ec_ib, er_ib = int(math.floor(en[5])), int(math.floor(en[6]))
                 _, r_s_ib, frag_ib = _enemy_debuffs(ec_ib, er_ib, en)
-                eff_res_ib = max(0.0, (tmpl.res - r_s_ib) * (1.0 - team_res_ignore))
+                eff_res_ib = _calc_eff_res(tmpl.res, r_s_ib, en[35], 0.0)
                 dot_raw = en[29] * en[30] * dt
                 en[7] -= max(dot_raw * 0.05, dot_raw * (1.0 - eff_res_ib / 100.0)) * frag_ib
+                if tick_1s:
+                    _apply_arcane_res_shred(en)
                 if en[7] <= 0.0:
                     _on_enemy_killed(en)
                     continue
 
-            # 2.8.01 (V3_1_1) 裁度『量体裁衣』6 【叙拉古】异常状态 >= 2 种时，每秒对自身及周围一定范围敌人造成 (1400+12×层数) 点真实伤害！
+            # 2.8.01 (V3_1_1) 裁度『量体裁衣』6 【叙拉古】异常状态 >= 2 种时，每秒对自身及周围半径 1.1 格敌人造成 (1400+12×层数) 点真实伤害！
             if siracusa_stage >= 2 and band_siracusa_6:
                 status_cnt = en[27] + (1 if (is_frozen or is_chilled) else 0) + (1 if is_bound else 0) + (1 if is_stunned else 0) + (1 if is_decel else 0)
                 if status_cnt >= 2:
                     sira_tick_true = sira_true_dps * dt
                     for en_sa in active_enemies:
-                        if en_sa[7] > 0.0 and (en_sa[5] - en[5]) ** 2 + (en_sa[6] - en[6]) ** 2 <= 1.65 ** 2:
+                        if en_sa[7] > 0.0 and (en_sa[5] - en[5]) ** 2 + (en_sa[6] - en[6]) ** 2 <= SIRACUSA_6_BAND_RADIUS ** 2:
                             en_sa[7] -= sira_tick_true
                             siracusa_true_aoe_dmg += sira_tick_true
                     if en[7] <= 0.0:
@@ -2929,7 +3314,7 @@ def simulate_wave_combat(
                     fire_cell_pulse = cell_now in pulsing_qs_cells
                     if on_boosted_qs or fire_cell_pulse:
                         _, r_s_q, frag_m_q = _enemy_debuffs(cell_now[0], cell_now[1], en)
-                        eff_res_q = max(0.0, (tmpl.res - r_s_q) * (1.0 - team_res_ignore))
+                        eff_res_q = _calc_eff_res(tmpl.res, r_s_q, en[35], 0.0)
                         qs_dmg = 0.0
                         if on_boosted_qs:
                             enh_raw = (1200.0 + 8.0 * live_sargon_lay) * dt
@@ -2941,6 +3326,8 @@ def simulate_wave_combat(
                             quicksand_binds += 1
                             is_bound = True
                         en[7] -= qs_dmg
+                        if fire_cell_pulse or (on_boosted_qs and tick_1s):
+                            _apply_arcane_res_shred(en)
                         if en[7] <= 0.0:
                             _on_enemy_killed(en)
                             continue
@@ -3041,42 +3428,52 @@ def simulate_wave_combat(
                                 continue
                             if (en2[5] - px) ** 2 + (en2[6] - py) ** 2 <= splash_r2:
                                 _, r_s, frag_m = _enemy_debuffs(ec2, er2, en2)
-                                eff_res2 = max(0.0, (en2[0].res - r_s) * (1.0 - op[26]))
-                                kj_g_m = kjerag_cold_mult if (en2[14] > 0.0 or en2[15] > 0.0) else 1.25
-                                dmg_g = max(op[7] * 0.05, op[7] * (1.0 - eff_res2 / 100.0)) * kj_g_m * frag_m
+                                eff_res2 = _calc_eff_res(en2[0].res, r_s, en2[35], 0.0)
+                                # 官方不眠雪山自身攻击已含 (1.5+0.01*L) 层数成长，不再二次叠乘 3 谢拉格干员倍率 kj_g_m！
+                                dmg_g = max(op[7] * 0.05, op[7] * (1.0 - eff_res2 / 100.0)) * frag_m
                                 en2[7] -= dmg_g
+                                _apply_arcane_res_shred(en2)
+                                if en2[7] <= 0.0:
+                                    _on_enemy_killed(en2)
                         op[16] = cur_iv_g
                     continue
 
                 u_sp = op[34]
                 atk_cells: frozenset[tuple[int, int]] = op[44] if (op[40] > 0.0 and op[44]) else op[18]
                 sk_cast_cells: frozenset[tuple[int, int]] = op[44] if op[44] else op[18]
-                cur_band_atk_m = (1.0 + min(BAND_SARGON_ATK_CAP, BAND_SARGON_ATK_PER_CAST * sargon_skill_casts)) if (use_band_sargon_6 and u_sp.is_sargon) else 1.0
-                zy_dyn_m = (
-                    1.0 + max(0, (live_sargon_lay // 5) - (base_sargon_lay // 5)) * u_sp.zhenyan_atk_per_5
+                cur_band_atk_pct = min(BAND_SARGON_ATK_CAP, BAND_SARGON_ATK_PER_CAST * len(sargon_aspd_expiries)) if (use_band_sargon_6 and u_sp.is_sargon) else 0.0
+                zy_dyn_pct = (
+                    max(0, (live_sargon_lay // 5) - (base_sargon_lay // 5)) * u_sp.zhenyan_atk_per_5
                     if u_sp.zhenyan_atk_per_5 > 0.0
-                    else 1.0
+                    else 0.0
                 )
-                sarg_atk_m = cur_band_atk_m * zy_dyn_m
 
-                # 4b. 圣聆初雪：攻击范围内地面积雪周期生成（对范围内地面敌人造成 75% 攻击力法伤 + 减速 + 轻度积寒）
+                # 4b. 圣聆初雪：攻击范围内地面积雪周期生成（对范围内地面敌人造成 75% 攻击力法伤 + 减速 + 轻度积寒；接入 3 奥术减抗与击杀归属！）
                 if op[37] <= 0.0 and active_enemies:
                     op[37] = u_sp.snowfield_iv
+                    sn_panel, _ = _op_live_atks(op, cur_band_atk_pct, zy_dyn_pct)
                     for ei, (ec, er, _, is_fly, is_hidden) in enumerate(enemy_meta):
                         en_sn = active_enemies[ei]
                         if en_sn[7] <= 0.0 or is_fly or is_hidden:
                             continue
                         if (ec, er) in atk_cells:
                             _, r_s, frag_m = _enemy_debuffs(ec, er, en_sn)
-                            eff_res_sn = max(0.0, (en_sn[0].res - r_s) * (1.0 - op[26]))
-                            sn_raw = op[35] * sarg_atk_m * 0.75 * (kjerag_cold_mult if (u_sp.is_kjerag and (en_sn[14] > 0.0 or en_sn[15] > 0.0)) else (1.25 if u_sp.is_kjerag else 1.0))
-                            en_sn[7] -= max(sn_raw * 0.05, sn_raw * (1.0 - eff_res_sn / 100.0)) * frag_m
+                            eff_res_ign_sn = max(op[26], u_sp.paralyze_ignore_ratio) if en_sn[39] > 0.0 else op[26]
+                            eff_res_sn = _calc_eff_res(en_sn[0].res, r_s, en_sn[35], eff_res_ign_sn)
+                            sn_raw = sn_panel * 0.75
+                            kj_sn = (kjerag_cold_mult if (en_sn[14] > 0.0 or en_sn[15] > 0.0) else 1.25) if u_sp.is_kjerag else 1.0
+                            cond_m_sn = _enemy_cond_dmg_mult(op, u_sp, en_sn, ec, er)
+                            en_sn[7] -= max(sn_raw * 0.05, sn_raw * (1.0 - eff_res_sn / 100.0)) * kj_sn * cond_m_sn * frag_m
+                            _apply_arcane_res_shred(en_sn)
+                            if en_sn[7] <= 0.0:
+                                _on_enemy_killed(en_sn, killer_idx=oi)
+                                continue
                             en_sn[18] = max(en_sn[18], 4.5)
                             _inflict_cold(en_sn, 1.2, 1, ec, er)
 
                 # 4c. 周期爆发/控场/持续增益/治疗回技力技能（覆盖谢拉格全部爆发技与萨尔贡全部 13 名干员开技能判定）
                 if op[36] <= 1e-9 and u_sp.periodic_skill_iv > 0.0 and (op[40] <= 0.0 or u_sp.skill_charges_during_dur):
-                    if op[12] and (not u_sp.incantation_medic):  # 医疗技能（莎草『巧思乍现』等：强化治疗并给身前一格友军 +2/+4 技力，同步触发萨尔贡攻速与流沙！）
+                    if op[12] and (not u_sp.incantation_medic):  # 医疗技能（莎草『巧思乍现』等：强化治疗并给身前一格友军 +2/+4 技力，严禁叠乘 skill_factor 或谢拉格伤害倍率！）
                         ally_cands: list[tuple[float, list[Any]]] = []
                         for ally in ops:
                             if ally[17] > 0.0 or ally[15]:
@@ -3087,15 +3484,18 @@ def simulate_wave_combat(
                             ally_cands.sort(key=lambda x: x[0])
                             op[36] = u_sp.periodic_skill_iv
                             _on_skill_cast(oi, op, u_sp)
+                            if u_sp.periodic_skill_dur <= 0.0 and u_sp.swift_sp_refund > 0.0 and u_sp.swift_sp_prob > 0.0:
+                                if sim_rng.random() < u_sp.swift_sp_prob:
+                                    op[36] = max(0.0, op[36] - u_sp.swift_sp_refund)
                             atk_cells = op[44] if (op[40] > 0.0 and op[44]) else op[18]
-                            cur_band_atk_m = (1.0 + min(BAND_SARGON_ATK_CAP, BAND_SARGON_ATK_PER_CAST * sargon_skill_casts)) if (use_band_sargon_6 and u_sp.is_sargon) else 1.0
-                            zy_dyn_m = (
-                                1.0 + max(0, (live_sargon_lay // 5) - (base_sargon_lay // 5)) * u_sp.zhenyan_atk_per_5
+                            cur_band_atk_pct = min(BAND_SARGON_ATK_CAP, BAND_SARGON_ATK_PER_CAST * len(sargon_aspd_expiries)) if (use_band_sargon_6 and u_sp.is_sargon) else 0.0
+                            zy_dyn_pct = (
+                                max(0, (live_sargon_lay // 5) - (base_sargon_lay // 5)) * u_sp.zhenyan_atk_per_5
                                 if u_sp.zhenyan_atk_per_5 > 0.0
-                                else 1.0
+                                else 0.0
                             )
-                            sarg_atk_m = cur_band_atk_m * zy_dyn_m
-                            sk_heal = op[7] * sarg_atk_m * max(1.0, u_sp.periodic_skill_mult) * (1.25 if u_sp.is_kjerag else 1.0)
+                            live_panel_h, _ = _op_live_atks(op, cur_band_atk_pct, zy_dyn_pct)
+                            sk_heal = live_panel_h * max(1.0, u_sp.periodic_skill_mult)
                             healer_tgts = u_sp.skill_targets_override if u_sp.skill_targets_override > 0 else op[21]
                             for _, ally in ally_cands[:healer_tgts]:
                                 ally[6] = min(ally[5], ally[6] + sk_heal)
@@ -3118,17 +3518,20 @@ def simulate_wave_combat(
                         if sk_cands or can_self_buff_cast:
                             op[36] = u_sp.periodic_skill_iv
                             _on_skill_cast(oi, op, u_sp)
+                            if u_sp.periodic_skill_dur <= 0.0 and u_sp.swift_sp_refund > 0.0 and u_sp.swift_sp_prob > 0.0:
+                                if sim_rng.random() < u_sp.swift_sp_prob:
+                                    op[36] = max(0.0, op[36] - u_sp.swift_sp_refund)
                             atk_cells = op[44] if (op[40] > 0.0 and op[44]) else op[18]
-                            cur_band_atk_m = (1.0 + min(BAND_SARGON_ATK_CAP, BAND_SARGON_ATK_PER_CAST * sargon_skill_casts)) if (use_band_sargon_6 and u_sp.is_sargon) else 1.0
-                            zy_dyn_m = (
-                                1.0 + max(0, (live_sargon_lay // 5) - (base_sargon_lay // 5)) * u_sp.zhenyan_atk_per_5
+                            cur_band_atk_pct = min(BAND_SARGON_ATK_CAP, BAND_SARGON_ATK_PER_CAST * len(sargon_aspd_expiries)) if (use_band_sargon_6 and u_sp.is_sargon) else 0.0
+                            zy_dyn_pct = (
+                                max(0, (live_sargon_lay // 5) - (base_sargon_lay // 5)) * u_sp.zhenyan_atk_per_5
                                 if u_sp.zhenyan_atk_per_5 > 0.0
-                                else 1.0
+                                else 0.0
                             )
-                            sarg_atk_m = cur_band_atk_m * zy_dyn_m
                             if sk_cands and u_sp.periodic_skill_mult > 0.0:
                                 sk_cands.sort()
-                                live_panel_sk, _ = _op_live_atks(op, sarg_atk_m)
+                                live_panel_sk, _ = _op_live_atks(op, cur_band_atk_pct, zy_dyn_pct)
+                                sk_total_dealt = 0.0
                                 for _, _, ei in sk_cands[: u_sp.periodic_skill_targets]:
                                     en_sk = active_enemies[ei]
                                     ec_sk, er_sk = enemy_meta[ei][0], enemy_meta[ei][1]
@@ -3139,15 +3542,25 @@ def simulate_wave_combat(
                                     kj_m = (kjerag_cold_mult if was_cold_sk else 1.25) if u_sp.is_kjerag else 1.0
                                     non_mov_m = u_sp.non_moving_atk_mult if (en_sk[9] >= 0 or en_sk[22] >= 0 or en_sk[15] > 0.0 or en_sk[19] > 0.0 or en_sk[20] > 0.0) else 1.0
                                     sk_atk = live_panel_sk * u_sp.periodic_skill_mult * non_mov_m
-                                    eff_res_sk = max(0.0, (en_sk[0].res - r_s) * (1.0 - op[26]))
-                                    eff_def_sk = max(0.0, (en_sk[0].defense * d_m) * (1.0 - op[25]))
+                                    eff_def_ign_sk = max(op[25], u_sp.paralyze_ignore_ratio) if en_sk[39] > 0.0 else op[25]
+                                    eff_res_ign_sk = max(op[26], u_sp.paralyze_ignore_ratio) if en_sk[39] > 0.0 else op[26]
+                                    eff_res_sk = _calc_eff_res(en_sk[0].res, r_s, en_sk[35], eff_res_ign_sk)
+                                    base_def_sk = max(0.0, en_sk[0].defense - (120.0 if en_sk[37] > 0.0 else 0.0))
+                                    eff_def_sk = max(0.0, (base_def_sk * d_m) * (1.0 - eff_def_ign_sk))
+                                    sk_dealt_arts = 0.0
                                     if op[31]:
-                                        sk_dmg = max(max(sk_atk * 0.05, sk_atk - eff_def_sk), max(sk_atk * 0.05, sk_atk * (1.0 - eff_res_sk / 100.0)))
+                                        sk_phys = max(sk_atk * 0.05, sk_atk - eff_def_sk)
+                                        sk_arts = max(sk_atk * 0.05, sk_atk * (1.0 - eff_res_sk / 100.0))
+                                        sk_dmg = max(sk_phys, sk_arts)
+                                        if sk_arts >= sk_phys:
+                                            sk_dealt_arts = sk_arts
                                     elif u_sp.periodic_skill_arts:
                                         sk_dmg = max(sk_atk * 0.05, sk_atk * (1.0 - eff_res_sk / 100.0))
+                                        sk_dealt_arts = sk_dmg
                                     else:
                                         sk_dmg = max(sk_atk * 0.05, sk_atk - eff_def_sk)
-                                    sk_total_dmg = sk_dmg * kj_m * frag_m
+                                    cond_m_sk = _enemy_cond_dmg_mult(op, u_sp, en_sk, ec_sk, er_sk)
+                                    sk_total_dmg = sk_dmg * kj_m * cond_m_sk * frag_m
                                     # 6 卡西米尔：开启技能瞬间攻击同样附带攻击力 55% 真实伤害！
                                     if kazimierz_stage >= 2 and u_sp.is_kazimierz:
                                         sk_true = live_panel_sk * KAZIMIERZ_6_TRUE_RATIO * frag_m
@@ -3158,16 +3571,32 @@ def simulate_wave_combat(
                                         sk_total_dmg += sk_eq_true
                                         kazimierz_true_dmg_total += sk_eq_true
                                     en_sk[7] -= sk_total_dmg
+                                    sk_total_dealt += sk_total_dmg
+                                    _apply_arcane_res_shred(en_sk)
+                                    if en_sk[7] <= 0.0:
+                                        _on_enemy_killed(en_sk, killer_idx=oi)
+                                        continue
                                     if en_sk[7] > 0.0:
                                         if u_sp.periodic_skill_chill_layers > 0:
                                             _inflict_cold(en_sk, u_sp.periodic_skill_chill_dur, u_sp.periodic_skill_chill_layers, ec_sk, er_sk)
                                         if u_sp.decel_slow_dur > 0.0:
                                             en_sk[21] = max(en_sk[21], u_sp.decel_slow_dur)
                                         if yan_stage >= 2 and u_sp.is_yan:
-                                            _apply_elem_damage(en_sk, live_panel_sk * 0.20, ec_sk, er_sk)
+                                            _apply_elem_damage(en_sk, live_panel_sk * 0.20, ec_sk, er_sk, elem_kind=-1)
+                                        sk_burn_add = 0.0
+                                        if u_sp.elem_buildup_ratio > 0.0:
+                                            sk_burn_add += live_panel_sk * u_sp.elem_buildup_ratio
+                                        if u_sp.victoria_burn_ratio > 0.0 and sk_dealt_arts > 0.0:
+                                            sk_burn_add += sk_dealt_arts * u_sp.victoria_burn_ratio
+                                        if sk_burn_add > 0.0 and en_sk[7] > 0.0:
+                                            _apply_elem_damage(en_sk, sk_burn_add, ec_sk, er_sk, elem_kind=0)
+                                        if en_sk[7] <= 0.0:
+                                            _on_enemy_killed(en_sk, killer_idx=oi)
+                                            continue
                                         if siracusa_stage >= 2 and u_sp.is_siracusa:
                                             if band_siracusa_6:
-                                                if sim_rng.random() < SIRACUSA_6_BAND_PROB:
+                                                if t >= op[65] - 1e-9 and sim_rng.random() < SIRACUSA_6_BAND_PROB:
+                                                    op[65] = t + SIRACUSA_6_BAND_CD
                                                     en_sk[27] = min(3, en_sk[27] + 1)
                                                     en_sk[28] = max(en_sk[28], sira_status_dur)
                                             elif (t - op[47]) <= sira_fear_window and sim_rng.random() < 0.03:
@@ -3176,28 +3605,38 @@ def simulate_wave_combat(
                                                 en_sk[20] = max(en_sk[20], 3.0)
                                                 en_sk[27] = min(3, en_sk[27] + 1)
                                                 en_sk[28] = max(en_sk[28], 3.0)
+                                                if en_sk[7] <= 0.0:
+                                                    _on_enemy_killed(en_sk, killer_idx=oi)
+                                                    continue
                                         if iberia_stage >= 1 and u_sp.is_iberia:
                                             en_sk[29] = min(10, en_sk[29] + 1)
                                             en_sk[30] = max(en_sk[30], live_panel_sk * iberia_dot_ratio)
                                             en_sk[31] = 10.0
                                             if iberia_stage >= 2:
                                                 en_sk[32] = min(20, en_sk[32] + 1)
+                                        if u_sp.victoria_elec_prob > 0.0 and sim_rng.random() < u_sp.victoria_elec_prob:
+                                            en_sk[8] = max(en_sk[8], 1.2)
+                                            en_sk[39] = max(en_sk[39], 3.0)
+                                sk_life_r = u_sp.equip_lifesteal + op[72]
+                                if sk_total_dealt > 0.0 and sk_life_r > 0.0 and not op[15]:
+                                    op[6] = min(op[5], op[6] + sk_total_dealt * sk_life_r)
 
                 if op[16] > 0.0:
                     continue
                 sarg_aspd = cur_sargon_aspd if u_sp.is_sargon else 0.0
                 lei_aspd = cur_lei_aspd if u_sp.is_leithanien else 0.0
+                sira_aspd = (25.0 + 0.8 * sira_eff_lay) if (siracusa_stage >= 1 and u_sp.is_siracusa and (t - op[47]) <= sira_stealth_dur) else 0.0
                 aegir_aspd = op[53] if op[54] > 0.0 else 0.0
                 sk_aspd = u_sp.skill_aspd_add if op[40] > 0.0 else 0.0
                 vigor_aspd = titi_vigor_bonus if (("萨尔贡" in u_sp.unit_covs or u_sp.is_sargon) and op[6] > 0.5 * op[5]) else 0.0
                 watch_sub = u_sp.skill_active_aspd_sub if op[40] > 0.0 else 0.0
-                suit_aspd = op[61]
-                cur_aspd = max(ASPD_MIN, min(ASPD_MAX, op[33] + sarg_aspd + lei_aspd + aegir_aspd + sk_aspd + vigor_aspd + suit_aspd - watch_sub - MIRE_ASPD_SUB * op[23]))
+                suit_aspd = op[61] + op[64] + op[68]
+                cur_aspd = max(ASPD_MIN, min(ASPD_MAX, op[33] + sarg_aspd + lei_aspd + sira_aspd + aegir_aspd + sk_aspd + vigor_aspd + suit_aspd - watch_sub - MIRE_ASPD_SUB * op[23]))
                 cur_iv = max(0.15, op[10] / (cur_aspd / 100.0))
                 max_tgts: int = (u_sp.skill_targets_override if (op[40] > 0.0 and u_sp.skill_targets_override > 0) else op[21])
-                live_panel_a, live_hit_a = _op_live_atks(op, sarg_atk_m)
+                live_panel_a, live_hit_a = _op_live_atks(op, cur_band_atk_pct, zy_dyn_pct)
 
-                if op[12] and (not u_sp.incantation_medic):  # 医疗：治疗范围内血量比例最低的最多 max_targets 名友军
+                if op[12] and (not u_sp.incantation_medic):  # 医疗：治疗范围内血量比例最低的最多 max_targets 名友军（绝不吃谢拉格/维多利亚伤害倍率！）
                     hurt_allies: list[tuple[float, list[Any]]] = []
                     for ally in ops:
                         if ally[17] > 0.0 or ally[15]:
@@ -3208,7 +3647,7 @@ def simulate_wave_combat(
                                 hurt_allies.append((ratio, ally))
                     if hurt_allies:
                         hurt_allies.sort(key=lambda x: x[0])
-                        heal_amt = live_hit_a * (1.25 if u_sp.is_kjerag else 1.0)
+                        heal_amt = live_hit_a
                         for _, ally in hurt_allies[:max_tgts]:
                             ally[6] = min(ally[5], ally[6] + heal_amt)
                         op[16] = cur_iv
@@ -3253,18 +3692,24 @@ def simulate_wave_combat(
                             # 官方【谢拉格】基础效果：未寒冻时 125%，对寒冷和冻结敌人动态提升至 (135 + 1*层数)%！
                             kj_mult = (kjerag_cold_mult if was_cold else 1.25) if u_sp.is_kjerag else 1.0
                             hit_atk = live_hit_a
+                            eff_crit_p = 1.0 - (1.0 - u_sp.equip_crit_prob) * (1.0 - op[71])
+                            if eff_crit_p > 0.0 and sim_rng.random() < eff_crit_p:
+                                hit_atk *= 1.30
                             if was_frozen and u_sp.frozen_atk_mult > 1.0:
                                 hit_atk *= u_sp.frozen_atk_mult
                             if (en[9] >= 0 or en[22] >= 0 or was_frozen or en[19] > 0.0 or en[20] > 0.0) and u_sp.non_moving_atk_mult > 1.0:
                                 hit_atk *= u_sp.non_moving_atk_mult
 
-                            eff_res = max(0.0, (tmpl.res - r_s) * (1.0 - op[26]))
-                            eff_def = max(0.0, (tmpl.defense * d_m) * (1.0 - op[25]))
+                            eff_def_ign = max(op[25], u_sp.paralyze_ignore_ratio) if en[39] > 0.0 else op[25]
+                            eff_res_ign = max(op[26], u_sp.paralyze_ignore_ratio) if en[39] > 0.0 else op[26]
+                            eff_res = _calc_eff_res(tmpl.res, r_s, en[35], eff_res_ign)
+                            base_def_after_er = max(0.0, tmpl.defense - (120.0 if en[37] > 0.0 else 0.0))
+                            eff_def = max(0.0, (base_def_after_er * d_m) * (1.0 - eff_def_ign))
                             is_skill_true = (op[40] > 0.0 and u_sp.skill_true_dmg)
                             dealt_arts_amt = 0.0
                             if is_skill_true:
                                 dmg = hit_atk
-                            elif op[31]:  # 陈『以己之长』/ 伺夜 / 水灯心 弱点伤害：自动选物理与法术更高者
+                            elif op[31]:  # 陈『以己之长』/ 伺夜 / 水灯心 / 双模机械臂 弱点伤害：自动选物理与法术更高者
                                 dmg_phys = max(hit_atk * 0.05, hit_atk - eff_def)
                                 dmg_arts = max(hit_atk * 0.05, hit_atk * (1.0 - eff_res / 100.0))
                                 dmg = max(dmg_phys, dmg_arts)
@@ -3275,25 +3720,27 @@ def simulate_wave_combat(
                                 dealt_arts_amt = dmg
                             else:
                                 dmg = max(hit_atk * 0.05, hit_atk - eff_def)
-                            extra_arts_r = op[27] + (u_sp.skill_extra_arts_ratio if op[40] > 0.0 else 0.0)
+                            # 奥术 / 骨刺刀 / 技能附法 / 洛洛6维共享装备严格按面板攻击力 live_panel_a 结算（不吃离线 skill_factor 与条件攻倍率！）
+                            extra_arts_r = op[27] + op[69] + (u_sp.skill_extra_arts_ratio if op[40] > 0.0 else 0.0)
                             if extra_arts_r > 0.0:
-                                extra_raw = hit_atk * extra_arts_r
+                                extra_raw = live_panel_a * extra_arts_r
                                 extra_a_dealt = max(extra_raw * 0.05, extra_raw * (1.0 - eff_res / 100.0))
                                 dmg += extra_a_dealt
                                 dealt_arts_amt += extra_a_dealt
-                            final_dmg = dmg * kj_mult * frag_m
+                            cond_dmg_m = _enemy_cond_dmg_mult(op, u_sp, en, ec_hit, er_hit)
+                            final_dmg = dmg * kj_mult * cond_dmg_m * frag_m
 
                             # 6 卡西米尔(攻击力 55% 真伤) + 天马之耀(攻击力 30% 真伤) + 玛恩纳技能期范围内卡西米尔攻击附带10%/11%玛恩纳攻击力真伤（严格按面板攻击力 live_panel_a，严禁叠乘 skill_factor！）
                             extra_true = 0.0
                             if kaz_6_true_now:
                                 extra_true += live_panel_a * KAZIMIERZ_6_TRUE_RATIO * frag_m
-                            if u_sp.extra_true_ratio > 0.0:
-                                extra_true += live_panel_a * u_sp.extra_true_ratio * frag_m
+                            if u_sp.extra_true_ratio > 0.0 or op[70] > 0.0:
+                                extra_true += live_panel_a * (u_sp.extra_true_ratio + op[70]) * frag_m
                             if u_sp.is_kazimierz:
                                 for op_ml in ops:
                                     if op_ml[17] <= 0.0 and op_ml[40] > 0.0 and op_ml[34].mlynar_true_aura_ratio > 0.0:
                                         if (ec_hit, er_hit) in op_ml[44]:
-                                            ml_p, _ = _op_live_atks(op_ml, 1.0)
+                                            ml_p, _ = _op_live_atks(op_ml)
                                             extra_true += ml_p * op_ml[34].mlynar_true_aura_ratio * frag_m
                             if extra_true > 0.0:
                                 final_dmg += extra_true
@@ -3301,21 +3748,29 @@ def simulate_wave_combat(
 
                             en[7] -= final_dmg
                             total_dealt += final_dmg
+                            _apply_arcane_res_shred(en)
+                            if en[7] <= 0.0:
+                                _on_enemy_killed(en, killer_idx=oi)
+                                continue
 
-                            # 命中后结算：6炎20%元素损伤 / 灼燃重锤 / 6叙拉古(基础隐匿3%真伤恐惧 vs 裁度30%异常) / 3&6伊比利亚DOT+减速+弹射 / 战栗&电流重锤 / 寒冻&眩晕
+                            # 命中后结算：6炎20%随机5槽元素损伤 / 灼燃重锤 / 6叙拉古 / 3&6伊比利亚DOT+减速+弹射（不回弹自身！）
                             if en[7] > 0.0:
-                                elem_add = 0.0
                                 if yan_stage >= 2 and u_sp.is_yan:
-                                    elem_add += live_panel_a * 0.20
+                                    _apply_elem_damage(en, live_panel_a * 0.20, ec_hit, er_hit, elem_kind=-1)
+                                burn_add = 0.0
                                 if u_sp.elem_buildup_ratio > 0.0:
-                                    elem_add += live_panel_a * u_sp.elem_buildup_ratio
+                                    burn_add += live_panel_a * u_sp.elem_buildup_ratio
                                 if u_sp.victoria_burn_ratio > 0.0 and dealt_arts_amt > 0.0:
-                                    elem_add += dealt_arts_amt * u_sp.victoria_burn_ratio
-                                if elem_add > 0.0:
-                                    _apply_elem_damage(en, elem_add, ec_hit, er_hit)
+                                    burn_add += dealt_arts_amt * u_sp.victoria_burn_ratio
+                                if burn_add > 0.0 and en[7] > 0.0:
+                                    _apply_elem_damage(en, burn_add, ec_hit, er_hit, elem_kind=0)
+                                if en[7] <= 0.0:
+                                    _on_enemy_killed(en, killer_idx=oi)
+                                    continue
                             if en[7] > 0.0 and siracusa_stage >= 2 and u_sp.is_siracusa:
                                 if band_siracusa_6:
-                                    if sim_rng.random() < SIRACUSA_6_BAND_PROB:
+                                    if t >= op[65] - 1e-9 and sim_rng.random() < SIRACUSA_6_BAND_PROB:
+                                        op[65] = t + SIRACUSA_6_BAND_CD
                                         en[27] = min(3, en[27] + 1)
                                         en[28] = max(en[28], sira_status_dur)
                                 elif (t - op[47]) <= sira_fear_window and sim_rng.random() < 0.03:
@@ -3333,26 +3788,31 @@ def simulate_wave_combat(
                                     if iberia_stage >= 2:
                                         en[32] = min(20, en[32] + 1)
                                 if iberia_stage >= 2 and sim_rng.random() < 0.20:
+                                    # 官方 V3_1_1 6 伊比利亚弹射：bondeffect_iberia range_radius=1.7，严格排除目标自身并随机弹射 1 名敌人
                                     bounce_raw = live_panel_a * 3.0
-                                    iberia_bounces += 1
-                                    bounced_one = False
-                                    for en_b in active_enemies:
-                                        if en_b is en or en_b[7] <= 0.0:
-                                            continue
-                                        if (en_b[5] - en[5]) ** 2 + (en_b[6] - en[6]) ** 2 <= 2.1 ** 2:
-                                            ec_b, er_b = int(math.floor(en_b[5])), int(math.floor(en_b[6]))
-                                            _, r_sb, frag_b = _enemy_debuffs(ec_b, er_b, en_b)
-                                            eff_res_b = max(0.0, (en_b[0].res - r_sb) * (1.0 - op[26]))
-                                            en_b[7] -= max(bounce_raw * 0.05, bounce_raw * (1.0 - eff_res_b / 100.0)) * frag_b
-                                            bounced_one = True
-                                            break
-                                    if (not bounced_one) and en[7] > 0.0:
-                                        en[7] -= max(bounce_raw * 0.05, bounce_raw * (1.0 - eff_res / 100.0)) * frag_m
+                                    bounce_cands = [
+                                        en_b
+                                        for en_b in active_enemies
+                                        if en_b is not en
+                                        and en_b[7] > 0.0
+                                        and (en_b[5] - en[5]) ** 2 + (en_b[6] - en[6]) ** 2 <= IBERIA_6_BOUNCE_RADIUS ** 2
+                                    ]
+                                    if bounce_cands:
+                                        en_b = sim_rng.choice(bounce_cands) if len(bounce_cands) > 1 else bounce_cands[0]
+                                        ec_b, er_b = int(math.floor(en_b[5])), int(math.floor(en_b[6]))
+                                        _, r_sb, frag_b = _enemy_debuffs(ec_b, er_b, en_b)
+                                        eff_res_b = _calc_eff_res(en_b[0].res, r_sb, en_b[35], op[26])
+                                        en_b[7] -= max(bounce_raw * 0.05, bounce_raw * (1.0 - eff_res_b / 100.0)) * frag_b
+                                        _apply_arcane_res_shred(en_b)
+                                        iberia_bounces += 1
+                                        if en_b[7] <= 0.0:
+                                            _on_enemy_killed(en_b, killer_idx=oi)
                             if en[7] > 0.0:
                                 if u_sp.victoria_tremor_prob > 0.0 and u_sp.is_melee and sim_rng.random() < u_sp.victoria_tremor_prob:
                                     en[8] = max(en[8], 2.0)
                                 if u_sp.victoria_elec_prob > 0.0 and sim_rng.random() < u_sp.victoria_elec_prob:
                                     en[8] = max(en[8], 1.2)
+                                    en[39] = max(en[39], 3.0)
                                 if u_sp.decel_slow_dur > 0.0:
                                     en[21] = max(en[21], u_sp.decel_slow_dur)
                                 if mizuki_indices and live_aegir_lay > 0:
@@ -3378,6 +3838,9 @@ def simulate_wave_combat(
                         if total_dealt > 0.0:
                             if op[40] > 0.0 and u_sp.skill_lifesteal > 0.0 and not op[15]:
                                 op[6] = min(op[5], op[6] + total_dealt * u_sp.skill_lifesteal)
+                            atk_life_r = u_sp.equip_lifesteal + op[72]
+                            if atk_life_r > 0.0 and not op[15]:
+                                op[6] = min(op[5], op[6] + total_dealt * atk_life_r)
                             if op[40] > 0.0 and u_sp.skill_hit_heal_ratio > 0.0:
                                 # 瑕光『先贤化身』：技能期每次攻击治疗周围一名其他友方单位 70%/80% 攻击力生命
                                 best_ally_h = None
@@ -3578,4 +4041,126 @@ def simulate_wave_combat(
         boss_leaks=boss_leaks,
         boss_hp_total=boss_hp_total,
         boss_hp_remaining=boss_hp_remaining,
+        unit_direct_kills=tuple(direct_kill_counts),
+        siracusa_kills=siracusa_kills,
     )
+
+
+def search_lookahead_placement(
+    map_data: MapData,
+    units: list[CombatUnitSpec] | tuple[CombatUnitSpec, ...],
+    spawns: tuple[EnemySpawn, ...],
+    *,
+    seed_placement: PlacementSummary | None = None,
+    has_flying: bool = False,
+    combat_kwargs: dict[str, Any] | None = None,
+    n_trials: int = 20,
+    search_seed: int = 42,
+    combat_rng_seed: int = 12345,
+    locked_cells: set[tuple[int, int]] | None = None,
+) -> tuple[PlacementSummary, dict[str, Any]]:
+    """
+    战斗仿真前瞻摆位搜索器（Test-Time Compute & Expert Iteration 超人类摆位教师）：
+      - 候选池同时纳入神经网络/预设种子摆位与标准阵型（boss_push / blue_turtle / balanced），保证只优不劣；
+      - 其余预算做单干员移位 + 双干员换位局部爬山（严格尊重 locked_cells 不动锁格干员）；
+      - 命中 0 漏击杀 Boss 立即早停，典型耗时 0.1–0.35s。
+    """
+    if not units or not spawns:
+        base_pl = seed_placement or TacticalPlacer.place(map_data, list(units), posture="blue_turtle", has_flying=has_flying)
+        return base_pl, {"cleared": False, "dmg_ratio": 0.0, "hp_damage": 0, "evals_used": 0, "improved": False}
+
+    ckw = dict(combat_kwargs or {})
+    ckw["rng_seed"] = int(combat_rng_seed)
+    locked = set(locked_cells or ())
+
+    def _score_pl(pl: PlacementSummary) -> tuple[int, float, int]:
+        res = simulate_wave_combat(map_data, pl.placed, spawns, **ckw)
+        if res.boss_total > 0:
+            clr = 1 if (res.boss_leaks == 0 and res.boss_killed >= res.boss_total) else 0
+            dmg = max(0.0, min(1.0, 1.0 - float(res.boss_hp_remaining) / max(1.0, float(res.boss_hp_total))))
+        else:
+            clr = 1 if res.hp_damage <= 0 else 0
+            dmg = float(res.killed) / max(1, res.total_enemies)
+        return (clr, dmg, -int(res.hp_damage))
+
+    cands: list[PlacementSummary] = []
+    if seed_placement is not None and seed_placement.placed:
+        cands.append(seed_placement)
+    if not locked:
+        for pos in ("boss_push", "blue_turtle", "balanced"):
+            cands.append(TacticalPlacer.place(map_data, list(units), posture=pos, has_flying=has_flying))
+    elif not cands:
+        cands.append(TacticalPlacer.place(map_data, list(units), posture="boss_push", has_flying=has_flying))
+
+    best_pl = cands[0]
+    base_key = _score_pl(best_pl)
+    best_key = base_key
+    evals_used = 1
+    for pl in cands[1:]:
+        if evals_used >= max(1, int(n_trials)):
+            break
+        key = _score_pl(pl)
+        evals_used += 1
+        if key > best_key:
+            best_key = key
+            best_pl = pl
+
+    rng = random.Random(int(search_seed))
+    all_tiles = list(map_data.tiles.values())
+    budget = max(1, int(n_trials))
+    while evals_used < budget:
+        if best_key[0] == 1 and best_key[2] == 0:
+            break
+        placed_list = list(best_pl.placed)
+        movable = [i for i, p in enumerate(placed_list) if (p.col, p.row) not in locked]
+        if not movable:
+            break
+        if len(movable) >= 2 and rng.random() >= 0.60:
+            i, j = rng.sample(movable, 2)
+            pi, pj = placed_list[i], placed_list[j]
+            ti = map_data.tiles.get((pi.col, pi.row))
+            tj = map_data.tiles.get((pj.col, pj.row))
+            if ti is None or tj is None or not (can_place_unit_on_tile(pi.unit, tj) and can_place_unit_on_tile(pj.unit, ti)):
+                evals_used += 1
+                continue
+            others = [p for k, p in enumerate(placed_list) if k not in (i, j)]
+            npi = TacticalPlacer.place_unit_at_cell(map_data, pi.unit, tj.col, tj.row, others, has_flying=has_flying)
+            if npi is None:
+                evals_used += 1
+                continue
+            npj = TacticalPlacer.place_unit_at_cell(map_data, pj.unit, ti.col, ti.row, others + [npi], has_flying=has_flying)
+            if npj is None:
+                evals_used += 1
+                continue
+            placed_list[i] = npi
+            placed_list[j] = npj
+        else:
+            idx = rng.choice(movable)
+            pu = placed_list[idx]
+            occ = {(p.col, p.row) for j, p in enumerate(placed_list) if j != idx}
+            legals = [t for t in all_tiles if (t.col, t.row) not in occ and can_place_unit_on_tile(pu.unit, t)]
+            if not legals:
+                evals_used += 1
+                continue
+            nt = rng.choice(legals)
+            others = [p for j, p in enumerate(placed_list) if j != idx]
+            new_pu = TacticalPlacer.place_unit_at_cell(map_data, pu.unit, nt.col, nt.row, others, has_flying=has_flying)
+            if new_pu is None:
+                evals_used += 1
+                continue
+            placed_list[idx] = new_pu
+
+        cand_pl = TacticalPlacer.summarize_placements(map_data, placed_list)
+        key = _score_pl(cand_pl)
+        evals_used += 1
+        if key > best_key:
+            best_key = key
+            best_pl = cand_pl
+
+    return best_pl, {
+        "cleared": bool(best_key[0] == 1),
+        "dmg_ratio": round(float(best_key[1]), 4),
+        "hp_damage": int(-best_key[2]),
+        "evals_used": evals_used,
+        "improved": bool(best_key > base_key),
+    }

@@ -52,6 +52,9 @@ desktop.ini
 
 # 大体积 ONNX 模型与 OCR 权重（请从 GitHub Release v7.0-2.8.01 下载并解压到仓库根目录）
 *.onnx
+*.chunkpart
+/stronghold_maa/models/staging_*/
+/stronghold_maa/models/coop_backup_*/
 
 # 运行时调试截图、日志、记忆快照与本地个人预设
 /stronghold_maa/debug/

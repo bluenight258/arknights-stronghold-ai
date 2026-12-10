@@ -46,6 +46,8 @@ from env import (
     StrongholdRLEnv,
     V7_NUM_ACTIONS,
     V7_OBS_DIM,
+    V8_NUM_ACTIONS,
+    V8_OBS_DIM,
     normalize_faction_name,
 )
 from teacher import TeacherPolicy
@@ -358,17 +360,22 @@ def main() -> None:
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     ckpt = torch.load(args.checkpoint, map_location=device, weights_only=False)
+    meta = ckpt.get("meta") or {}
     model = StrongholdActorCritic(
         obs_dim=int(ckpt["obs_dim"]),
         num_actions=int(ckpt["num_actions"]),
         hidden_dim=int(ckpt.get("hidden_dim", 384)),
         num_blocks=int(ckpt.get("num_blocks", 4)),
+        use_hl_gauss_value=bool(ckpt.get("use_hl_gauss_value", meta.get("use_hl_gauss_value", False))),
+        hl_num_bins=int(ckpt.get("hl_num_bins", meta.get("hl_num_bins", 51))),
+        use_aux_heads=bool(ckpt.get("use_aux_heads", meta.get("use_aux_heads", False))),
+        use_simba_norm=bool(ckpt.get("use_simba_norm", meta.get("use_simba_norm", False))),
     ).to(device)
     model.load_state_dict(ckpt["model_state"])
     model.eval()
     teacher = TeacherPolicy()
-    meta = ckpt.get("meta") or {}
-    is_v7 = int(ckpt["obs_dim"]) == V7_OBS_DIM and int(ckpt["num_actions"]) == V7_NUM_ACTIONS
+    is_v8 = int(ckpt["obs_dim"]) == V8_OBS_DIM and int(ckpt["num_actions"]) == V8_NUM_ACTIONS
+    is_v7 = is_v8 or (int(ckpt["obs_dim"]) == V7_OBS_DIM and int(ckpt["num_actions"]) == V7_NUM_ACTIONS)
     focus_fac = normalize_faction_name(meta.get("focus_faction"))
     excl_facs = tuple(
         x for x in (normalize_faction_name(s) for s in (meta.get("exclude_factions") or ())) if x
@@ -388,11 +395,13 @@ def main() -> None:
         stage2_focus_weight=s2_weight,
         greedy_stack_mode=bool(meta.get("greedy_stack_mode", False)),
         enable_tile_placement=is_v7,
+        enable_v8_obs=is_v8,
         force_strategy=force_strat,
         force_strategy_prob=force_prob,
         upgrade_elite_gate=bool(meta.get("upgrade_elite_gate", False)),
         pure_outcome_reward=pure_outcome,
         stack_boss_reward=bool(meta.get("stack_boss_reward", False)),
+        smooth_boss_reward=bool(meta.get("smooth_boss_reward", False)),
     )
 
     rl_stats: list[dict[str, Any]] = []
