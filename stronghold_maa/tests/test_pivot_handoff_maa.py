@@ -205,7 +205,7 @@ class TestPivotHandoffMaa(unittest.TestCase):
             self.assertEqual(br._pivot_round, 5)
             self.assertIsNotNone(br.session)
             self.assertTrue(br.is_v7_tile_model)
-            self.assertEqual(br.model_obs_dim, V7_OBS_DIM)
+            self.assertIn(br.model_obs_dim, (V7_OBS_DIM, 2119))
             self.assertEqual(br.model_num_actions, V7_NUM_ACTIONS)
             self.assertIsNotNone(br.model_loaded_path)
             self.assertEqual(br.model_loaded_path.name, expected_fname)

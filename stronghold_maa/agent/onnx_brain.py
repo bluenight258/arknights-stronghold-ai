@@ -1830,6 +1830,180 @@ class OnnxStrongholdBrain:
                 return True
         return False
 
+    def sync_verified_board_cell(
+        self,
+        *,
+        old_name: str = "",
+        new_name: str = "",
+        elite: bool | None = None,
+        equips: list[str] | None = None,
+        bounce_to_bench: bool = False,
+    ) -> bool:
+        """
+        根据回合末实机点格详情核验结果，将影子环境的场上/整备阵容纠正为真实状态：
+          - 名字一致：仅按实测补齐精锐态与装备；
+          - 实测为空 (old_name -> "")：从 env.board 移除误记干员（部署/换人弹回时优先放回 env.bench 保留总数）；
+          - 名字不符或撤移未生效 (old_name -> new_name)：移出旧误记干员，优先从 env.bench 迁出真实干员上场，
+            无匹配时按图鉴补建，全程尊重手动 board 锁定。
+        """
+        if "board" in self._override_locked_fields:
+            return False
+        old_nm = str(old_name or "").strip()
+        new_nm = str(new_name or "").strip()
+
+        def _apply_verified_attrs(unit: UnitInst) -> None:
+            if elite is not None:
+                unit.elite = bool(elite)
+            if equips and not unit.equips:
+                for eq_raw in equips:
+                    eq_obj = self._parse_equip_item(eq_raw)
+                    if eq_obj is not None and len(unit.equips) < MAX_EQUIPS_PER_UNIT:
+                        unit.equips.append(eq_obj)
+
+        # 1) 干员名一致：同步精锐与装备属性
+        if old_nm and new_nm and old_nm == new_nm:
+            matches = [u for u in self.env.board if u.spec.name == new_nm]
+            if not matches:
+                return False
+            target = matches[0]
+            _apply_verified_attrs(target)
+            return True
+
+        changed = False
+        removed_from_board = False
+        # 2) 先移出误记的旧场上干员
+        if old_nm:
+            old_matches = [u for u in self.env.board if u.spec.name == old_nm]
+            if old_matches:
+                old_u = min(old_matches, key=lambda u: 1 if u.elite else 0)
+                self.env.board.remove(old_u)
+                removed_from_board = True
+                changed = True
+                if bounce_to_bench and len(self.env.bench) < BENCH_CAPACITY:
+                    self.env.bench.append(old_u)
+                else:
+                    for eq_u in old_u.equips:
+                        if len(self.env.equip_bag) < EQUIP_BAG_CAPACITY:
+                            self.env.equip_bag.append(eq_u)
+
+        # 3) 补上实测真实的场上干员（优先从整备区迁出，保持总持卡数守恒）
+        if new_nm:
+            bench_matches = [u for u in self.env.bench if u.spec.name == new_nm]
+            if bench_matches:
+                if elite is not None:
+                    picked = min(bench_matches, key=lambda u: 0 if bool(u.elite) == bool(elite) else 1)
+                else:
+                    picked = min(bench_matches, key=lambda u: 1 if u.elite else 0)
+                self.env.bench.remove(picked)
+                _apply_verified_attrs(picked)
+                self.env.board.append(picked)
+                changed = True
+            else:
+                spec = self.env.catalog.operators.get(new_nm)
+                can_add = removed_from_board or (len(self.env.board) < max(1, int(self.env.deploy_cap)))
+                if spec is not None and can_add:
+                    new_u = UnitInst(spec=spec, elite=bool(elite) if elite is not None else False)
+                    _apply_verified_attrs(new_u)
+                    self.env.board.append(new_u)
+                    changed = True
+                elif new_nm:
+                    existing = [u for u in self.env.board if u.spec.name == new_nm]
+                    if existing:
+                        _apply_verified_attrs(existing[0])
+                        changed = True
+        return changed
+
+    def reconcile_shadow_board_from_live(
+        self,
+        board_unit_records: dict[tuple[int, int], str],
+        board_unit_meta: dict[tuple[int, int], dict[str, Any]] | None = None,
+    ) -> bool:
+        """
+        将影子环境的 env.board / env.bench 与实机已确认站位（board_unit_records）逐名对齐：
+          - 防止 env._auto_select_roster() 把实机仍在整备区未拖上场的干员虚记为「已在场」，导致影子站位与实机严重脱节；
+          - 保留既有精锐态与装备属性，未上场的影子干员退回 env.bench（受 BENCH_CAPACITY 上限保护）；
+          - 若用户已手动锁定 board，则不覆盖。
+        """
+        if "board" in self._override_locked_fields or not board_unit_records:
+            return False
+        meta_map = board_unit_meta or {}
+        live_entries: list[tuple[tuple[int, int], str, dict[str, Any]]] = []
+        for cell, raw_nm in sorted(board_unit_records.items()):
+            nm = str(raw_nm or "").strip()
+            if not nm or nm not in self.env.catalog.operators:
+                continue
+            live_entries.append((cell, nm, dict(meta_map.get(cell) or {})))
+        if not live_entries:
+            return False
+
+        pool_board = list(self.env.board)
+        pool_bench = list(self.env.bench)
+        new_board: list[UnitInst] = []
+        placed_units: list[PlacedUnit] = []
+
+        def _pop_match(pool: list[UnitInst], name: str, want_elite: bool | None) -> UnitInst | None:
+            cands = [i for i, u in enumerate(pool) if u.spec.name == name]
+            if not cands:
+                return None
+            if want_elite is not None:
+                cands.sort(key=lambda idx: 0 if bool(pool[idx].elite) == bool(want_elite) else 1)
+            return pool.pop(cands[0])
+
+        for (col, row), nm, meta in live_entries:
+            want_elite = meta.get("elite") if isinstance(meta.get("elite"), bool) else None
+            u = _pop_match(pool_board, nm, want_elite)
+            if u is None:
+                u = _pop_match(pool_bench, nm, want_elite)
+            if u is None:
+                spec = self.env.catalog.operators[nm]
+                u = UnitInst(spec=spec, elite=bool(want_elite) if want_elite is not None else False)
+            elif want_elite is not None:
+                u.elite = bool(want_elite)
+            raw_eqs = meta.get("equips") or []
+            if raw_eqs and not u.equips:
+                for eq_raw in raw_eqs:
+                    eq_obj = self._parse_equip_item(eq_raw)
+                    if eq_obj is not None and len(u.equips) < MAX_EQUIPS_PER_UNIT:
+                        u.equips.append(eq_obj)
+            new_board.append(u)
+            tile = self.env.map_data.tiles.get((col, row))
+            if tile is not None:
+                facing = str(meta.get("facing") or "right").strip().lower()
+                if facing not in FACINGS:
+                    facing = "right"
+                cs = u.to_combat_spec()
+                atk_cells = compute_attack_cells(col, row, cs.range_offsets, facing)
+                sk_atk_cells = (
+                    compute_attack_cells(col, row, cs.skill_range_offsets, facing)
+                    if cs.skill_range_offsets
+                    else frozenset()
+                )
+                placed_units.append(
+                    PlacedUnit(
+                        unit=cs,
+                        col=col,
+                        row=row,
+                        facing=facing,
+                        is_high=tile.is_high,
+                        attack_cells=atk_cells,
+                        is_sealed_ground=tile.is_sealed_ground,
+                        special_terrain=tile.special_terrain,
+                        skill_attack_cells=sk_atk_cells,
+                    )
+                )
+
+        # 原先在 env.board 但实机并未在场的干员，安全放回 env.bench 保留所有权
+        rem_bench = list(pool_bench)
+        for leftover in pool_board:
+            if len(rem_bench) < BENCH_CAPACITY:
+                rem_bench.append(leftover)
+
+        self.env.board = new_board
+        self.env.bench = rem_bench
+        if placed_units:
+            self.env.last_placement = TacticalPlacer.summarize_placements(self.env.map_data, placed_units)
+        return True
+
     def predict_action(self) -> tuple[int, float]:
         """返回 (最优合法动作 ID, 策略置信度/价值参考)；本回合被封锁升本时临时屏蔽升本动作。"""
         if self.upgrade_blocked_round == self.env.round_num:
@@ -2352,6 +2526,21 @@ class OnnxStrongholdBrain:
             else:
                 valid = np.flatnonzero(mask)
                 act = int(valid[0]) if len(valid) > 0 else ACT_END_BALANCED
+        # 晋升免费三选一强兜底：绝不允许在还有 0 金晋级卡可领时跳过或结束回合！
+        if self.env.in_promo_shop and not (ACT_BUY_START <= act < ACT_BUY_START + SHOP_SLOTS):
+            legal_promo = [
+                ACT_BUY_START + s
+                for s in range(SHOP_SLOTS)
+                if (ACT_BUY_START + s) < mask.shape[0]
+                and bool(mask[ACT_BUY_START + s])
+                and s < len(self.env.shop)
+                and (not self.env.shop[s].bought)
+            ]
+            if legal_promo:
+                act = max(
+                    legal_promo,
+                    key=lambda a: (int(self.env.shop[a - ACT_BUY_START].tier), float(logits[0][a])),
+                )
         # 动态转型接力过渡期防误卖护栏（锁定后前 2 回合拦截误卖核心锚点/唯一同阵营卡）
         if self.pivot_mode is not None and self._pivot_locked_faction is not None and self._pivot_round is not None:
             g_act, was_guarded, g_reason = self._apply_pivot_sell_guard(act, mask, masked_logits)

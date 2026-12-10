@@ -68,6 +68,7 @@ class DetailPanelReading:
     raw_text: str = ""
     elite: int | None = None
     equips: list[str] = field(default_factory=list)
+    panel_opened: bool | None = None
 
 
 @dataclass
@@ -1122,6 +1123,12 @@ class StrongholdVision:
             ready_boxes = self._run_ocr(context, img, self.geo.roi_ready_button(w, h))
             r_txt = "".join(b.text.replace(" ", "") for b in ready_boxes)
             if "请选择奖励" in r_txt or "择奖励" in r_txt or "选择奖励" in r_txt:
+                # 严防误劫持休整期底部 0 金晋升三选一：实机三合一触发晋级奖励时顶栏仍为「休息一下」且底部商店展开，
+                # 仅右上角按钮变为「请选择奖励」，此时属于 in_promo_pick 商店选牌而非居中战术决策弹窗！
+                banner_boxes = self._run_ocr(context, img, self.geo.roi_top_banner(w, h))
+                b_txt = "".join(b.text.replace(" ", "") for b in banner_boxes)
+                if ("休息" in b_txt or "休整" in b_txt) or self.is_shop_expanded(context, img):
+                    return None
                 kind = "tactical_reward"
                 title = r_txt[:24]
 
@@ -1594,7 +1601,10 @@ class StrongholdVision:
                 raw_text=joined_all[:120],
                 elite=elite,
                 equips=equips,
+                panel_opened=True,
             )
+        has_visual_frame = bool(img.size > 0 and (int(img.max()) - int(img.min())) >= 8)
+        inferred_opened: bool | None = True if (panel_open or (diff_roi is not None)) else (False if has_visual_frame else None)
         return DetailPanelReading(
             name=None,
             kind=eff_expected_kind,
@@ -1603,6 +1613,7 @@ class StrongholdVision:
             raw_text=joined_all[:120],
             elite=None,
             equips=[],
+            panel_opened=inferred_opened,
         )
 
     def read_ban_screen(self, context: Any, image: np.ndarray) -> tuple[bool, set[str], set[str]]:
@@ -1957,13 +1968,49 @@ class StrongholdVision:
         return self._crop_rect(img, self.geo.roi_shop_display(w, h, k))
 
     def is_sell_overlay_visible(self, context: Any, image: np.ndarray) -> bool:
-        """检测右下角是否正显示「拖拽至此售出」（代表当前干员仍卡在选朝向/拖拽选中态，此时不能点右下角当展开商店）。"""
+        """
+        检测当前是否停留在选朝向轮盘或干员详情/出售遮罩（此时绝不能点右下角当展开商店）：
+          1. 零 OCR 毫秒级检查左侧干员详情蓝血条（选朝向菱形与误点整备干员详情/出售态均会亮起）；
+          2. 检查右下角是否显示「拖拽至此售出」；
+          3. 检查棋盘中上部是否出现选朝向提示「拖回中心区域取消」或「出售」浮钮。
+        """
         img = _normalize_bgr_uint8(image)
-        if img is None or (context is None and self._custom_ocr_fn is None):
+        if img is None:
+            return False
+        if self.has_detail_panel(img):
+            return True
+        if context is None and self._custom_ocr_fn is None:
             return False
         h, w = img.shape[:2]
         col_boxes = self._run_ocr(context, img, self.geo.roi_collapse_label(w, h))
-        return any(("售出" in b.text or "拖拽" in b.text) for b in col_boxes)
+        if any(("售出" in b.text or "拖拽" in b.text) for b in col_boxes):
+            return True
+        vx, vy, vw, vh = self.geo.resolve_viewport(w, h)
+        mid_roi = PixelRect(vx + int(vw * 0.22), vy + int(vh * 0.24), int(vw * 0.46), int(vh * 0.34))
+        mid_boxes = self._run_ocr(context, img, mid_roi)
+        mid_txt = "".join(b.text.replace(" ", "") for b in mid_boxes)
+        return any(tok in mid_txt for tok in ("拖回中心", "区域取消", "拖拽至此售出"))
+
+    def read_ready_confirm_dialog(self, context: Any, image: np.ndarray) -> PixelPoint | None:
+        """
+        检测点击「准备就绪」后是否弹出剩余资金二次确认框（「确认准备吗？剩余资金将在离开休整期时清空」），
+        若命中则返回右侧「确认」按钮像素坐标，否则返回 None。
+        """
+        img = _normalize_bgr_uint8(image)
+        if img is None or (context is None and self._custom_ocr_fn is None):
+            return None
+        h, w = img.shape[:2]
+        vx, vy, vw, vh = self.geo.resolve_viewport(w, h)
+        dlg_roi = PixelRect(vx + int(vw * 0.22), vy + int(vh * 0.40), int(vw * 0.56), int(vh * 0.34))
+        boxes = self._run_ocr(context, img, dlg_roi)
+        joined = "".join(b.text.replace(" ", "") for b in boxes)
+        if not any(tok in joined for tok in ("确认准备", "离开休整期", "剩余资金将")):
+            return None
+        for b in boxes:
+            txt = b.text.replace(" ", "").strip()
+            if b.cx >= (vx + vw * 0.48) and re.fullmatch(r"[✓✔√vV]?确认|确定", txt):
+                return PixelPoint(int(round(b.cx)), int(round(b.cy)))
+        return PixelPoint(vx + int(round(vw * 0.62)), vy + int(round(vh * 0.65)))
 
     @staticmethod
     def _is_no_more_placeholder(text: str) -> bool:
@@ -2565,6 +2612,10 @@ class StrongholdVision:
         if "取消" in ready_txt or "已就绪" in ready_txt:
             st.is_ready = True
             st.is_rest_phase = True
+        elif "选择奖励" in ready_txt or "择奖励" in ready_txt:
+            st.is_ready = False
+            st.is_rest_phase = True
+            st.in_promo_pick = True
         elif "就绪" in ready_txt or "准备" in ready_txt:
             st.is_ready = False
             st.is_rest_phase = True
@@ -2757,10 +2808,10 @@ class StrongholdVision:
             if st.upgrade_pending and not level_from_max_tag and st.level is not None and st.level > 1:
                 st.level -= 1
 
-            # 收集卡片顶部价格带（y ∈ [0.69h, 0.83h]）的纯数字 0..8
+            # 收集卡片顶部价格带（y ∈ [0.69h, 0.87h]）的纯数字 0..8（覆盖 0 金晋级卡右上角金圈 0）
             price_boxes: list[tuple[float, float, int]] = []
             for b in strip_boxes:
-                if h * 0.69 <= b.cy <= h * 0.83:
+                if h * 0.69 <= b.cy <= h * 0.87:
                     p_val = _parse_first_int(b.text.strip())
                     if p_val is not None and 0 <= p_val <= 8 and len(b.text.strip()) <= 2:
                         price_boxes.append((b.cx, b.cy, p_val))
@@ -2808,18 +2859,23 @@ class StrongholdVision:
                         deduped_cards[-1] = item_mc
                 else:
                     deduped_cards.append(item_mc)
-            # 实机三合一免费三选一结构化检测：真实游戏弹窗不含“晋升/特招”标题，而是左 3 格显示 `no more` 空位 + 右 3 格为无标价同阶纯干员卡！
+            # 实机三合一免费三选一结构化检测：兼容无标价(None)与显式 0 金圆圈(0)，且放宽横坐标阈值至 0.36w 覆盖左移布局！
             if not st.in_promo_pick and 1 <= len(deduped_cards) <= 3:
-                all_ops_right_unpriced = all(
-                    ckind == "operator" and cp is None and cx >= w * 0.45
+                all_ops_right_free_or_unpriced = all(
+                    ckind == "operator" and (cp is None or cp == 0) and cx >= w * 0.36
                     for cx, _cy, _cname, ckind, cp, _conf in deduped_cards
                 )
-                if all_ops_right_unpriced:
+                if all_ops_right_free_or_unpriced:
                     card_tiers = {
                         self.matcher.op_tiers.get(cname, 0)
                         for _cx, _cy, cname, _ckind, _cp, _conf in deduped_cards
                     }
                     single_promo_tier = next(iter(card_tiers)) if len(card_tiers) == 1 else 0
+                    zero_price_cnt = sum(1 for _cx, _cy, _cn, _ck, cp, _cf in deduped_cards if cp == 0)
+                    has_high_zero = any(
+                        cp == 0 and self.matcher.op_tiers.get(cn, 0) >= 2
+                        for _cx, _cy, cn, _ck, cp, _cf in deduped_cards
+                    )
                     # 统计左侧空槽水印 `no more` 的独立横坐标簇数（排除单个误检）
                     left_nm_xs: list[float] = []
                     for b in strip_boxes:
@@ -2834,10 +2890,51 @@ class StrongholdVision:
                     above_level = bool(
                         st.level is not None and single_promo_tier >= 2 and single_promo_tier > int(st.level)
                     )
-                    # 强证据 A：全部为高于当前本数的同阶无标价干员（如 4 本出 5 阶）；
-                    # 强证据 B：左侧出现 >=2 处 `no more` 空槽 + 右侧为 2–3 名同阶（>=2 阶）无标价纯干员（覆盖 6 本碰 6 阶或 4 本碰低阶）
-                    if above_level or (has_left_no_more and len(deduped_cards) >= 2 and single_promo_tier >= 2):
+                    # 强证据 A：全部为高于当前本数的同阶无标价/0金干员；
+                    # 强证据 B：左侧出现 >=2 处 `no more` 空槽 + 右侧为 2–3 名同阶（>=2 阶）无标价/0金纯干员；
+                    # 强证据 D：显式读出 >=2 张 0 金干员卡，或存在 >=2 阶的 0 金干员卡（正常商店 2 阶及以上干员绝无 0 金！）
+                    if (
+                        above_level
+                        or (has_left_no_more and len(deduped_cards) >= 2 and single_promo_tier >= 2)
+                        or zero_price_cnt >= 2
+                        or (has_high_zero and len(card_tiers) == 1)
+                    ):
                         st.in_promo_pick = True
+            if st.in_promo_pick and not deduped_cards:
+                # 兜底：右上角「请选择奖励」已确认处于 0 金晋级三选一但 OCR 漏扫卡名时，按实机三卡中心位构造可点槽位防白扔！
+                vx_p, vy_p, vw_p, vh_p = self.geo.resolve_viewport(w, h)
+                for idx_fb, nx_fb in enumerate((0.54, 0.66, 0.78)):
+                    slot_fb = 3 + idx_fb
+                    tap_fb = (vx_p + int(round(vw_p * nx_fb)), vy_p + int(round(vh_p * 0.86)))
+                    p_rect_fb = PixelRect(
+                        max(0, tap_fb[0] - int(105 * s_ui)),
+                        max(0, tap_fb[1] - int(125 * s_ui)),
+                        max(1, int(210 * s_ui)),
+                        max(1, int(250 * s_ui)),
+                    )
+                    norm_fb = p_rect_fb.to_norm_rect(w, h)
+                    st.shop_cards[slot_fb] = ShopSlotReading(
+                        slot=slot_fb,
+                        name="",
+                        kind="operator",
+                        bought=False,
+                        tap_point=tap_fb,
+                        price=0,
+                        confidence=0.0,
+                        norm_rect=norm_fb,
+                        uncertain=True,
+                        inspect_status="uninspected",
+                    )
+                    st.shop_slot_visuals[slot_fb] = {
+                        "slot": slot_fb,
+                        "name": "",
+                        "kind": "operator",
+                        "confidence": 0.0,
+                        "uncertain": True,
+                        "inspect_status": "uninspected",
+                        "norm_rect": norm_fb,
+                    }
+                    st.uncertain_shop_slots.append(slot_fb)
             if st.in_promo_pick and deduped_cards:
                 for idx_p, (cx, cy, cname, ckind, _cp, conf) in enumerate(deduped_cards[:3]):
                     tap_pt = (int(round(cx)), max(int(h * 0.50), int(round(cy - h * 0.055))))

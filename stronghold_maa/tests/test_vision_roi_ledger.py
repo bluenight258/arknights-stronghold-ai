@@ -470,6 +470,291 @@ class TestControllerLedgerAndPruning(unittest.TestCase):
         self.assertEqual(self.ctrl.match_map_id, "m04")
         self.assertEqual(set_calls, ["m11", "m04"])
 
+    def test_post_turn_operated_board_cell_verify_and_sync(self) -> None:
+        from agent.onnx_brain import OnnxStrongholdBrain
+        from env import UnitInst
+
+        actor = SimpleNamespace(dry_run=False, w=1280, h=720, _sleep=lambda _ms: None)
+        brain = OnnxStrongholdBrain(brain_mode="rule", data_dir=resolve_data_dir())
+        brain.env.board.clear()
+        brain.env.bench.clear()
+        cat = brain.env.catalog.operators
+        op_names = list(cat.keys())
+        op_a, op_b, op_c = op_names[0], op_names[1], op_names[2]
+        brain.env.board.append(UnitInst(spec=cat[op_a], elite=False))
+        brain.env.board.append(UnitInst(spec=cat[op_b], elite=False))
+        brain.env.bench.append(UnitInst(spec=cat[op_c], elite=False))
+
+        # 场上 (0,1) 为早回合已确认且本回合未操作格 -> 绝不应被重复点击
+        self.ctrl.occupied_board_cells = {(0, 1), (2, 1), (3, 1)}
+        self.ctrl.board_unit_records = {(0, 1): op_a, (2, 1): op_b, (3, 1): op_a}
+        self.ctrl._set_board_unit_meta((0, 1), op_a, uncertain=False, inspect_status="confirmed")
+        self.ctrl._set_board_unit_meta((2, 1), op_b, uncertain=False, inspect_status="none")
+        self.ctrl._set_board_unit_meta((3, 1), op_a, uncertain=False, inspect_status="none")
+
+        # 仅登记本回合有操作记忆的 4 个格位：(2,1) 名字不符、(3,1) 实机空位(连空2次)、(1,1) 撤移失败、(4,2) 撤移成功
+        self.ctrl._mark_board_cell_operated((2, 1), op_b, op_kind="deploy", round_num=3)
+        self.ctrl._mark_board_cell_operated((3, 1), op_a, op_kind="deploy", round_num=3)
+        self.ctrl._mark_board_cell_operated((1, 1), "", op_kind="vacate", round_num=3)
+        self.ctrl._mark_board_cell_operated((4, 2), "", op_kind="vacate", round_num=3)
+
+        clicked_labels: list[str] = []
+
+        def fake_inspect(_ctx, _ctrl, _actor, _pt, **kw):
+            lbl = str(kw.get("label") or "")
+            clicked_labels.append(lbl)
+            if "(2,1)" in lbl:
+                return DetailPanelReading(name=op_c, kind="operator", confidence=0.96, elite=1, panel_opened=True)
+            if "(3,1)" in lbl:
+                return DetailPanelReading(name=None, kind="operator", confidence=0.0, panel_opened=False)
+            if "(1,1)" in lbl:
+                return DetailPanelReading(name=op_a, kind="operator", confidence=0.93, elite=0, panel_opened=True)
+            if "(4,2)" in lbl:
+                return DetailPanelReading(name=None, kind="operator", confidence=0.0, panel_opened=False)
+            raise AssertionError(f"不应点击未操作格位: {lbl}")
+
+        self.ctrl.inspect_point_via_detail = fake_inspect  # type: ignore[method-assign]
+        st = self.ctrl._verify_operated_board_cells(
+            None,
+            None,
+            actor,
+            None,
+            shop_expanded=True,
+            round_num=3,
+            brain=brain,
+            remaining_deploy=None,
+            allow_fallback_last_rem=False,
+        )
+        # (0,1) 未被点击；(3,1) 因 panel_opened=False 复点 1 次，共 5 次点击
+        self.assertFalse(any("(0,1)" in x for x in clicked_labels))
+        self.assertEqual(len(clicked_labels), 5)
+        self.assertEqual(st, {"checked": 4, "matched": 1, "corrected": 1, "emptied": 1, "restored": 1, "uncertain": 0})
+        self.assertEqual(self.ctrl._pending_board_verify, {})
+        # (2,1) 纠偏为 op_c★；(3,1) 清空；(1,1) 恢复 op_a；(4,2) 保持清空
+        self.assertEqual(self.ctrl.board_unit_records.get((2, 1)), op_c)
+        self.assertTrue(self.ctrl.board_unit_meta[(2, 1)]["elite"])
+        self.assertNotIn((3, 1), self.ctrl.board_unit_records)
+        self.assertNotIn((3, 1), self.ctrl.occupied_board_cells)
+        self.assertEqual(self.ctrl.board_unit_records.get((1, 1)), op_a)
+        self.assertNotIn((4, 2), self.ctrl.occupied_board_cells)
+        # 影子大脑同步：op_c 上场，op_b 退回整备，op_a 仍在场（(3,1)退整备 + (1,1)恢复上场）
+        board_names = [u.spec.name for u in brain.env.board]
+        bench_names = [u.spec.name for u in brain.env.bench]
+        self.assertIn(op_c, board_names)
+        self.assertIn(op_b, bench_names)
+        self.assertIn(op_a, board_names)
+
+        # 2) OCR 识别失误但面板确有弹出 (panel_opened=True, name=None) -> 保留占位并标疑，绝不误删
+        self.ctrl.occupied_board_cells.add((5, 1))
+        self.ctrl.board_unit_records[(5, 1)] = op_b
+        self.ctrl._mark_board_cell_operated((5, 1), op_b, op_kind="deploy", round_num=4)
+        self.ctrl.inspect_point_via_detail = (  # type: ignore[method-assign]
+            lambda *_a, **_kw: DetailPanelReading(name=None, kind="operator", confidence=0.0, panel_opened=True)
+        )
+        st2 = self.ctrl._verify_operated_board_cells(
+            None, None, actor, None, shop_expanded=True, round_num=4, brain=brain, allow_fallback_last_rem=False
+        )
+        self.assertEqual(st2["uncertain"], 1)
+        self.assertIn((5, 1), self.ctrl.board_unit_records)
+        self.assertEqual(self.ctrl.board_unit_meta[(5, 1)]["inspect_status"], "failed")
+
+        # 3) 首次空点但复点命中真干员 -> 保留并确认一致
+        retry_calls = {"n": 0}
+
+        def fake_retry_hit(*_a, **_kw):
+            retry_calls["n"] += 1
+            if retry_calls["n"] == 1:
+                return DetailPanelReading(name=None, kind="operator", confidence=0.0, panel_opened=False)
+            return DetailPanelReading(name=op_b, kind="operator", confidence=0.94, elite=0, panel_opened=True)
+
+        self.ctrl._mark_board_cell_operated((5, 1), op_b, op_kind="swap", round_num=5)
+        self.ctrl.inspect_point_via_detail = fake_retry_hit  # type: ignore[method-assign]
+        st3 = self.ctrl._verify_operated_board_cells(
+            None, None, actor, None, shop_expanded=True, round_num=5, brain=brain, allow_fallback_last_rem=False
+        )
+        self.assertEqual(retry_calls["n"], 2)
+        self.assertEqual(st3["matched"], 1)
+        self.assertEqual(self.ctrl.board_unit_meta[(5, 1)]["inspect_status"], "confirmed")
+
+        # 4) 保护护栏：dry_run / 关闭点击查名 / board 锁定 均跳过点击；reset_match_state 清空待核队列
+        self.ctrl._mark_board_cell_operated((2, 2), op_a, op_kind="deploy", round_num=6)
+        dry_actor = SimpleNamespace(dry_run=True, w=1280, h=720)
+        self.assertEqual(
+            self.ctrl._verify_operated_board_cells(None, None, dry_actor, None, shop_expanded=True, round_num=6)["checked"],
+            0,
+        )
+        self.ctrl._write_manual_control({**self.ctrl.DEFAULT_MANUAL_CONTROL, "click_inspect_uncertain": False})
+        self.assertEqual(
+            self.ctrl._verify_operated_board_cells(None, None, actor, None, shop_expanded=True, round_num=6)["checked"],
+            0,
+        )
+        self.ctrl._write_manual_control({**self.ctrl.DEFAULT_MANUAL_CONTROL, "click_inspect_uncertain": True})
+        self.ctrl._override_locked_fields.add("board")
+        self.assertEqual(
+            self.ctrl._verify_operated_board_cells(None, None, actor, None, shop_expanded=True, round_num=6)["checked"],
+            0,
+        )
+        self.assertEqual(self.ctrl._pending_board_verify, {})
+        self.ctrl._override_locked_fields.discard("board")
+
+        # 5) 场上双副本三合一自动登记 merge_keep / merge_vacate，reset_match_state 自动清空
+        self.ctrl.occupied_board_cells = {(1, 1), (2, 2)}
+        self.ctrl.board_unit_records = {(1, 1): "幽灵鲨", (2, 2): "幽灵鲨"}
+        self.ctrl.board_unit_meta.clear()
+        self.ctrl._set_board_unit_meta((1, 1), "幽灵鲨", elite=False)
+        self.ctrl._set_board_unit_meta((2, 2), "幽灵鲨", elite=False)
+        self.assertTrue(self.ctrl._reconcile_operator_merge_on_buy("幽灵鲨"))
+        self.assertEqual(self.ctrl._pending_board_verify[(1, 1)]["op_kind"], "merge_keep")
+        self.assertEqual(self.ctrl._pending_board_verify[(2, 2)]["op_kind"], "merge_vacate")
+        self.ctrl.reset_match_state()
+        self.assertEqual(self.ctrl._pending_board_verify, {})
+
+    def test_promo_reward_not_hijacked_and_zero_price_detected(self) -> None:
+        from agent.vision import OcrBox, StrongholdVision
+
+        blank = np.zeros((720, 1280, 3), dtype=np.uint8)
+        geo = self.ctrl.geo
+
+        # 1) 复现 22-47-47 实机场景：顶栏「休息一下」+ 右上「请选择奖励」+ 底部 3 张 0 金 4 阶卡
+        def fake_ocr_promo(_img, rect):
+            if rect.y == 0 and rect.x >= 300:
+                return [OcrBox("回合 9 休息一下", 440, 20, 240, 30)]
+            if rect.x >= 1000 and rect.y <= 100:
+                return [OcrBox("请选择奖励", 1090, 90, 130, 32)]
+            if rect.y >= 480 and rect.x >= 1000:
+                return [OcrBox("收起", 1160, 620, 60, 26)]
+            if rect.y >= 480:
+                return [
+                    OcrBox("0", 720, 560, 24, 24),
+                    OcrBox("霍尔海雅", 640, 660, 100, 24),
+                    OcrBox("0", 880, 560, 24, 24),
+                    OcrBox("山", 800, 660, 60, 24),
+                    OcrBox("0", 1030, 560, 24, 24),
+                    OcrBox("白铁", 960, 660, 80, 24),
+                ]
+            return []
+
+        vis = StrongholdVision(geo, resolve_data_dir(), ocr_fn=fake_ocr_promo)
+        # 绝不能被 read_reward_decision_screen 误劫持为居中弹窗
+        self.assertIsNone(vis.read_reward_decision_screen(None, blank))
+        st = vis.read_state(None, blank, read_shop=True)
+        self.assertTrue(st.is_rest_phase)
+        self.assertFalse(st.is_ready)
+        self.assertTrue(st.in_promo_pick)
+        self.assertEqual(len(st.shop_cards), 3)
+        self.assertTrue(all(c.price == 0 for c in st.shop_cards.values()))
+
+        # 2) 「请选择奖励」退场变成「准备就绪」，但底部仍留着 3 张 0 金 4 阶卡 -> 强证据 D 仍锁 in_promo_pick=True
+        def fake_ocr_zero_cards(_img, rect):
+            if rect.y == 0 and rect.x >= 300:
+                return [OcrBox("回合 9 休息一下", 440, 20, 240, 30)]
+            if rect.x >= 1000 and rect.y <= 100:
+                return [OcrBox("准备就绪", 1090, 90, 130, 32)]
+            if rect.y >= 480 and rect.x >= 1000:
+                return [OcrBox("收起", 1160, 620, 60, 26)]
+            if rect.y >= 480:
+                return [
+                    OcrBox("0", 720, 560, 24, 24),
+                    OcrBox("霍尔海雅", 640, 660, 100, 24),
+                    OcrBox("0", 880, 560, 24, 24),
+                    OcrBox("山", 800, 660, 60, 24),
+                    OcrBox("0", 1030, 560, 24, 24),
+                    OcrBox("白铁", 960, 660, 80, 24),
+                ]
+            return []
+
+        vis2 = StrongholdVision(geo, resolve_data_dir(), ocr_fn=fake_ocr_zero_cards)
+        st2 = vis2.read_state(None, blank, read_shop=True)
+        self.assertTrue(st2.in_promo_pick)
+        self.assertEqual(len(st2.shop_cards), 3)
+
+        # 3) 右上角「请选择奖励」存在但 OCR 漏扫卡名 -> 构造 3 个 0 金兜底可点卡位 (3, 4, 5)
+        def fake_ocr_promo_empty(_img, rect):
+            if rect.y == 0 and rect.x >= 300:
+                return [OcrBox("回合 9 休息一下", 440, 20, 240, 30)]
+            if rect.x >= 1000 and rect.y <= 100:
+                return [OcrBox("请选择奖励", 1090, 90, 130, 32)]
+            if rect.y >= 480 and rect.x >= 1000:
+                return [OcrBox("收起", 1160, 620, 60, 26)]
+            return []
+
+        vis3 = StrongholdVision(geo, resolve_data_dir(), ocr_fn=fake_ocr_promo_empty)
+        st3 = vis3.read_state(None, blank, read_shop=True)
+        self.assertTrue(st3.in_promo_pick)
+        self.assertEqual(sorted(st3.shop_cards.keys()), [3, 4, 5])
+        self.assertTrue(all(c.price == 0 and c.tap_point is not None for c in st3.shop_cards.values()))
+
+    def test_overlay_detection_and_ready_confirm_dialog(self) -> None:
+        from agent.vision import OcrBox, StrongholdVision
+
+        geo = self.ctrl.geo
+        # 1) 左侧干员详情蓝血条触发 is_sell_overlay_visible（零 OCR）
+        img_hp = np.zeros((720, 1280, 3), dtype=np.uint8)
+        hp_roi = geo.roi_detail_hp_bar(1280, 720)
+        y_mid = hp_roi.y + hp_roi.h // 2
+        img_hp[y_mid - 2 : y_mid + 3, hp_roi.x + 10 : hp_roi.x + 320] = (230, 140, 20)
+        vis_no_ocr = StrongholdVision(geo, resolve_data_dir())
+        self.assertTrue(vis_no_ocr.is_sell_overlay_visible(None, img_hp))
+        self.assertFalse(vis_no_ocr.is_sell_overlay_visible(None, np.zeros((720, 1280, 3), dtype=np.uint8)))
+
+        # 2) 中央「拖回中心区域取消」触发选朝向遮罩检测
+        def fake_ocr_aim(_img, rect):
+            if rect.y < 300:
+                return [OcrBox("拖回中心区域取消", 360, 230, 180, 28)]
+            return []
+
+        vis_aim = StrongholdVision(geo, resolve_data_dir(), ocr_fn=fake_ocr_aim)
+        self.assertTrue(vis_aim.is_sell_overlay_visible(None, np.zeros((720, 1280, 3), dtype=np.uint8)))
+
+        # 3) 「确认准备吗？剩余资金将在离开休整期时清空」二次确认弹窗定位右侧确认按钮
+        def fake_ocr_ready_dlg(_img, _rect):
+            return [
+                OcrBox("确认准备吗？", 540, 360, 180, 30),
+                OcrBox("剩余资金将在离开休整期时清空", 460, 400, 340, 26),
+                OcrBox("取消", 420, 460, 70, 28),
+                OcrBox("确认", 780, 460, 70, 28),
+            ]
+
+        vis_dlg = StrongholdVision(geo, resolve_data_dir(), ocr_fn=fake_ocr_ready_dlg)
+        pt_ok = vis_dlg.read_ready_confirm_dialog(None, np.zeros((720, 1280, 3), dtype=np.uint8))
+        self.assertIsNotNone(pt_ok)
+        self.assertEqual((pt_ok.x, pt_ok.y), (815, 474))
+
+        # 4) read_detail_panel 在全黑废帧上返回 panel_opened=None（防误删），在正常纹理静态画面上返回 False
+        rd_black = vis_no_ocr.read_detail_panel(None, np.zeros((720, 1280, 3), dtype=np.uint8))
+        self.assertIsNone(rd_black.panel_opened)
+        textured = np.full((720, 1280, 3), 40, dtype=np.uint8)
+        textured[100:200, 100:200] = 180
+        rd_empty_board = vis_no_ocr.read_detail_panel(None, textured, before_image=textured.copy())
+        self.assertIs(rd_empty_board.panel_opened, False)
+
+    def test_reconcile_shadow_board_from_live_aligns_board_and_bench(self) -> None:
+        from agent.onnx_brain import OnnxStrongholdBrain
+        from env import UnitInst
+
+        brain = OnnxStrongholdBrain(brain_mode="rule", data_dir=resolve_data_dir())
+        brain.env.board.clear()
+        brain.env.bench.clear()
+        cat = brain.env.catalog.operators
+        ops = list(cat.keys())[:4]
+        for nm in ops:
+            brain.env.board.append(UnitInst(spec=cat[nm], elite=False))
+
+        # 实机场上仅落位 ops[0]★，其余 3 人实际仍在整备区
+        changed = brain.reconcile_shadow_board_from_live(
+            {(3, 3): ops[0]},
+            {(3, 3): {"name": ops[0], "elite": True, "facing": "left", "equips": []}},
+        )
+        self.assertTrue(changed)
+        self.assertEqual([u.spec.name for u in brain.env.board], [ops[0]])
+        self.assertTrue(brain.env.board[0].elite)
+        self.assertEqual(sorted(u.spec.name for u in brain.env.bench), sorted(ops[1:]))
+
+        # board 锁定时禁止覆盖
+        brain._override_locked_fields.add("board")
+        self.assertFalse(brain.reconcile_shadow_board_from_live({(1, 1): ops[1]}, {}))
+        self.assertEqual([u.spec.name for u in brain.env.board], [ops[0]])
+
 
 class TestWebUiRoiEndpoints(unittest.TestCase):
     def test_roi_config_http_get_post_reset(self) -> None:

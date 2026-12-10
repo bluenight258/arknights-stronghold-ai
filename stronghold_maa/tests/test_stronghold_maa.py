@@ -634,7 +634,7 @@ class StrongholdMaaTests(unittest.TestCase):
             v[0] for v in EXTRA_ACTIVE_STRATEGIES.values()
         }
         expected_curated_models = {
-            "generalist_v7_2801.onnx": "全阵营自主择阵·V7(2.8.01)",
+            "generalist_v7_2801.onnx": "全阵营自主择阵·V8(2.8.01)",
             "ursus_v7_2801.onnx": "大乌萨斯·V7(2.8.01)",
             "sargon_v7_2801.onnx": "大萨尔贡·V7(2.8.01)",
             "kazimierz_v7_2801.onnx": "大卡西米尔·V7(2.8.01)",
@@ -736,11 +736,13 @@ class StrongholdMaaTests(unittest.TestCase):
         gen_path = real_models_dir / "generalist_v7_2801.onnx"
         if gen_path.is_file():
             self.assertEqual(meta["models"][0]["name"], "generalist_v7_2801.onnx")
-            self.assertEqual(meta["models"][0]["display_name"], "全阵营自主择阵·V7(2.8.01)")
-            self.assertEqual((meta["models"][0]["obs_dim"], meta["models"][0]["num_actions"]), (1227, 56))
+            self.assertEqual(meta["models"][0]["display_name"], "全阵营自主择阵·V8(2.8.01)")
+            self.assertIn(meta["models"][0]["obs_dim"], (1227, 2119))
+            self.assertEqual(meta["models"][0]["num_actions"], 56)
             gen_br = OnnxStrongholdBrain(brain_mode="onnx", model_path=gen_path, data_dir=self.data_dir)
             self.assertTrue(gen_br.is_v7_tile_model)
-            self.assertEqual((gen_br.model_obs_dim, gen_br.model_num_actions), (1227, 56))
+            self.assertIn(gen_br.model_obs_dim, (1227, 2119))
+            self.assertEqual(gen_br.model_num_actions, 56)
             act_gen, _ = gen_br.predict_action()
             self.assertTrue(0 <= act_gen < 28)
             self.assertIsInstance(gen_br.plan_board_deployment("blue_turtle"), tuple)
@@ -5366,7 +5368,8 @@ class StrongholdMaaTests(unittest.TestCase):
                 ["models/coop/yan_v7_sb.onnx", "models/coop/ursus_v7_sb.onnx"],
             )
             self.assertEqual(meta["coop_models"][0]["category"], "coop")
-            self.assertEqual(meta["coop_models"][0]["metrics"]["r15_eval"], "60.0%")
+            self.assertEqual(meta["coop_models"][0]["metrics"]["best_upd"], "w22-u300")
+            self.assertEqual(meta["coop_models"][0]["metrics"]["r15_dmg"], "37.5%")
             self.assertEqual(wctrl._model_display_label("models/coop/yan_v7_sb.onnx"), "大炎·联机叠层Boss")
 
             # 严格白名单与目录穿越防护
