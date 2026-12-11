@@ -2,7 +2,7 @@
 ===============================================================================
 卫戍协议 61 官方策略头像特征库构建脚本（build_strategy_portraits.py）
 ===============================================================================
-将 StrongholdAssistant 中的 61 个官方策略头像（band_*.webp，96x96 RGBA）
+将 third_party/StrongholdAssistant 中的 61 个官方策略头像（band_*.webp，96x96 RGBA）
 合成至游戏选策页暗青底色后缩放为 32x32 BGR 数组，打包为单个轻量 .npz 文件
 （~110 KB，零运行时 WebP 解码依赖，支持动态裁切掩码以识别滚动半截行）。
 """
@@ -60,7 +60,7 @@ def main() -> int:
     parser.add_argument(
         "--webp-dir",
         type=Path,
-        default=root / "StrongholdAssistant" / "src" / "ui" / "public" / "assets" / "data" / "strategies",
+        default=root / "third_party" / "StrongholdAssistant" / "src" / "ui" / "public" / "assets" / "data" / "strategies",
     )
     args = parser.parse_args()
     targets = [

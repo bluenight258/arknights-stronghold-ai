@@ -16,6 +16,7 @@ V3 核心升级（100% 联机终极模拟数值 + 飞行对空 + 官方 4 种特
 
 from __future__ import annotations
 
+import copy
 import json
 import math
 import random
@@ -274,6 +275,48 @@ def hp_loss_tier_multiplier(hp_before: int) -> float:
     if hp_val >= 10:
         return 1.0
     return 4.0
+
+
+def compute_signed_hp_penalty(
+    vhp_before: int,
+    eff_hp_damage: int,
+    *,
+    is_bonus_round: bool = False,
+    max_penalty_dmg: int | None = None,
+) -> float:
+    """
+    锁 1 血练后期 + 虚拟负血持续惩罚（按每 1 点真实扣血分段累计）：
+      - 常规回合 / R14：
+          * vhp > 20       : -0.04 / 点（保留轻度策略卖血发育空间）
+          * 10 < vhp <= 20 : -0.10 / 点
+          * 0 < vhp <= 10  : -0.22 / 点
+          * 首次跌穿 0 血  : 额外 -4.00 虚拟暴毙重罚（仅跨 0 瞬间触发一次）
+          * vhp <= 0 区间  : -0.38 / 点（血量继续变为负数并持续重罚，防止锁 1 血后摆烂）
+      - R15 隐秘核心奖励回合（is_bonus_round=True）：
+          * R14 打通即官方正式通关，R15 不触发首次暴毙重罚，仅作轻度守线提醒（-0.05/点，封顶 -1.5）。
+    """
+    dmg = max(0, int(eff_hp_damage))
+    if dmg <= 0:
+        return 0.0
+    if is_bonus_round:
+        return -min(1.5, 0.05 * float(dmg))
+    vhp_after_true = int(vhp_before) - dmg
+    dmg_counted = min(dmg, int(max_penalty_dmg)) if (max_penalty_dmg is not None and max_penalty_dmg > 0) else dmg
+    pen = 0.0
+    cur = int(vhp_before)
+    for _ in range(dmg_counted):
+        if cur > 20:
+            pen -= 0.04
+        elif cur > 10:
+            pen -= 0.10
+        elif cur > 0:
+            pen -= 0.22
+        else:
+            pen -= 0.38
+        cur -= 1
+    if vhp_before > 0 and vhp_after_true <= 0:
+        pen -= 4.0
+    return pen
 
 # 官方 24 件转职纹章装备 -> 额外盟约映射（100% 对齐 data/covenants.json 与 codex_extra.json）
 TRANSFORM_EQUIP_COVENANT: dict[str, str] = {
@@ -545,14 +588,29 @@ class GameCatalog:
     """一次性加载全部官方真实数据（干员+范围+装备效果+地图+敌人波次+回合收入），进程内单例缓存。"""
 
     _CACHE: dict[str, "GameCatalog"] = {}
+    _MODE_CACHE: dict[tuple[str, str], "GameCatalog"] = {}
 
     @classmethod
-    def load(cls, data_dir: str | Path | None = None) -> "GameCatalog":
+    def load(
+        cls,
+        data_dir: str | Path | None = None,
+        *,
+        difficulty_mode: str = "mode_multi_abyss",
+    ) -> "GameCatalog":
         resolved = cls._resolve_dir(data_dir)
         key = str(resolved.resolve())
         if key not in cls._CACHE:
             cls._CACHE[key] = cls(resolved)
-        return cls._CACHE[key]
+        base = cls._CACHE[key]
+        dm = str(difficulty_mode or "mode_multi_abyss").strip() or "mode_multi_abyss"
+        if dm == "mode_multi_abyss":
+            return base
+        mkey = (key, dm)
+        if mkey not in cls._MODE_CACHE:
+            cloned = copy.copy(base)
+            cloned.waves = WaveCatalog(resolved, difficulty_mode=dm)
+            cls._MODE_CACHE[mkey] = cloned
+        return cls._MODE_CACHE[mkey]
 
     @staticmethod
     def _resolve_dir(data_dir: str | Path | None) -> Path:
@@ -561,7 +619,7 @@ class GameCatalog:
             if (p / "operators.json").is_file():
                 return p
         here = Path(__file__).resolve().parent
-        for cand in (here / "data", here.parent / "StrongholdAssistant" / "data"):
+        for cand in (here / "data",):
             if (cand / "operators.json").is_file():
                 return cand
         raise FileNotFoundError("找不到卫戍协议 data/ 目录")
@@ -1071,8 +1129,12 @@ class StrongholdRLEnv:
         enable_v8_obs: bool = False,
         boss_hp_scale: float = 1.0,
         smooth_boss_reward: bool = False,
+        difficulty_mode: str = "mode_multi_abyss",
+        negative_hp_penalty: bool = False,
+        r14_primary_clear: bool = False,
     ):
-        self.catalog = GameCatalog.load(data_dir)
+        self.difficulty_mode: str = str(difficulty_mode or "mode_multi_abyss").strip() or "mode_multi_abyss"
+        self.catalog = GameCatalog.load(data_dir, difficulty_mode=self.difficulty_mode)
         self.rng = random.Random(seed)
         self.enable_v8_obs: bool = bool(enable_v8_obs)
         self.enable_tile_placement: bool = bool(enable_tile_placement or self.enable_v8_obs)
@@ -1080,6 +1142,8 @@ class StrongholdRLEnv:
         self.num_actions = V8_NUM_ACTIONS if self.enable_v8_obs else (V7_NUM_ACTIONS if self.enable_tile_placement else NUM_ACTIONS)
         self.boss_hp_scale: float = max(0.05, min(2.0, float(boss_hp_scale)))
         self.smooth_boss_reward: bool = bool(smooth_boss_reward)
+        self.negative_hp_penalty: bool = bool(negative_hp_penalty)
+        self.r14_primary_clear: bool = bool(r14_primary_clear)
         self._last_step_round_ended: bool = False
         self._last_step_wave_leaked: bool = False
         self._cached_dps_sig: Any = None
@@ -1115,6 +1179,7 @@ class StrongholdRLEnv:
         self.map_data: MapData = self.catalog.maps[self.catalog.map_ids[0]]
         self.round_num: int = 1
         self.hp: int = 30
+        self.virtual_hp: int = 30
         self.max_hp: int = 30
         self.strategy_id: str = ""
         self.in_strategy_pick: bool = True
@@ -1183,6 +1248,8 @@ class StrongholdRLEnv:
         self.total_ranged_deaths: int = 0
         self.total_hp_damage_taken: int = 0
         self.would_have_died: bool = False
+        self.died_by_r14: bool = False
+        self.real_r14_cleared: bool = False
         self.r14_boss_cleared: bool = False
         self.r15_boss_cleared: bool = False
         self.r14_boss_dmg_ratio: float = 0.0
@@ -1232,6 +1299,7 @@ class StrongholdRLEnv:
             self.strategy_candidates = self.rng.sample(non_forced, k=NUM_STRAT_CANDIDATES)
         self.max_hp = 26
         self.hp = self.max_hp
+        self.virtual_hp = self.max_hp
         self.money = self.catalog.round_income.get(1, 4)
         self.level = 1
         self.upgrade_cost = BASE_UPGRADE_COSTS[1]
@@ -1333,6 +1401,8 @@ class StrongholdRLEnv:
         self.total_ranged_deaths = 0
         self.total_hp_damage_taken = 0
         self.would_have_died = False
+        self.died_by_r14 = False
+        self.real_r14_cleared = False
         self.r14_boss_cleared = False
         self.r15_boss_cleared = False
         self.r14_boss_dmg_ratio = 0.0
@@ -4493,6 +4563,7 @@ class StrongholdRLEnv:
         meta = STRAT_META.get(sid)
         self.max_hp = meta[2] if meta else 26
         self.hp = self.max_hp
+        self.virtual_hp = self.max_hp
         # 优等生（Pith）：第 1 回合直接获得特殊【调和】干员 Pith（优等生）
         if sid == "band_pith" and "Pith（优等生）" in self.catalog.operators:
             self._add_operator(self.catalog.operators["Pith（优等生）"])
@@ -5905,22 +5976,36 @@ class StrongholdRLEnv:
             #       * hp_before < 10：4x（-0.32/HP，红线保血惩罚压过叠层收益）
             #   - 叠层权重下调为 0.020（单波封顶 1.45），且终局叠层奖受 Boss 实战击杀门控！
             kill_ratio = float(result.killed) / max(1, result.total_enemies)
+            vhp_before = int(self.virtual_hp)
             if eff_hp_damage > 0:
                 self.total_leaks += result.leaks
-                if hp_before - eff_hp_damage <= 0:
+                self.virtual_hp = vhp_before - eff_hp_damage
+                if self.virtual_hp <= 0 or (hp_before - eff_hp_damage <= 0):
                     self.would_have_died = True
+                    if self.round_num <= BOSS_ROUND_START:
+                        self.died_by_r14 = True
                 if self.round_num < TOTAL_ROUNDS:
                     self.hp = max(1, hp_before - eff_hp_damage)
                 else:
                     self.hp = max(0, hp_before - eff_hp_damage)
-                tier_mult = hp_loss_tier_multiplier(hp_before)
-                if self.smooth_boss_reward and tier_mult > 1.5:
-                    # 联机叠层防近视保血：温和收紧红线倍率（4x -> 1.5x），避免 R1–R13 方差淹没 R15 Boss 战
-                    tier_mult = 1.5
-                hp_pen = -0.08 * tier_mult * float(eff_hp_damage)
+                if self.negative_hp_penalty:
+                    hp_pen = compute_signed_hp_penalty(
+                        vhp_before,
+                        eff_hp_damage,
+                        is_bonus_round=bool(self.r14_primary_clear and self.round_num >= TOTAL_ROUNDS),
+                        max_penalty_dmg=(10 if self.round_num == BOSS_ROUND_START else None),
+                    )
+                else:
+                    tier_mult = hp_loss_tier_multiplier(hp_before)
+                    if self.smooth_boss_reward and tier_mult > 1.5:
+                        # 联机叠层防近视保血：温和收紧红线倍率（4x -> 1.5x），避免 R1–R13 方差淹没 R15 Boss 战
+                        tier_mult = 1.5
+                    hp_pen = -0.08 * tier_mult * float(eff_hp_damage)
                 leak_term = hp_pen + 0.18 * kill_ratio
             else:
                 leak_term = 0.22 if self.round_num < 14 else 0.0
+            if self.round_num == BOSS_ROUND_START:
+                self.real_r14_cleared = bool(self.r14_boss_cleared and (not self.died_by_r14) and self.virtual_hp > 0)
 
             round_layer_rew = (
                 min(0.85, weighted_layer_gain * 0.012)
@@ -5962,9 +6047,20 @@ class StrongholdRLEnv:
                         round_reward += 0.08 * self.stage2_focus_weight
                     elif f_cnt_sb == 3:
                         round_reward += 0.04 * self.stage2_focus_weight
-            # R14 最终攻势 Boss 考核奖（打死 +10.0，未打死按削血比例给平滑梯度）
+            # R14 最终攻势 Boss 考核奖：r14_primary_clear 时打过 R14 即官方正式通关（含真存活额外奖），否则沿用旧版 R15 主导口径
             if self.round_num == 14:
-                if self.r14_boss_cleared:
+                if self.r14_primary_clear:
+                    d_r14 = max(0.0, min(1.0, float(self.r14_boss_dmg_ratio)))
+                    prog_r14 = -4.0 + 6.0 * min(d_r14, 0.5) + 12.0 * max(0.0, d_r14 - 0.5)
+                    r14_kill_bonus = 16.0 if self.r14_boss_cleared else 0.0
+                    r14_alive_bonus = 8.0 if self.real_r14_cleared else 0.0
+                    round_reward += (
+                        prog_r14
+                        + r14_kill_bonus
+                        + r14_alive_bonus
+                        + (0.25 if (self.r14_boss_cleared and eff_hp_damage <= 0) else 0.0)
+                    )
+                elif self.r14_boss_cleared:
                     round_reward += 10.0 + (0.25 if eff_hp_damage <= 0 else 0.0)
                 else:
                     round_reward += 4.5 * self.r14_boss_dmg_ratio - 2.5
@@ -6165,7 +6261,30 @@ class StrongholdRLEnv:
                         focus_clear_bonus = 1.5 + 1.0 * self.stage2_focus_weight
                     elif best_stage_sb == 1:
                         focus_clear_bonus = 0.8
-                if self.smooth_boss_reward:
+                if self.r14_primary_clear:
+                    # 官方单人规则：R14 最终攻势打过即正式通关，R15 隐秘核心为高额加赛奖励（不因 R15 未击杀倒扣正式通关成果）
+                    d_r14 = max(0.0, min(1.0, float(self.r14_boss_dmg_ratio)))
+                    d_r15 = max(0.0, min(1.0, float(self.r15_boss_dmg_ratio)))
+                    elite_eq_worn = sum(
+                        1
+                        for u_b in self.board
+                        for eq_b in u_b.equips
+                        if eq_b.elite or eq_b.spec.name == "天马之耀"
+                    )
+                    eq_gate = 1.0 if self.r14_boss_cleared else max(d_r14, d_r15)
+                    elite_eq_bonus = min(1.80, elite_eq_worn * 0.25) * eq_gate
+                    terminal_stack = raw_terminal_stack if self.r14_boss_cleared else (raw_terminal_stack * (0.35 * d_r14))
+                    perfect_both_bonus = (
+                        2.0 if (self.r15_boss_cleared and self.real_r14_cleared and self.virtual_hp > 0) else 0.0
+                    )
+                    terminal_boss = (
+                        4.0 * d_r15
+                        + (12.0 if self.r15_boss_cleared else 0.0)
+                        + perfect_both_bonus
+                        + (focus_clear_bonus if self.r14_boss_cleared else 0.0)
+                        + elite_eq_bonus
+                    )
+                elif self.smooth_boss_reward:
                     # V8 平滑凸进度 Boss 终局奖励：放大 50%–100% 冲斩斜率并缓解 +51.5 断崖
                     # Wave 22 防裸奔门控：场上已穿戴精锐/天马之耀装备按 R15 实际 Boss 削血比例兑现转化奖（绝不给杂装白刷分）
                     d_r15 = max(0.0, min(1.0, float(self.r15_boss_dmg_ratio)))
@@ -6901,15 +7020,22 @@ class StrongholdRLEnv:
             "map_id": self.map_data.map_id,
             "round": self.round_num,
             "hp": self.hp,
+            "virtual_hp": int(self.virtual_hp),
+            "died_by_r14": bool(self.died_by_r14),
+            "real_r14_cleared": bool(self.real_r14_cleared),
             "cleared": bool(
-                self.done
-                and self.round_num >= TOTAL_ROUNDS
-                and (
-                    self.r15_boss_cleared
-                    if (self.stack_boss_reward or self.last_combat.boss_total > 0)
-                    else True
+                (self.done and self.round_num >= BOSS_ROUND_START and self.real_r14_cleared)
+                if self.r14_primary_clear
+                else (
+                    self.done
+                    and self.round_num >= TOTAL_ROUNDS
+                    and (
+                        self.r15_boss_cleared
+                        if (self.stack_boss_reward or self.last_combat.boss_total > 0)
+                        else True
+                    )
+                    and (True if self.stack_boss_reward else self.hp > 0)
                 )
-                and (True if self.stack_boss_reward else self.hp > 0)
             ),
             "r14_boss_cleared": self.r14_boss_cleared,
             "r15_boss_cleared": self.r15_boss_cleared,

@@ -1,29 +1,55 @@
-# 《明日方舟·卫戍协议》V5 终极顶配·自主选策略 Entity Transformer AI（stronghold_rl_ai）
+# 《明日方舟·卫戍协议 V3_1_1》离线仿真与 V8/V7 强化学习训练工程（stronghold_rl_ai）
 
-本项目是基于官方真实游戏数据构建的**离线高速高保真强化学习训练工程**，采用「规则老师冷启动（Behavior Cloning）+ 带合法动作掩码的多核并行 PPO 强化学习」两阶段架构。
+本项目是基于 CN 2.8.01（`act3autochess@V3_1_1`）官方解包数据构建的**离线高速高保真仿真器与强化学习训练工程**，所有静态数据自包含在 [`data/`](data/) 目录内，零外部参考库依赖。
 
-## V5 终极顶配核心特性
-- **第 0 步自主开局选策略 + 15 大官方纯被动开局策略（`data/strategies.json`）**：
-  - 开局看完本局 5+5 Ban 阵营与随机地图后，由 AI 在 3 个候选策略中自主挑选 1 个（动作 `25..27`，仅 Turn 0 开放）。
-  - 完整实现 15 个纯被动策略（无拖拽主动指令）：众志合一(阿米娅)、坚不可摧(歌利亚)、利滚利(坎诺特)、统御号令(伊奥莱塔)、以己之长(陈)、全力熔铸(奥达)、外勤医疗(Touch)、优等生(Pith)、二重奏(复奏)、得闲饮茶(老鲤)、自发制造(洛洛)、沙洲梦魇(娜仁图亚)、雪域礼赠(休露丝)、业务指标(玛恩纳)、量体裁衣(裁度)。
-- **顶配 Entity Transformer 神经网络（~11M 参数 / ~43 MB）**：
-  - 将 335 维观测拆解为 33 枚语义实体 Token（全局/经济、Ban 位、地图与地形、波次预告、15 维已选策略、商店 6 卡、整备区 10 位、3 枚候选策略等），经 4 层 8 头 Pre-LN Multi-Head Self-Attention 深度交互，再由实体指针头与残差融合头联合输出 28 维严格掩码动作与价值估计。
-  - RTX 5090 高速训练，导出 `best.onnx` 后在普通 RTX 4060 / 笔记本上单步推理仍保持 `<1.5 ms`。
-- **多核并行采样引擎（`SubprocVecEnv`）**：
-  - `--env-workers 8 --num-envs 64` 多进程并发步进，显著提升采样吞吐与 5090 GPU 利用率。
-- **完整继承 V4 正统 26 盟约 + 联机终极模拟（`mode_multi_abyss`）**：
-  - 严格锁定 77 位官方真实叠层干员（杜绝非叠层盟约刷层），精准结算全 26 盟约逐单位加成；
-  - 全部 10 张官方地图 + 4 种特殊地形（红地板/蓝箭头/沼泽/隐匿）+ 全部 18 种飞行怪与严格对空判定 + 装备区二合一精锐装备。
+## 核心架构与特性
+- **官方 V3_1_1 / 2.8.01 全量仿真引擎（[`env.py`](env.py) + [`combat_sim.py`](combat_sim.py)）**：
+  - 支持单人高难（`mode_single_20`，通关判定 R14 终局 Boss、R15 隐秘核心为奖励波次）与联机终极模拟（`mode_multi_abyss` / 4 人叠层 Boss）；
+  - 完整对齐官方 10 核心 + 16 次要盟约、61 种策略（含 15 种纯被动 AI 可选策略）、217 名干员技能与召唤物档案（[`data/summons.json`](data/summons.json)）、70 种装备及精锐二合一、10 张官方地图与 4 种特殊地形。
+- **V8 96-Token Entity Transformer 架构（[`model.py`](model.py) + [`v8_algo.py`](v8_algo.py)）**：
+  - V8 观测 `2119` 维（96 枚语义实体 Token，前 `0..1227` 维与 V7 严格比特对齐，支持 V7 到 V8 无损热迁移），56 维严格掩码动作空间（开局选策 + 商店/经济/装备 + 28 格逐格选位）；
+  - 集成 Round-Level GAE、CRN 同种子分组降噪、Phase-Balanced 阶段权重、无偏 Symlog HL-Gauss 分布价值头、Adaptive Boss Curriculum、Elite Trajectory SIL 优先回放与锚点 KL 约束。
+- **规则专家、动态转型与多教师蒸馏管线**：
+  - [`rule_policy.py`](rule_policy.py) 与 [`teacher.py`](teacher.py)：高胜率 2.8.01 纯规则专家策略与行为克隆教师；
+  - [`pivot_policy.py`](pivot_policy.py) + [`eval_pivot_hybrid.py`](eval_pivot_hybrid.py)：基于发牌与 Ban 表的动态阵营转型与多专精接力评测；
+  - [`distill_teachers.py`](distill_teachers.py) + [`distill_pivot_generalist.py`](distill_pivot_generalist.py)：十阵营专精离线轨迹采集与全能通才蒸馏。
 
-## 快速使用（5090 训练机 `D:\stronghold_rl_ai`）
+## 目录结构
+```text
+stronghold_rl_ai/
+├── env.py                       # 卫戍协议 V3_1_1 强化学习环境与观测/动作编码
+├── combat_sim.py                # 官方地形 TacticalPlacer、局部前瞻搜索与波次战斗仿真器
+├── model.py                     # V7/V8 Entity Transformer 网络与 ONNX (opset 17) 导出
+├── v8_algo.py                   # Round-GAE、CRN、HL-Gauss、自适应课程与 SIL 精英回放
+├── rule_policy.py / teacher.py  # 2.8.01 纯规则专家策略与 Dream-BC 规则教师
+├── pivot_policy.py              # 动态转型与多专精接力决策器
+├── train.py                     # Dream-BC + 多进程并行 PPO 主训练入口
+├── dream_bc.py                  # 高分胜局筛选与行为克隆冷启动模块
+├── batch_train_factions.py      # 十阵营批量编排训练与 ONNX 导出
+├── distill_teachers.py          # 十专精教师离线蒸馏工具
+├── distill_pivot_generalist.py  # Pivot 通才混合蒸馏与微调管线
+├── eval_policy.py               # 单模型 / 规则对比评测脚本
+├── eval_pivot_hybrid.py         # Pivot 动态接力评测脚本
+├── replay_match.py              # 同种子 100 局复盘与逐回合战报生成
+├── export_onnx.py               # 离线 .pt 到 .onnx 转换脚本
+├── run_v8_ablation_5090.py      # V8 核心算法同种子 A/B 消融实验脚本
+├── data/                        # 自包含 2.8.01 官方静态数据（含 summons.json）
+├── SIMULATOR_RULES.md           # 模拟器规则核对文档
+├── test_env_and_model.py        # 仿真环境、规则与模型单元测试
+├── test_pivot_policy.py         # Pivot 转型决策单元测试
+└── test_v8_nextgen.py           # V8 观测、算法与消融契约单元测试
+```
 
-```bash
-# 1. 运行全部 8 项 V5 单元测试（含 PyTorch Entity Transformer 与 ONNX 导出校验）
-python -X utf8 test_env_and_model.py
+## 常用命令
 
-# 2. 启动 RTX 5090 V5 顶配通宵训练（1200 轮 / 1966 万步，输出到 runs/v5_strategy_attention）
-run_overnight_v5.bat
+```powershell
+# 1. 运行离线单元测试（无 PyTorch 环境自动跳过 Torch 专项并完成全量环境/算法校验）
+python -X utf8 -m unittest stronghold_rl_ai/test_env_and_model.py stronghold_rl_ai/test_pivot_policy.py stronghold_rl_ai/test_v8_nextgen.py -q
 
-# 3. 自动生成 100 局同种子对比、15 策略选用率/胜率与逐回合地图站位复盘
-python -X utf8 replay_match.py --checkpoint runs/v5_strategy_attention/checkpoints/best.pt --episodes 100 --out runs/v5_strategy_attention/replay_report.txt
+# 2. 在 GPU 训练机启动 V8 自主择阵单人 20 难 PPO 训练
+python -X utf8 stronghold_rl_ai/train.py --v8-obs --difficulty-mode mode_single_20 --stack-boss-reward --negative-hp-penalty --r14-primary-clear --out-dir runs/v8_solo20
+
+# 3. 批量训练十阵营专精或导出 ONNX
+python -X utf8 stronghold_rl_ai/batch_train_factions.py --help
+python -X utf8 stronghold_rl_ai/export_onnx.py --ckpt runs/<exp>/checkpoints/best.pt
 ```

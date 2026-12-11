@@ -356,9 +356,9 @@ from env import STRAT_META, V5_PASSIVE_STRATEGIES, GameCatalog  # noqa: E402
 MODEL_DISPLAY_CATALOG: dict[str, tuple[str, str, int, tuple[str, ...]]] = {
     "generalist_v7_2801.onnx": (
         "全阵营自主择阵·V8(2.8.01)",
-        "Wave 22 V8 96-Token 十专精蒸馏+PPO全能大脑（2119维/56动作 · 全随机5Ban通关2.0%反超10专精拼接 · R14 11.0% · 74%六核 · 0%封锁格）",
+        "V8 96-Token 单人20难精调@0800（2119维/56动作 · 负血重罚+R14主通关 · 200局真单人20难R14通关35.0% · 样本外81%进R14/29%通关反超十专精接力 · R15隐秘11.5% · 废金0.47）",
         -1,
-        ("众志合一(阿米娅)", "统御号令(伊奥莱塔)", "外勤医疗(Touch)", "量体裁衣(裁度)", "以己之长(陈)"),
+        ("二重奏(复奏)", "利滚利(坎诺特)", "统御号令(伊奥莱塔)", "众志合一(阿米娅)", "外勤医疗(Touch)"),
     ),
     "ursus_v7_2801.onnx": (
         "大乌萨斯·V7(2.8.01)",
@@ -820,11 +820,14 @@ class StrongholdWebController:
         self._roi_store = RoiConfigReader(self.roi_file)
         self._roi_geo: StrongholdGeometry | None = None
         self._jpeg_cache: tuple[int, int, int, bytes] | None = None
-        self._avatar_dirs: tuple[Path, ...] = (
+        avatar_cands: list[Path] = [
             self.root_dir / "data" / "operator_avatars",
             self.data_dir / "operator_avatars",
-            _WORKSPACE / "StrongholdAssistant" / "data" / "operator_avatars",
-        )
+        ]
+        env_avatar_dir = os.environ.get("STRONGHOLD_AVATAR_DIR", "").strip()
+        if env_avatar_dir:
+            avatar_cands.insert(0, Path(env_avatar_dir))
+        self._avatar_dirs: tuple[Path, ...] = tuple(avatar_cands)
         self._attached_controller: StrongholdAgentController | None = None
         self._shadow_controller: StrongholdAgentController | None = None
         self._shadow_last_written_mtime_ns: int = 0
@@ -1449,13 +1452,29 @@ class StrongholdWebController:
             return {"ok": False, "win32": [], "adb": [], "error": str(exc)}
 
     def append_log(self, level: str, text: str) -> None:
-        now = dt.datetime.now().strftime("%H:%M:%S")
+        now_dt = dt.datetime.now()
+        now = now_dt.strftime("%H:%M:%S")
         with self._lock:
             self._log_seq += 1
             self._logs.append({"seq": self._log_seq, "time": now, "level": level, "text": text})
             if len(self._logs) > 800:
                 self._logs = self._logs[-600:]
             self._parse_metrics_from_line(text)
+            try:
+                log_path = self.root_dir / "debug" / "agent_live.log"
+                log_path.parent.mkdir(parents=True, exist_ok=True)
+                stamp = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+                with log_path.open("a", encoding="utf-8") as lf:
+                    lf.write(f"[{stamp}][{level}] {text}\n")
+                # 滚动截断：超过 3 MB 时自动保留最新 1.5 MB，避免长期挂机占满硬盘
+                if log_path.stat().st_size > 3 * 1024 * 1024:
+                    tail_bytes = log_path.read_bytes()[-(1536 * 1024) :]
+                    nl = tail_bytes.find(b"\n")
+                    if nl >= 0:
+                        tail_bytes = tail_bytes[nl + 1 :]
+                    log_path.write_bytes(tail_bytes)
+            except Exception:
+                pass
 
     def _parse_metrics_from_line(self, line: str) -> None:
         m_step = re.search(r"\[Step\s+(\d+)\]\s+R(\S+)\s+钱=(\S+)\s+本=([^\s(]+).*?->\s+(.+)", line)
@@ -2084,6 +2103,7 @@ class StrongholdWebController:
                         "全阵营自主择阵(2.8.01)",
                         "generalist_v7_2801.onnx",
                         (
+                            "5090:D:/stronghold_rl_ai/runs/v8_v311_solo20_free_gen_u1000/checkpoints/upd_0800.onnx",
                             "5090:D:/stronghold_rl_ai/runs/v8_v311_pivot_generalist_w22/ppo_stage2/checkpoints/best.onnx",
                             "5090:D:/stronghold_rl_ai/runs/v7_2801_generalist/checkpoints/best.onnx",
                         ),

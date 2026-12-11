@@ -3,7 +3,7 @@
 《明日方舟·卫戍协议》V3 终极高保真地图战术站位与波次战斗仿真器（combat_sim.py）
 ===============================================================================
 
-100% 驱动自官方真实游戏数据（StrongholdAssistant/data/）：
+100% 驱动自官方真实游戏数据（stronghold_rl_ai/data/）：
   1. 全部 10 张官方地图（garrison_maps.json）：
      - 精确标注高台格（H）、封锁地面格（非路径安全地面格）、普通路径地面格（G/T）、红门（S）、蓝门（D）、障碍（X）；
      - 严格遵循卫戍协议规则：
@@ -728,11 +728,16 @@ class WaveCatalog:
         atk_m, hp_m, aspd_add, spd_m = self.round_buffs[b_idx]
 
         # 2.8.01 (V3_1_1) 官方独立 bloodPoint 血池（unaffectedByEnemyScale: true，不乘回合 hp_m！）
+        # 官方解包：终极模拟（mode_multi_abyss / ABYSS）全 16 名首领血量相对单人 20 难（mode_single_20）统一 1.50x
         rank = str(e.get("rank") or "NORMAL")
         bp_map = self.boss_blood_points.get(key)
-        bp_diff_key = _MODE_TO_BLOOD_KEY.get(self.difficulty_mode, "ABYSS")
-        if bp_map and bp_diff_key in bp_map:
+        bp_diff_key = _MODE_TO_BLOOD_KEY.get(self.difficulty_mode)
+        if bp_map and bp_diff_key and bp_diff_key in bp_map:
             hp = float(bp_map[bp_diff_key])
+        elif bp_map and self.difficulty_mode == "mode_single_20" and "ABYSS" in bp_map:
+            hp = float(round(float(bp_map["ABYSS"]) / ABYSS_V3_1_1_BOSS_HP_MULT))
+        elif bp_map and "ABYSS" in bp_map:
+            hp = float(bp_map["ABYSS"])
         else:
             boss_hp_scale = BOSS_V3_1_1_HP_SCALE.get(key, 1.0)
             if self.difficulty_mode == "mode_multi_abyss" and (key in BOSS_V3_1_1_HP_SCALE or rank == "BOSS"):

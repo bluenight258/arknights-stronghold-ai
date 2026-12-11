@@ -1,0 +1,393 @@
+{
+  "version": "2.8.01",
+  "note": "卫戍协议待部署区/场上干员召唤物名录（独立部署不消耗干员部署人数上限，不可出售换钱，占据棋盘格位）",
+  "summons": [
+    {
+      "name": "樱桃三号",
+      "owners": [
+        "渡桥"
+      ],
+      "position": "MELEE",
+      "baseBlock": 0,
+      "occupiesCell": true,
+      "ownerRangeOnly": true,
+      "preferNearOwner": true
+    },
+    {
+      "name": "狼群",
+      "owners": [
+        "伺夜"
+      ],
+      "position": "MELEE",
+      "baseBlock": 0,
+      "occupiesCell": true,
+      "ownerRangeOnly": true,
+      "preferNearOwner": true
+    },
+    {
+      "name": "全自动造型仪",
+      "owners": [
+        "罗比菈塔"
+      ],
+      "position": "ALL",
+      "baseBlock": 0,
+      "occupiesCell": true,
+      "ownerRangeOnly": false,
+      "preferNearOwner": false
+    },
+    {
+      "name": "爬行号·防护单元",
+      "owners": [
+        "凯瑟琳"
+      ],
+      "position": "ALL",
+      "baseBlock": 0,
+      "occupiesCell": true,
+      "ownerRangeOnly": false,
+      "preferNearOwner": true
+    },
+    {
+      "name": "纸偶",
+      "owners": [
+        "风丸"
+      ],
+      "position": "MELEE",
+      "baseBlock": 0,
+      "occupiesCell": true,
+      "ownerRangeOnly": false,
+      "preferNearOwner": false
+    },
+    {
+      "name": "旧日残影",
+      "owners": [
+        "黑键"
+      ],
+      "position": "ALL",
+      "baseBlock": 0,
+      "occupiesCell": true,
+      "ownerRangeOnly": false,
+      "preferNearOwner": false
+    },
+    {
+      "name": "工程蓄水炮",
+      "owners": [
+        "温蒂"
+      ],
+      "position": "ALL",
+      "baseBlock": 0,
+      "occupiesCell": true,
+      "ownerRangeOnly": false,
+      "preferNearOwner": true
+    },
+    {
+      "name": "机动盾牌",
+      "owners": [
+        "涤火杰西卡"
+      ],
+      "position": "MELEE",
+      "baseBlock": 2,
+      "occupiesCell": true,
+      "ownerRangeOnly": false,
+      "preferNearOwner": false
+    },
+    {
+      "name": "白铁™多功能平台",
+      "owners": [
+        "白铁"
+      ],
+      "position": "ALL",
+      "baseBlock": 0,
+      "occupiesCell": true,
+      "ownerRangeOnly": false,
+      "preferNearOwner": true
+    },
+    {
+      "name": "铁钳号·原型机",
+      "owners": [
+        "白铁"
+      ],
+      "position": "MELEE",
+      "baseBlock": 0,
+      "occupiesCell": true,
+      "ownerRangeOnly": false,
+      "preferNearOwner": true
+    },
+    {
+      "name": "此面向敌",
+      "owners": [
+        "W"
+      ],
+      "position": "ALL",
+      "baseBlock": 0,
+      "occupiesCell": true,
+      "ownerRangeOnly": false,
+      "preferNearOwner": false
+    },
+    {
+      "name": "夜灯",
+      "owners": [
+        "淬羽赫默"
+      ],
+      "position": "ALL",
+      "baseBlock": 0,
+      "occupiesCell": true,
+      "ownerRangeOnly": false,
+      "preferNearOwner": false
+    },
+    {
+      "name": "幻影",
+      "owners": [
+        "夜莺"
+      ],
+      "position": "MELEE",
+      "baseBlock": 0,
+      "occupiesCell": true,
+      "ownerRangeOnly": false,
+      "preferNearOwner": false
+    },
+    {
+      "name": "保护目标（冻结状态）",
+      "owners": [
+        "圣聆初雪"
+      ],
+      "position": "MELEE",
+      "baseBlock": 3,
+      "occupiesCell": true,
+      "ownerRangeOnly": false,
+      "preferNearOwner": false
+    },
+    {
+      "name": "风雪之眼",
+      "owners": [
+        "凛御银灰"
+      ],
+      "position": "MELEE",
+      "baseBlock": 0,
+      "occupiesCell": true,
+      "ownerRangeOnly": false,
+      "preferNearOwner": true
+    },
+    {
+      "name": "从不混淆的方向",
+      "owners": [
+        "乌尔比安"
+      ],
+      "position": "MELEE",
+      "baseBlock": 0,
+      "occupiesCell": true,
+      "ownerRangeOnly": false,
+      "preferNearOwner": false
+    },
+    {
+      "name": "牵绊",
+      "owners": [
+        "贝洛内"
+      ],
+      "position": "MELEE",
+      "baseBlock": 0,
+      "occupiesCell": true,
+      "ownerRangeOnly": false,
+      "preferNearOwner": false
+    },
+    {
+      "name": "黄金盟誓",
+      "owners": [
+        "维娜·维多利亚"
+      ],
+      "position": "MELEE",
+      "baseBlock": 1,
+      "occupiesCell": true,
+      "ownerRangeOnly": false,
+      "preferNearOwner": false
+    },
+    {
+      "name": "迷迭香的战术装备",
+      "owners": [
+        "迷迭香"
+      ],
+      "position": "MELEE",
+      "baseBlock": 2,
+      "occupiesCell": true,
+      "ownerRangeOnly": false,
+      "preferNearOwner": false
+    },
+    {
+      "name": "重构体",
+      "owners": [
+        "Mon3tr"
+      ],
+      "position": "MELEE",
+      "baseBlock": 0,
+      "occupiesCell": true,
+      "ownerRangeOnly": false,
+      "preferNearOwner": false
+    },
+    {
+      "name": "指挥中心",
+      "owners": [
+        "可露希尔"
+      ],
+      "position": "ALL",
+      "baseBlock": 2,
+      "occupiesCell": true,
+      "ownerRangeOnly": true,
+      "preferNearOwner": true
+    },
+    {
+      "name": "“打字机”",
+      "owners": [
+        "鸿雪"
+      ],
+      "position": "RANGED",
+      "baseBlock": 0,
+      "occupiesCell": true,
+      "ownerRangeOnly": false,
+      "preferNearOwner": true
+    },
+    {
+      "name": "斯卡蒂的海嗣",
+      "owners": [
+        "浊心斯卡蒂"
+      ],
+      "position": "ALL",
+      "baseBlock": 0,
+      "occupiesCell": true,
+      "ownerRangeOnly": false,
+      "preferNearOwner": false
+    },
+    {
+      "name": "“耀阳”",
+      "owners": [
+        "耀骑士临光"
+      ],
+      "position": "MELEE",
+      "baseBlock": 2,
+      "occupiesCell": true,
+      "ownerRangeOnly": false,
+      "preferNearOwner": false
+    },
+    {
+      "name": "本能的召唤",
+      "owners": [
+        "酒神"
+      ],
+      "position": "MELEE",
+      "baseBlock": 0,
+      "occupiesCell": true,
+      "ownerRangeOnly": false,
+      "preferNearOwner": false
+    },
+    {
+      "name": "迷狂牢笼",
+      "owners": [
+        "酒神"
+      ],
+      "position": "MELEE",
+      "baseBlock": 0,
+      "occupiesCell": true,
+      "ownerRangeOnly": false,
+      "preferNearOwner": false
+    },
+    {
+      "name": "结构性原理",
+      "owners": [
+        "机械师"
+      ],
+      "position": "MELEE",
+      "baseBlock": 3,
+      "occupiesCell": true,
+      "ownerRangeOnly": false,
+      "preferNearOwner": false
+    },
+    {
+      "name": "“小自在”",
+      "owners": [
+        "夕"
+      ],
+      "position": "MELEE",
+      "baseBlock": 2,
+      "occupiesCell": true,
+      "ownerRangeOnly": false,
+      "preferNearOwner": false
+    },
+    {
+      "name": "流形",
+      "owners": [
+        "缪尔赛思"
+      ],
+      "position": "ALL",
+      "baseBlock": 0,
+      "occupiesCell": true,
+      "ownerRangeOnly": true,
+      "preferNearOwner": true
+    },
+    {
+      "name": "清平",
+      "owners": [
+        "令"
+      ],
+      "position": "MELEE",
+      "baseBlock": 1,
+      "occupiesCell": true,
+      "ownerRangeOnly": false,
+      "preferNearOwner": true
+    },
+    {
+      "name": "逍遥",
+      "owners": [
+        "令"
+      ],
+      "position": "RANGED",
+      "baseBlock": 0,
+      "occupiesCell": true,
+      "ownerRangeOnly": false,
+      "preferNearOwner": true
+    },
+    {
+      "name": "弦惊",
+      "owners": [
+        "令"
+      ],
+      "position": "MELEE",
+      "baseBlock": 2,
+      "occupiesCell": true,
+      "ownerRangeOnly": false,
+      "preferNearOwner": true
+    },
+    {
+      "name": "魂灵之影",
+      "owners": [
+        "维什戴尔"
+      ],
+      "position": "RANGED",
+      "baseBlock": 0,
+      "occupiesCell": true,
+      "ownerRangeOnly": false,
+      "preferNearOwner": true
+    },
+    {
+      "name": "虚影",
+      "owners": [
+        "傀影"
+      ],
+      "position": "MELEE",
+      "baseBlock": 1,
+      "occupiesCell": true,
+      "ownerRangeOnly": false,
+      "preferNearOwner": false
+    },
+    {
+      "name": "无人机",
+      "owners": [
+        "麦哲伦",
+        "赫默",
+        "电弧"
+      ],
+      "position": "ALL",
+      "baseBlock": 0,
+      "occupiesCell": true,
+      "ownerRangeOnly": false,
+      "preferNearOwner": true
+    }
+  ]
+}

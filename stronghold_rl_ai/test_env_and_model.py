@@ -4101,6 +4101,17 @@ class StrongholdRLV5Tests(unittest.TestCase):
         jushou_abyss = wc_abyss._build_enemy("enemy_2124_dyjsfg", 14, True)
         self.assertAlmostEqual(jushou_abyss.hp, 2486250.0, places=1)
         self.assertEqual(jushou_abyss.life_points, 30)
+        # 单人 20 难（mode_single_20）：绝不能静默回退到 1.50x ABYSS，必须精确还原为 ABYSS / 1.50
+        wc_solo20 = WaveCatalog(self.data_dir, difficulty_mode="mode_single_20")
+        self.assertAlmostEqual(wc_solo20._build_enemy("enemy_9013_acstmk", 14, True).hp, 4334000.0, places=1)
+        self.assertAlmostEqual(wc_solo20._build_enemy("enemy_9021_acduml", 14, True).hp, 4410000.0, places=1)
+        self.assertAlmostEqual(wc_solo20._build_enemy("enemy_2124_dyjsfg", 14, True).hp, 1657500.0, places=1)
+        self.assertAlmostEqual(wc_solo20._build_enemy("enemy_9013_acstmk_2", 15, True).hp, 7182000.0, places=1)
+        self.assertAlmostEqual(wc_solo20._build_enemy("enemy_9021_acduml_2", 15, True).hp, 9386000.0, places=1)
+        for bk, bp_entry in wc_solo20.boss_blood_points.items():
+            r_num = 15 if bk.endswith("_2") else 14
+            expected_solo_hp = float(round(float(bp_entry["ABYSS"]) / ABYSS_V3_1_1_BOSS_HP_MULT))
+            self.assertAlmostEqual(wc_solo20._build_enemy(bk, r_num, True).hp, expected_solo_hp, places=1)
         # 6 叙拉古 2.8.01 常量核验
         self.assertAlmostEqual(SIRACUSA_6_BAND_PROB, 0.65, places=4)
         self.assertAlmostEqual(SIRACUSA_6_BAND_TRUE_BASE, 1400.0, places=4)
@@ -4869,6 +4880,137 @@ class StrongholdRLV5Tests(unittest.TestCase):
         env_xi._maybe_trigger_closeout()
         self.assertTrue(env_xi._closeout_used_this_round)
         self.assertTrue(all(c.bought for c in env_xi.shop[:3]))
+
+    def test_solo20_locked1hp_negative_hp_penalty_and_r14_primary_clear(self) -> None:
+        """校验单人 20 难缓存隔离、锁 1 血负血持续重罚（virtual_hp 可为负数）以及 R14 正式通关/R15 隐秘核心奖励口径。"""
+        from combat_sim import EnemySpawn, EnemyTemplate
+        from env import (
+            ACT_END_BALANCED,
+            ACT_PICK_STRAT_START,
+            GameCatalog,
+            StrongholdRLEnv,
+            UnitInst,
+            compute_signed_hp_penalty,
+        )
+        from train import _clear_rate_rank_key, compute_stack_boss_eval_score
+
+        # 1) 分段负血惩罚精确核算
+        self.assertAlmostEqual(compute_signed_hp_penalty(25, 5), -0.20, places=5)
+        self.assertAlmostEqual(compute_signed_hp_penalty(5, 10), -(5 * 0.22 + 5 * 0.38 + 4.0), places=5)
+        self.assertAlmostEqual(compute_signed_hp_penalty(-5, 10), -(10 * 0.38), places=5)
+        self.assertAlmostEqual(compute_signed_hp_penalty(5, 30, is_bonus_round=True), -1.5, places=5)
+        self.assertAlmostEqual(compute_signed_hp_penalty(15, 30, max_penalty_dmg=10), -(5 * 0.10 + 5 * 0.22 + 4.0), places=5)
+
+        # 2) difficulty_mode="mode_single_20" 与默认 mode_multi_abyss 缓存严格隔离
+        env_s = StrongholdRLEnv(
+            data_dir=self.data_dir,
+            seed=202801,
+            stack_boss_reward=True,
+            smooth_boss_reward=True,
+            difficulty_mode="mode_single_20",
+            negative_hp_penalty=True,
+            r14_primary_clear=True,
+        )
+        self.assertEqual(env_s.catalog.waves.difficulty_mode, "mode_single_20")
+        self.assertEqual(GameCatalog.load(self.data_dir).waves.difficulty_mode, "mode_multi_abyss")
+        self.assertAlmostEqual(env_s.catalog.waves._build_enemy("enemy_9013_acstmk", 14, True).hp, 4334000.0, places=1)
+
+        # 3) 锁 1 血继续练后期 + 虚拟负血持续扣分（不中断对局）
+        env_s.reset(seed=202801)
+        env_s.step(ACT_PICK_STRAT_START)
+        env_s.round_num = 10
+        env_s.hp = 5
+        env_s.virtual_hp = 5
+        env_s.money = 0
+        env_s.board = []
+        env_s.bench = []
+        leak10 = EnemyTemplate(
+            key="leak10", name="十血漏怪", hp=1e9, atk=1.0, defense=0.0, res=0.0,
+            speed=10.0, interval=2.0, attack_range=0.0, arts=False, life_points=10, is_boss=False,
+        )
+        env_s.current_spawns = (EnemySpawn(0.0, "upper", leak10),)
+        _, rew_cross0, done1, _, inf1 = env_s.step(ACT_END_BALANCED)
+        self.assertFalse(done1)
+        self.assertEqual(inf1["hp"], 1)
+        self.assertEqual(inf1["virtual_hp"], -5)
+        self.assertTrue(inf1["would_have_died"])
+        self.assertTrue(inf1["died_by_r14"])
+        self.assertLess(rew_cross0, -6.5)
+
+        env_s.money = 0
+        env_s.current_spawns = (EnemySpawn(0.0, "upper", leak10),)
+        _, rew_neg, done2, _, inf2 = env_s.step(ACT_END_BALANCED)
+        self.assertFalse(done2)
+        self.assertEqual(inf2["hp"], 1)
+        self.assertEqual(inf2["virtual_hp"], -15)
+        self.assertLess(rew_neg, -3.5)
+
+        # 4) 真存活打过 R14 即正式通关：即使 R15 隐秘核心漏怪跌破 0 血，real_r14_cleared 与 cleared 仍为 True！
+        env_win = StrongholdRLEnv(
+            data_dir=self.data_dir,
+            seed=202802,
+            stack_boss_reward=True,
+            smooth_boss_reward=True,
+            difficulty_mode="mode_single_20",
+            negative_hp_penalty=True,
+            r14_primary_clear=True,
+        )
+        env_win.reset(seed=202802)
+        env_win.step(ACT_PICK_STRAT_START)
+        env_win.round_num = 14
+        env_win.hp = 12
+        env_win.virtual_hp = 12
+        env_win.money = 0
+        cat = env_win.catalog
+        env_win.board = [UnitInst(spec=cat.operators["玛恩纳"], elite=True)]
+        env_win.bench = []
+        tiny_boss = EnemyTemplate(
+            key="tiny_r14_boss", name="脆皮R14首领", hp=100.0, atk=1.0, defense=0.0, res=0.0,
+            speed=0.2, interval=2.0, attack_range=0.0, arts=False, life_points=30, is_boss=True,
+        )
+        env_win.current_spawns = (EnemySpawn(0.0, "upper", tiny_boss),)
+        _, rew_r14_alive, done_r14, _, inf_r14 = env_win.step(ACT_END_BALANCED)
+        self.assertFalse(done_r14)
+        self.assertTrue(inf_r14["r14_boss_cleared"])
+        self.assertTrue(inf_r14["real_r14_cleared"])
+        self.assertGreater(rew_r14_alive, 25.0)  # prog(+5) + kill(+16) + alive(+8)
+
+        # 进入 R15 隐秘核心：即便被 R15 漏掉 30 血，也不剥夺 R14 正式通关，且仅受轻度奖励回合扣分
+        env_win.money = 0
+        env_win.board = []
+        huge_r15 = EnemyTemplate(
+            key="huge_r15_boss", name="隐秘核心首领", hp=1e9, atk=1.0, defense=0.0, res=0.0,
+            speed=10.0, interval=2.0, attack_range=0.0, arts=False, life_points=30, is_boss=True,
+        )
+        env_win.current_spawns = (EnemySpawn(0.0, "upper", huge_r15),)
+        _, rew_r15_miss, done_r15, _, inf_r15 = env_win.step(ACT_END_BALANCED)
+        self.assertTrue(done_r15)
+        self.assertTrue(inf_r15["real_r14_cleared"])
+        self.assertTrue(inf_r15["cleared"])
+        self.assertFalse(inf_r15["r15_boss_cleared"])
+        self.assertGreater(rew_r15_miss, -2.5)  # 绝不触发 -4.0 暴毙重罚
+
+        # 5) train.py R14 主通关选模评分与排序键
+        s_hi = compute_stack_boss_eval_score(
+            {"clear_rate": 0.45, "r14_clear_rate": 0.55, "r15_clear_rate": 0.10, "r14_boss_dmg_ratio": 0.80},
+            is_generalist=True,
+            r14_primary_clear=True,
+        )
+        s_lo = compute_stack_boss_eval_score(
+            {"clear_rate": 0.25, "r14_clear_rate": 0.55, "r15_clear_rate": 0.15, "r14_boss_dmg_ratio": 0.80},
+            is_generalist=True,
+            r14_primary_clear=True,
+        )
+        self.assertGreater(s_hi, s_lo)
+        k_hi = _clear_rate_rank_key(
+            {"clear_rate": 0.45, "r14_clear_rate": 0.55, "r15_clear_rate": 0.10, "avg_reward": 12.0},
+            r14_primary_clear=True,
+        )
+        k_lo = _clear_rate_rank_key(
+            {"clear_rate": 0.30, "r14_clear_rate": 0.60, "r15_clear_rate": 0.20, "avg_reward": 20.0},
+            r14_primary_clear=True,
+        )
+        self.assertGreater(k_hi, k_lo)
 
 
 if __name__ == "__main__":

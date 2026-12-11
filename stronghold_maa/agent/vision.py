@@ -420,6 +420,88 @@ class CardNameMatcher:
             k for k in self.clean_keys if k not in self.shop_clean_to_entry
         ]
 
+        # 加载待部署区/场上干员召唤物名录（独立于商店词库，绝不混入商店 OCR，仅用于详情栏查名、防误卖与免费部署）
+        self.summon_meta: dict[str, dict[str, Any]] = {}
+        self.summon_clean_to_name: dict[str, str] = {}
+        self.summon_owner_ops: set[str] = set()
+        fallback_summons = [
+            {"name": "“打字机”", "owners": ["鸿雪"], "position": "RANGED", "baseBlock": 0, "occupiesCell": True, "ownerRangeOnly": False, "preferNearOwner": True},
+            {"name": "全自动造型仪", "owners": ["罗比菈塔"], "position": "ALL", "baseBlock": 0, "occupiesCell": True, "ownerRangeOnly": False, "preferNearOwner": True},
+            {"name": "爬行号·防护单元", "owners": ["凯瑟琳"], "position": "ALL", "baseBlock": 0, "occupiesCell": True, "ownerRangeOnly": False, "preferNearOwner": True},
+            {"name": "机动盾牌", "owners": ["涤火杰西卡"], "position": "MELEE", "baseBlock": 2, "occupiesCell": True, "ownerRangeOnly": False, "preferNearOwner": False},
+            {"name": "白铁™多功能平台", "owners": ["白铁"], "position": "ALL", "baseBlock": 0, "occupiesCell": True, "ownerRangeOnly": False, "preferNearOwner": True},
+            {"name": "铁钳号·原型机", "owners": ["白铁"], "position": "MELEE", "baseBlock": 0, "occupiesCell": True, "ownerRangeOnly": False, "preferNearOwner": True},
+            {"name": "幻影", "owners": ["夜莺"], "position": "MELEE", "baseBlock": 0, "occupiesCell": True, "ownerRangeOnly": False, "preferNearOwner": False},
+            {"name": "风雪之眼", "owners": ["凛御银灰"], "position": "MELEE", "baseBlock": 0, "occupiesCell": True, "ownerRangeOnly": False, "preferNearOwner": True},
+            {"name": "夜灯", "owners": ["淬羽赫默"], "position": "ALL", "baseBlock": 0, "occupiesCell": True, "ownerRangeOnly": False, "preferNearOwner": True},
+            {"name": "指挥中心", "owners": ["可露希尔"], "position": "ALL", "baseBlock": 2, "occupiesCell": True, "ownerRangeOnly": True, "preferNearOwner": True},
+            {"name": "流形", "owners": ["缪尔赛思"], "position": "ALL", "baseBlock": 0, "occupiesCell": True, "ownerRangeOnly": True, "preferNearOwner": True},
+            {"name": "工程蓄水炮", "owners": ["温蒂"], "position": "ALL", "baseBlock": 0, "occupiesCell": True, "ownerRangeOnly": False, "preferNearOwner": True},
+            {"name": "重构体", "owners": ["Mon3tr"], "position": "MELEE", "baseBlock": 0, "occupiesCell": True, "ownerRangeOnly": False, "preferNearOwner": False},
+            {"name": "斯卡蒂的海嗣", "owners": ["浊心斯卡蒂"], "position": "ALL", "baseBlock": 0, "occupiesCell": True, "ownerRangeOnly": False, "preferNearOwner": True},
+        ]
+        summons_raw: list[dict[str, Any]] = []
+        summons_file = data_dir / "summons.json"
+        if summons_file.is_file():
+            try:
+                summons_raw = list(json.loads(summons_file.read_text(encoding="utf-8")).get("summons") or [])
+            except Exception:
+                summons_raw = []
+        if not summons_raw:
+            summons_raw = fallback_summons
+        for item in summons_raw:
+            sname = str(item.get("name") or "").strip()
+            if not sname:
+                continue
+            owners = [str(ow).strip() for ow in (item.get("owners") or []) if str(ow).strip()]
+            self.summon_meta[sname] = {
+                "name": sname,
+                "owners": owners,
+                "position": str(item.get("position") or "ALL").upper(),
+                "baseBlock": int(item.get("baseBlock") or 0),
+                "occupiesCell": bool(item.get("occupiesCell", True)),
+                "ownerRangeOnly": bool(item.get("ownerRangeOnly", False)),
+                "preferNearOwner": bool(item.get("preferNearOwner", False)),
+            }
+            for ow in owners:
+                self.summon_owner_ops.add(ow)
+            cl_s = _clean_text(sname)
+            if cl_s:
+                self.summon_clean_to_name[cl_s] = sname
+        self.summon_names: set[str] = set(self.summon_meta.keys())
+        self.summon_clean_keys: list[str] = list(self.summon_clean_to_name.keys())
+
+    def match_summon_with_confidence(self, raw_text: str, cutoff: float = 0.72) -> tuple[str, float] | None:
+        """独立匹配干员召唤物/装置名（仅用于详情栏查名，绝不混入商店购买词库）。"""
+        cleaned = _clean_text(raw_text)
+        if not cleaned or len(cleaned) < 2 or not self.summon_clean_to_name:
+            return None
+        if cleaned in self.summon_clean_to_name:
+            return self.summon_clean_to_name[cleaned], 1.0
+        stripped = re.sub(r"^(?:\d+费?)+|(?:\d+费?)+$", "", cleaned)
+        if stripped and stripped != cleaned and stripped in self.summon_clean_to_name:
+            return self.summon_clean_to_name[stripped], 0.94
+        probe = stripped or cleaned
+        if len(probe) < 2:
+            return None
+        sub_hits = [
+            (len(k), k, orig)
+            for k, orig in self.summon_clean_to_name.items()
+            if len(k) >= 2 and k in probe
+        ]
+        if sub_hits:
+            sub_hits.sort(key=lambda x: x[0], reverse=True)
+            _, best_k, best_n = sub_hits[0]
+            # 防止极短通用词误命中普通长句（如“夜灯”/“纸偶”仍要求整串较短或高覆盖）
+            if len(best_k) >= 3 or len(probe) <= len(best_k) + 2:
+                return best_n, 0.92
+        hits = difflib.get_close_matches(probe, self.summon_clean_keys, n=1, cutoff=cutoff)
+        if hits:
+            hk = hits[0]
+            sim = difflib.SequenceMatcher(None, probe, hk).ratio()
+            return self.summon_clean_to_name[hk], float(sim)
+        return None
+
     def match_with_confidence(
         self,
         raw_text: str,
@@ -597,6 +679,23 @@ class StrongholdVision:
                     self._op_tiers[oname] = int(item.get("tier") or 1)
         self._cov_digit_templates: list[tuple[int, np.ndarray]] | None = None
 
+    @property
+    def summon_owner_ops(self) -> set[str]:
+        """返回会在待部署区/场上生成召唤物的干员名集合。"""
+        return set(getattr(self.matcher, "summon_owner_ops", ()) or ())
+
+    def get_summon_meta(self, summon_name: str) -> dict[str, Any] | None:
+        """查询指定召唤物的地形限制（MELEE/RANGED/ALL）、所属干员与贴身部署偏好。"""
+        if not summon_name:
+            return None
+        meta_map = getattr(self.matcher, "summon_meta", {}) or {}
+        if summon_name in meta_map:
+            return dict(meta_map[summon_name])
+        matched = self.matcher.match_summon_with_confidence(summon_name)
+        if matched is not None and matched[0] in meta_map:
+            return dict(meta_map[matched[0]])
+        return None
+
     def match_strategy_text(self, raw_text: str) -> str | None:
         cleaned = _clean_text(raw_text)
         if not cleaned or len(cleaned) < 2:
@@ -648,6 +747,17 @@ class StrongholdVision:
         roi = PixelRect(int(w * 0.70), int(h * 0.08), int(w * 0.29), int(h * 0.18))
         boxes = self._run_ocr(context, img, roi)
         return any("资金不足" in b.text.replace(" ", "") for b in boxes)
+
+    def is_bench_full_toast(self, context: Any, image: np.ndarray) -> bool:
+        """检测右上角是否弹出『整备区已满，无法从调度中心购买』浮窗提示（仅在买卡未扣钱时按需调用，平时零开销）。"""
+        img = _normalize_bgr_uint8(image)
+        if img is None or (context is None and self._custom_ocr_fn is None):
+            return False
+        h, w = img.shape[:2]
+        roi = PixelRect(int(w * 0.56), int(h * 0.08), int(w * 0.43), int(h * 0.20))
+        boxes = self._run_ocr(context, img, roi)
+        joined = "".join(b.text.replace(" ", "") for b in boxes)
+        return any(tok in joined for tok in ("整备区已满", "干员已满", "无法从调度中心购买"))
 
     def _load_strategy_portrait_bank(self) -> dict[str, Any] | None:
         """懒加载 61 个官方策略 32x32 头像特征库（~120 KB .npz，单屏 16 头像批量匹配仅 ~20ms）。"""
@@ -1502,6 +1612,10 @@ class StrongholdVision:
                 m = self.matcher.match_with_confidence(bx.text, cutoff=0.70, in_shop_only=False)
                 if m is not None and (req_kind is None or m[1] == req_kind):
                     return True
+                if req_kind != "equipment":
+                    ms = self.matcher.match_summon_with_confidence(bx.text, cutoff=0.74)
+                    if ms is not None:
+                        return True
             return False
 
         diff_roi = self._detect_detail_diff_roi(before_image, img)
@@ -1556,29 +1670,60 @@ class StrongholdVision:
                 continue
             if _is_covenant_badge_text(cleaned, all_cov_set, self.matcher.clean_to_entry):
                 continue
+            is_title = _is_title_box(b)
+            # 非明确查装备时优先检测召唤物名：避免「斯卡蒂的海嗣 / 迷迭香的战术装备 / 白铁™多功能平台」被子串抢配成召唤者干员！
+            sum_matched = (
+                self.matcher.match_summon_with_confidence(b.text, cutoff=0.74)
+                if eff_expected_kind != "equipment"
+                else None
+            )
             matched = self.matcher.match_with_confidence(b.text, cutoff=0.70, in_shop_only=False)
+            if sum_matched is not None:
+                sname, sconf = sum_matched
+                # 若同一行同时精确命中了官方干员名且完全相等（非召唤物长名），保留干员；否则优先记召唤物
+                if matched is not None and matched[1] == "operator" and _clean_text(matched[0]) == cleaned:
+                    raw_matches.append((b, matched[0], matched[1], matched[2], is_title))
+                else:
+                    raw_matches.append((b, sname, "summon", sconf, is_title))
+                continue
             if matched is None:
                 continue
             cname, ckind, conf = matched
-            is_title = _is_title_box(b)
             raw_matches.append((b, cname, ckind, conf, is_title))
 
         has_op_title_hit = any(is_t and ckind == "operator" for _, _, ckind, _, is_t in raw_matches)
+        has_summon_title_hit = any(is_t and ckind == "summon" for _, _, ckind, _, is_t in raw_matches)
         candidates: list[tuple[float, str, str, float]] = []
         for b, cname, ckind, conf, is_title in raw_matches:
-            # 左侧详情面板已有干员标题命中（且非明确查装备）时，仅拦截左侧正文中偶然提到的装备名称，绝不误伤左中部/右侧装备弹窗
+            # 左侧详情面板标题已确认为召唤物（如“打字机”/风雪之眼/指挥中心）时，拦截下方特质正文中提及的召唤者干员名（如鸿雪/凛御银灰/可露希尔）反客为主！
+            if has_summon_title_hit and (not is_title) and ckind in ("operator", "equipment"):
+                continue
+            # 左侧详情面板已有干员标题命中（且非明确查装备）时，仅拦截左侧正文中偶然提到的装备/召唤物名称，绝不误伤左中部/右侧装备弹窗
             if (
                 eff_expected_kind != "equipment"
                 and (panel_open or has_op_title_hit)
                 and has_op_title_hit
                 and (not is_title)
-                and ckind == "equipment"
+                and ckind in ("equipment", "summon")
                 and b.cx < w * 0.55
             ):
                 continue
-            kind_bonus = 0.45 if (eff_expected_kind and ckind == eff_expected_kind) else 0.0
-            tab_bonus = 0.30 if (left_panel_confirmed and (has_operator_tab or panel_open) and ckind == "operator" and eff_expected_kind != "equipment") else 0.0
-            title_bonus = 0.25 if (is_title and (eff_expected_kind != "equipment" or ckind == "equipment")) else 0.0
+            kind_bonus = 0.45 if (
+                eff_expected_kind
+                and (
+                    ckind == eff_expected_kind
+                    or (eff_expected_kind == "operator" and ckind == "summon" and (is_title or not has_op_title_hit))
+                )
+            ) else 0.0
+            tab_bonus = 0.30 if (
+                left_panel_confirmed
+                and (has_operator_tab or panel_open)
+                and ckind in ("operator", "summon")
+                and eff_expected_kind != "equipment"
+            ) else 0.0
+            title_bonus = 0.30 if (is_title and ckind == "summon") else (
+                0.25 if (is_title and (eff_expected_kind != "equipment" or ckind == "equipment")) else 0.0
+            )
             right_popup_bonus = 0.25 if ((not left_panel_confirmed) and (diff_roi is None) and b.cx >= w * 0.55) else 0.0
             top_bonus = max(0.0, (0.65 - (b.cy / max(1.0, float(h)))) * 0.15)
             rank_score = conf + kind_bonus + tab_bonus + title_bonus + right_popup_bonus + top_bonus
@@ -1605,6 +1750,25 @@ class StrongholdVision:
             )
         has_visual_frame = bool(img.size > 0 and (int(img.max()) - int(img.min())) >= 8)
         inferred_opened: bool | None = True if (panel_open or (diff_roi is not None)) else (False if has_visual_frame else None)
+        # 未知新召唤物启发式兜底：面板确有弹出、未匹配任何干员/装备，但文案包含典型召唤物特征短语 -> 标记为 kind="summon" 防误卖/误当干员！
+        if (
+            eff_expected_kind != "equipment"
+            and (inferred_opened is True or bool(boxes))
+            and any(
+                tok in joined_all
+                for tok in ("待部署区", "召唤者攻击范围", "不会受到攻击", "不阻挡敌人", "装置效果", "召唤物", "不消耗部署")
+            )
+        ):
+            return DetailPanelReading(
+                name="召唤物",
+                kind="summon",
+                confidence=0.75,
+                equip_role=equip_role,
+                raw_text=joined_all[:120],
+                elite=None,
+                equips=[],
+                panel_opened=True,
+            )
         return DetailPanelReading(
             name=None,
             kind=eff_expected_kind,
@@ -1678,8 +1842,8 @@ class StrongholdVision:
 
     def is_hand_full(self, image: np.ndarray, k: float = 1.0) -> bool:
         """
-        毫秒级检测整备区/手牌区是否满载（融合 MaaAutoReverse HSV 橙/红警示条判定）：
-        手牌满时顶部警示条亮起高饱和橙色或红色，提前拦截可彻底防止盲买卡死与置灰假刷新！
+        毫秒级检测整备区/手牌区是否满载（融合 MaaAutoReverse HSV 橙/红警示条判定 + 实机半透明白字横幅逐像素宽带占比）：
+        手牌满时顶部警示条亮起高饱和橙色或红色；逐像素占比 + 横向连续宽带双重门限免疫白字/渐变边稀释与攻击范围橙色斜条纹误报！
         """
         img = _normalize_bgr_uint8(image)
         if img is None:
@@ -1697,7 +1861,20 @@ class StrongholdVision:
         roi_hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
         rh, rs, rv, _ = cv2.mean(roi_hsv)
         is_red = bool((rh <= 10 or rh >= 170) and rs > 120 and rv > 120)
-        return is_orange or is_red
+        if is_orange or is_red:
+            return True
+        # 实机『干员已满，无法继续调度干员』半透明橙底+居中白字横幅：均值 V 易被稀释到 115–135，改按逐像素橙/红宽带占比精准判定
+        h_ch = roi_hsv[:, :, 0]
+        s_ch = roi_hsv[:, :, 1]
+        v_ch = roi_hsv[:, :, 2]
+        warn_mask = (
+            ((h_ch >= 5) & (h_ch <= 26) & (s_ch >= 115) & (v_ch >= 105))
+            | (((h_ch <= 10) | (h_ch >= 170)) & (s_ch >= 115) & (v_ch >= 105))
+        )
+        warn_ratio = float(warn_mask.mean())
+        row_cov = warn_mask.mean(axis=1)
+        wide_band_ratio = float((row_cov >= 0.60).mean())
+        return bool(warn_ratio >= 0.50 and wide_band_ratio >= 0.25)
 
     def find_hand_change_slot(
         self,
@@ -1784,9 +1961,10 @@ class StrongholdVision:
             scores.append((i, edge_energy + color_std * 0.8, color_std))
 
         vals = sorted(s for _, s, _ in scores)
-        # 取最安静的 3 格作为空地砖动态基线，结合绝对高对比度门限（空地砖 std<=20 / score<=62，有干员 std>=25 / score>=95）
+        # 取最安静的 3 格作为空地砖动态基线，但强制封顶 base_cap <= 76.0，严防 7–10 人满编时最安静 3 格全为干员导致门限自抬至 150–233 而整备区全盘失明！
         baseline = float(np.mean(vals[:3])) if len(vals) >= 3 else 0.0
-        threshold = max(82.0, baseline + 45.0, baseline * 1.9)
+        base_cap = min(baseline, 76.0)
+        threshold = max(82.0, base_cap + 28.0, base_cap * 1.38)
         occupied = [idx for idx, sc, cstd in scores if sc >= threshold and cstd >= 22.0]
         occupied.sort(reverse=True)  # 卫戍协议新干员从右往左排队（9 -> 0）
         return occupied
@@ -2046,7 +2224,6 @@ class StrongholdVision:
         cands = [
             self.data_dir / "garrison_board_refs.json",
             self.data_dir.parent / "resource" / "data" / "garrison_board_refs.json",
-            self.data_dir.parent.parent / "StrongholdAssistant" / "data" / "garrison_board_refs.json",
         ]
         for p in cands:
             if p.is_file():
@@ -2544,6 +2721,33 @@ class StrongholdVision:
         except Exception:
             return {}
 
+    def read_money(self, context: Any, image: np.ndarray, *, k: float = 1.0) -> int | None:
+        """
+        读取右下角资金数字（0..99）：
+          - 优先取最右侧独立纯阿拉伯数字框（\\d{1,2}），防止左侧金色金币图标被 OCR 误识为 O/8/1 粘连成 82/12 幻觉资金；
+          - 无纯数字框时再按从右到左单框纠错，最后回退拼接并限制 0..99。
+        """
+        img = _normalize_bgr_uint8(image)
+        if img is None:
+            return None
+        h, w = img.shape[:2]
+        money_boxes = self._run_ocr(context, img, self.geo.roi_money_box(w, h, k))
+        if not money_boxes:
+            return None
+        sorted_mb = sorted(money_boxes, key=lambda b: b.cx, reverse=True)
+        for mb in sorted_mb:
+            mtok = mb.text.strip().replace(" ", "")
+            if re.fullmatch(r"\d{1,2}", mtok):
+                return int(mtok)
+        for mb in sorted_mb:
+            mv = _parse_first_int(mb.text.strip())
+            if mv is not None and 0 <= mv <= 99:
+                return mv
+        mv_join = _parse_first_int("".join(b.text for b in sorted(money_boxes, key=lambda b: b.x)))
+        if mv_join is not None and 0 <= mv_join <= 99:
+            return mv_join
+        return None
+
     def read_state(
         self,
         context: Any,
@@ -2692,8 +2896,7 @@ class StrongholdVision:
                     st.refresh_cost = r_val
 
         # 3) 右下资金数字 + 手牌区满载状态（HSV 橙红警示条，零 OCR 耗时）
-        money_boxes = self._run_ocr(context, img, self.geo.roi_money_box(w, h, k))
-        st.money = _parse_first_int("".join(b.text for b in money_boxes))
+        st.money = self.read_money(context, img, k=k)
         st.hand_full = self.is_hand_full(img, k)
 
         # 4) 判断商店是否展开（实机优先精准识别右下角「收起」字样，同时兼容晋升/复奏二次特招弹窗可能遮挡「收起」的场景！）
@@ -2808,13 +3011,12 @@ class StrongholdVision:
             if st.upgrade_pending and not level_from_max_tag and st.level is not None and st.level > 1:
                 st.level -= 1
 
-            # 收集卡片顶部价格带（y ∈ [0.69h, 0.87h]）的纯数字 0..8（覆盖 0 金晋级卡右上角金圈 0）
+            # 收集卡片顶部价格带（y ∈ [0.69h, 0.87h]）的纯阿拉伯数字 0..8（严格拒绝 I/O/D/Z 等字母强转，防把罗马阶数 I/图标 O 误当 1/0 金！）
             price_boxes: list[tuple[float, float, int]] = []
             for b in strip_boxes:
-                if h * 0.69 <= b.cy <= h * 0.87:
-                    p_val = _parse_first_int(b.text.strip())
-                    if p_val is not None and 0 <= p_val <= 8 and len(b.text.strip()) <= 2:
-                        price_boxes.append((b.cx, b.cy, p_val))
+                raw_ptok = b.text.strip().replace(" ", "")
+                if h * 0.69 <= b.cy <= h * 0.87 and re.fullmatch(r"[0-8]", raw_ptok):
+                    price_boxes.append((b.cx, b.cy, int(raw_ptok)))
 
             strip_joined = "".join(b.text.replace(" ", "") for b in strip_boxes)
             if any(
@@ -2837,10 +3039,12 @@ class StrongholdVision:
                 cname, ckind, conf = matched
                 card_price: int | None = 0 if st.in_promo_pick else None
                 if card_price is None and price_boxes:
+                    # 价格金币圈必须位于卡名正上方且偏右上角，杜绝跨卡吸到左/右邻卡价格或卡片底部杂项数字
                     near = [
-                        (abs(px - (b.cx + w * 0.032)), pv)
-                        for px, _py, pv in price_boxes
-                        if (b.cx - w * 0.03) <= px <= (b.cx + w * 0.085)
+                        (abs(px - (b.cx + w * 0.035)) + abs((b.cy - py) - h * 0.12) * 0.35, pv)
+                        for px, py, pv in price_boxes
+                        if (b.cx - w * 0.01) <= px <= (b.cx + w * 0.072)
+                        and (b.cy - h * 0.22) <= py <= (b.cy - h * 0.03)
                     ]
                     if near:
                         near.sort(key=lambda item: item[0])
@@ -2892,12 +3096,11 @@ class StrongholdVision:
                     )
                     # 强证据 A：全部为高于当前本数的同阶无标价/0金干员；
                     # 强证据 B：左侧出现 >=2 处 `no more` 空槽 + 右侧为 2–3 名同阶（>=2 阶）无标价/0金纯干员；
-                    # 强证据 D：显式读出 >=2 张 0 金干员卡，或存在 >=2 阶的 0 金干员卡（正常商店 2 阶及以上干员绝无 0 金！）
+                    # 强证据 D：同时显式读出 >=2 张同阶(>=2 阶)纯数字 0 金干员卡（严禁单张误检 0 把常规商店变成免费三选一！）
                     if (
                         above_level
                         or (has_left_no_more and len(deduped_cards) >= 2 and single_promo_tier >= 2)
-                        or zero_price_cnt >= 2
-                        or (has_high_zero and len(card_tiers) == 1)
+                        or (zero_price_cnt >= 2 and len(deduped_cards) >= 2 and single_promo_tier >= 2)
                     ):
                         st.in_promo_pick = True
             if st.in_promo_pick and not deduped_cards:

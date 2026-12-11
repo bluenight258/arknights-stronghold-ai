@@ -1404,5 +1404,5 @@ def test_t1_f10_04_e2e_cross_layer_closed_loop_smoke(live_server: dict[str, Any]
 
 
 def test_t1_f10_05_readonly_reference_dirs_untouched(readonly_baseline: dict[str, dict[str, tuple[int, str]]]) -> None:
-    """T1-F10-05: 第三方参考目录 StrongholdAssistant/、MAA-AutoPick-Release/ 与 stronghold_rl_ai/data/ 零篡改。"""
+    """T1-F10-05: 第三方参考目录 third_party/StrongholdAssistant/、third_party/MAA-AutoPick-Release/ 与 stronghold_rl_ai/data/ 零篡改。"""
     assert_readonly_dirs_intact(readonly_baseline)

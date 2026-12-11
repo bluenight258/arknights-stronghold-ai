@@ -755,6 +755,708 @@ class TestControllerLedgerAndPruning(unittest.TestCase):
         self.assertFalse(brain.reconcile_shadow_board_from_live({(1, 1): ops[1]}, {}))
         self.assertEqual([u.spec.name for u in brain.env.board], [ops[0]])
 
+    def test_hallucination_guards_money_price_buy_verify_and_equip_overlay(self) -> None:
+        from agent.onnx_brain import OnnxStrongholdBrain
+        from agent.vision import LiveScreenState, OcrBox, ShopSlotReading, StrongholdVision
+        from env import ACT_BUY_START
+
+        geo = self.ctrl.geo
+        data_dir = resolve_data_dir()
+        blank = np.zeros((720, 1280, 3), dtype=np.uint8)
+
+        # 1) 资金读数防金币图标粘连：左侧图标误识为 "8" + 右侧真实数字 "2" -> 必须读出 2，绝不粘成 82！
+        def fake_ocr_money(_img, _rect):
+            return [OcrBox("8", 1140, 420, 18, 22), OcrBox("2", 1185, 420, 20, 22)]
+
+        vis_m = StrongholdVision(geo, data_dir, ocr_fn=fake_ocr_money)
+        self.assertEqual(vis_m.read_money(None, blank), 2)
+
+        # 2) 常规商店卡左上角罗马数字 "I" 与图标 "O" 绝不被吸进价格带，单张 4 阶卡误检 0 绝不误判为免费晋级三选一！
+        def fake_ocr_roman_and_single_zero(_img, rect):
+            if rect.y == 0 and rect.x >= 300:
+                return [OcrBox("回合 5 休息一下", 440, 20, 240, 30)]
+            if rect.x >= 1000 and rect.y <= 100:
+                return [OcrBox("准备就绪", 1090, 90, 130, 32)]
+            if rect.y >= 480 and rect.x >= 1000:
+                return [OcrBox("收起", 1160, 620, 60, 26)]
+            if rect.y >= 480:
+                return [
+                    OcrBox("I", 640, 560, 16, 24),
+                    OcrBox("0", 720, 560, 24, 24),
+                    OcrBox("霍尔海雅", 640, 660, 100, 24),
+                ]
+            return []
+
+        vis_p = StrongholdVision(geo, data_dir, ocr_fn=fake_ocr_roman_and_single_zero)
+        st_p = vis_p.read_state(None, blank, read_shop=True)
+        self.assertFalse(st_p.in_promo_pick)
+
+        # 3) 常规商店同步严格锁死官方基准定价：2 块钱绝不能买 3 块钱干员（哪怕 OCR 错读 price=1/2）
+        brain = OnnxStrongholdBrain(brain_mode="rule", data_dir=data_dir)
+        brain.env.strategy_id = "band_bonus"
+        brain.env.layers.clear()
+        t3_op = next(op for op in brain.env.catalog.operators.values() if op.tier == 3)
+        st_sync = LiveScreenState(
+            width=1280,
+            height=720,
+            is_rest_phase=True,
+            shop_expanded=True,
+            in_promo_pick=False,
+            round_num=4,
+            money=2,
+            level=3,
+            upgrade_cost=6,
+            refresh_cost=2,
+            shop_cards={0: ShopSlotReading(slot=0, name=t3_op.name, kind="operator", price=1)},
+        )
+        brain.sync_live_state(st_sync)
+        self.assertEqual(brain.env.money, 2)
+        self.assertEqual(brain.env.shop[0].price, 3)
+        self.assertFalse(bool(brain.env.action_mask()[ACT_BUY_START + 0]))
+
+        # 4) _auto_equip_remaining 在画面持续残留详情蓝血条遮罩时自动跳过，严防把场上干员误扫为装备
+        img_hp = np.zeros((720, 1280, 3), dtype=np.uint8)
+        hp_roi = geo.roi_detail_hp_bar(1280, 720)
+        y_mid = hp_roi.y + hp_roi.h // 2
+        img_hp[y_mid - 2 : y_mid + 3, hp_roi.x + 10 : hp_roi.x + 320] = (230, 140, 20)
+        dismiss_calls: list[str] = []
+
+        class _StaticOverlayCtrl:
+            def post_screencap(self):
+                return SimpleNamespace(wait=lambda: SimpleNamespace(get=lambda: img_hp.copy()))
+
+        fake_actor = SimpleNamespace(
+            dry_run=False,
+            w=1280,
+            h=720,
+            dismiss_detail_safe=lambda *_a, **_kw: dismiss_calls.append("safe"),
+            dismiss_detail=lambda *_a, **_kw: dismiss_calls.append("top"),
+            _sleep=lambda _ms: None,
+        )
+        self.ctrl.board_unit_records = {(2, 2): t3_op.name}
+        eq_done = self.ctrl._auto_equip_remaining(
+            None,
+            _StaticOverlayCtrl(),
+            fake_actor,
+            brain,
+            model_path="rule:auto",
+            shop_expanded=False,
+            dry_run=False,
+        )
+        self.assertEqual(eq_done, 0)
+        self.assertEqual(dismiss_calls, ["safe", "top"])
+
+        # 5) 控制台 append_log 自动落盘到 debug/agent_live.log
+        with tempfile.TemporaryDirectory() as td_log:
+            root_l = Path(td_log)
+            (root_l / "ui").mkdir(parents=True, exist_ok=True)
+            (root_l / "debug").mkdir(parents=True, exist_ok=True)
+            (root_l / "presets").mkdir(parents=True, exist_ok=True)
+            wc = StrongholdWebController(root_dir=root_l, reset_memory_on_init=False)
+            wc.append_log("info", "[Step 01] R1 钱=2 测试落盘")
+            log_file = root_l / "debug" / "agent_live.log"
+            self.assertTrue(log_file.is_file())
+            self.assertIn("[Step 01] R1 钱=2 测试落盘", log_file.read_text(encoding="utf-8"))
+
+        # 6) execute_rest_turn 买前资金硬拦截（2金拒买3金卡）+ 买后真实画面无变化防虚空干员入影子
+        with tempfile.TemporaryDirectory() as td_buy:
+            from agent.main import StrongholdAgentController
+
+            c_buy = StrongholdAgentController(data_dir=data_dir, preview_path=Path(td_buy) / "buy.png")
+            textured = np.full((720, 1280, 3), 40, dtype=np.uint8)
+            textured[540:700, 220:380] = 175  # 模拟真实纹理商店卡
+
+            class _StaticTexCtrl:
+                def __init__(self, img):
+                    self.img = img
+                    self.clicks = []
+
+                def post_screencap(self):
+                    return SimpleNamespace(wait=lambda: SimpleNamespace(get=lambda: self.img.copy()))
+
+                def post_click(self, x, y):
+                    self.clicks.append((x, y))
+                    return SimpleNamespace(wait=lambda: None)
+
+                def post_swipe(self, *a):
+                    return SimpleNamespace(wait=lambda: None)
+
+            # 6a: 2金企图买3金卡 -> 买前硬拦截，0点击、不入影子！
+            st_2g = LiveScreenState(
+                width=1280, height=720, is_rest_phase=True, is_ready=False, shop_expanded=True,
+                in_promo_pick=False, round_num=4, money=2, level=3, upgrade_cost=6, refresh_cost=2,
+                shop_cards={0: ShopSlotReading(slot=0, name=t3_op.name, kind="operator", price=3, tap_point=(300, 620), norm_rect=[0.18, 0.75, 0.11, 0.23])},
+            )
+            c_buy.vision.read_state = lambda *_a, **_kw: st_2g  # type: ignore[method-assign]
+            c_buy.vision.is_shop_expanded = lambda *_a, **_kw: True  # type: ignore[method-assign]
+            c_buy.vision.detect_occupied_bench_slots = lambda *_a, **_kw: []  # type: ignore[method-assign]
+            c_buy.vision.detect_occupied_equip_slots = lambda *_a, **_kw: []  # type: ignore[method-assign]
+            c_buy.vision.recognize_board_map = lambda *_a, **_kw: ("m04", 0.1, 10.0)  # type: ignore[method-assign]
+            br_guard = c_buy._get_brain("rule", "rule:auto")
+            br_guard.predict_action = lambda: (ACT_BUY_START + 0, 1.0)  # type: ignore[method-assign]
+            fc_2g = _StaticTexCtrl(textured)
+            c_buy.execute_rest_turn(None, fc_2g, {"brain": "rule", "dry_run": False, "auto_ready": False, "max_actions_per_round": 2})
+            self.assertEqual(fc_2g.clicks, [])
+            self.assertEqual(len(br_guard.env.bench), 0)
+
+            # 6b: 5金买3金卡但实机画面/整备/资金全无变化（点歪或卡顿未成交）-> 跳过记账与影子入队！
+            st_5g = LiveScreenState(
+                width=1280, height=720, is_rest_phase=True, is_ready=False, shop_expanded=True,
+                in_promo_pick=False, round_num=4, money=5, level=3, upgrade_cost=6, refresh_cost=2,
+                shop_cards={0: ShopSlotReading(slot=0, name=t3_op.name, kind="operator", price=3, tap_point=(300, 620), norm_rect=[0.18, 0.75, 0.11, 0.23])},
+            )
+            c_buy.vision.read_state = lambda *_a, **_kw: st_5g  # type: ignore[method-assign]
+            c_buy.vision.read_money = lambda *_a, **_kw: 5  # type: ignore[method-assign]
+            fc_5g = _StaticTexCtrl(textured)
+            c_buy.execute_rest_turn(None, fc_5g, {"brain": "rule", "dry_run": False, "auto_ready": False, "max_actions_per_round": 1})
+            self.assertGreaterEqual(len(fc_5g.clicks), 2)
+            self.assertEqual(len(br_guard.env.bench), 0)
+            self.assertEqual(c_buy.live_bench_slots, [])
+
+    def test_full_bench_scan_and_banner_no_blindness(self) -> None:
+        """回归 02-17-41 实机事故：10/10 满整备区不自抬门限失明 + 半透明橙底白字满手牌横幅检出 + 攻击范围斜条纹零误报。"""
+        data_dir = resolve_data_dir()
+        geo = StrongholdGeometry(data_dir)
+        vis = StrongholdVision(geo, data_dir)
+
+        # 1) 模拟高纹理宫殿地图 + 10/10 满整备区（最安静 3 格全为干员，旧 baseline*1.9 会飙至 230 判空）
+        img_full = np.full((720, 1280, 3), 55, dtype=np.uint8)
+        hand_r = geo.roi_hand_area(1280, 720, 1.0)
+        slot_w = hand_r.w / 10.0
+        for s_idx in range(10):
+            oxs = hand_r.x + int(s_idx * slot_w) + 8
+            oxe = hand_r.x + int((s_idx + 1) * slot_w) - 8
+            for col_x in range(oxs, oxe, 4):
+                img_full[hand_r.y + 8 : hand_r.y + hand_r.h - 8, col_x : min(oxe, col_x + 2)] = (220, 195, 50)
+                img_full[hand_r.y + 8 : hand_r.y + hand_r.h - 8, min(oxe, col_x + 2) : min(oxe, col_x + 4)] = (25, 30, 35)
+        self.assertEqual(vis.detect_occupied_bench_slots(img_full, k=1.0), [9, 8, 7, 6, 5, 4, 3, 2, 1, 0])
+
+        # 2) 实机半透明橙底 + 居中白字横幅（均值 V ≈ 125 < 旧门限 140，但横向橙带占比 > 65%）-> 必须判 True
+        banner = geo.roi_hand_full_banner(1280, 720, 1.0)
+        img_banner = np.full((720, 1280, 3), 30, dtype=np.uint8)
+        # 涂实机测得暗橙 BGR=(35, 100, 145)（HSV≈[17, 193, 145]），中间叠白字拉低平均亮度与饱和度
+        img_banner[banner.y + 4 : banner.y + banner.h - 2, banner.x + 12 : banner.x + banner.w - 12] = (35, 100, 145)
+        mid_y = banner.y + banner.h // 2
+        img_banner[mid_y - 3 : mid_y + 3, banner.x + 60 : banner.x + banner.w - 60 : 3] = (230, 230, 230)
+        self.assertTrue(vis.is_hand_full(img_banner, k=1.0))
+
+        # 3) 攻击范围橙色斜条纹（仅约 35% 零散像素且非实心横带）-> 严禁误报满手牌
+        img_stripe = np.full((720, 1280, 3), 30, dtype=np.uint8)
+        for yy in range(banner.y, banner.y + banner.h):
+            for xx in range(banner.x, banner.x + banner.w):
+                if ((xx + yy) % 9) < 3:
+                    img_stripe[yy, xx] = (35, 105, 155)
+        self.assertFalse(vis.is_hand_full(img_stripe, k=1.0))
+
+        # 4) 右上角『整备区已满，无法从调度中心购买』浮窗 OCR 识别
+        vis_toast = StrongholdVision(
+            geo,
+            data_dir,
+            ocr_fn=lambda _im, _r: [OcrBox("整备区已满，无法从调度中心购买", 860, 110, 240, 42)],
+        )
+        self.assertTrue(vis_toast.is_bench_full_toast(None, img_banner))
+        vis_other = StrongholdVision(
+            geo,
+            data_dir,
+            ocr_fn=lambda _im, _r: [OcrBox("准备就绪", 1120, 80, 90, 28)],
+        )
+        self.assertFalse(vis_other.is_bench_full_toast(None, img_banner))
+
+    def test_paid_buy_unchanged_money_with_overlay_triggers_full_bench_recovery(self) -> None:
+        """回归 R11 异客/仇白无限空买：弹出详情栏导致卡面 ROI 变化，但资金未扣且命中满手牌提示 -> 取消记账+关遮罩+主动卖最弱卡破锁。"""
+        from agent.vision import ShopSlotReading
+        from env import ACT_BUY_START
+
+        data_dir = resolve_data_dir()
+        brain_tmp = self.ctrl._get_brain("rule", "rule:auto")
+        t1_op = next(op for op in brain_tmp.env.catalog.operators.values() if op.tier == 1)
+        t4_op = next(op for op in brain_tmp.env.catalog.operators.values() if op.tier == 4)
+
+        img_before = np.full((720, 1280, 3), 35, dtype=np.uint8)
+        img_before[540:700, 220:380] = 170  # 商店卡区
+        img_after_popup = img_before.copy()
+        # 模拟买卡失败弹出左侧干员详情栏（盖住卡位 #0 使 diff>=8，且带蓝血条）
+        img_after_popup[150:710, 0:460] = 60
+        hp_roi = self.ctrl.geo.roi_detail_hp_bar(1280, 720)
+        y_mid = hp_roi.y + hp_roi.h // 2
+        img_after_popup[y_mid - 2 : y_mid + 3, hp_roi.x + 10 : hp_roi.x + 360] = (230, 140, 20)
+
+        class _PopupCtrl:
+            def __init__(self):
+                self.clicks: list[tuple[int, int]] = []
+                self.swipes: list[tuple[int, int, int, int]] = []
+                self.bought_clicked = False
+
+            def post_screencap(self):
+                cur = img_after_popup if self.bought_clicked else img_before
+                return SimpleNamespace(wait=lambda: SimpleNamespace(get=lambda: cur.copy()))
+
+            def post_click(self, x, y):
+                self.clicks.append((x, y))
+                if 200 <= x <= 400 and 540 <= y <= 700:
+                    self.bought_clicked = True
+                return SimpleNamespace(wait=lambda: None)
+
+            def post_swipe(self, x1, y1, x2, y2, *_a):
+                self.swipes.append((x1, y1, x2, y2))
+                return SimpleNamespace(wait=lambda: None)
+
+        with tempfile.TemporaryDirectory() as td:
+            c = StrongholdAgentController(data_dir=data_dir, preview_path=Path(td) / "fb.png")
+            st_7g = LiveScreenState(
+                width=1280,
+                height=720,
+                is_rest_phase=True,
+                is_ready=False,
+                shop_expanded=True,
+                in_promo_pick=False,
+                hand_full=False,
+                round_num=11,
+                money=7,
+                level=4,
+                upgrade_cost=9,
+                refresh_cost=1,
+                shop_cards={
+                    0: ShopSlotReading(
+                        slot=0,
+                        name=t4_op.name,
+                        kind="operator",
+                        price=4,
+                        tap_point=(300, 620),
+                        norm_rect=[0.18, 0.75, 0.11, 0.23],
+                    )
+                },
+            )
+            c.live_bench_slots = [(2, t1_op.name), (9, t4_op.name)]
+            c.vision.read_state = lambda *_a, **_kw: st_7g  # type: ignore[method-assign]
+            c.vision.read_money = lambda *_a, **_kw: 7  # 资金一分未扣！ # type: ignore[method-assign]
+            c.vision.is_shop_expanded = lambda *_a, **_kw: True  # type: ignore[method-assign]
+            c.vision.detect_occupied_bench_slots = lambda *_a, **_kw: [9, 2]  # type: ignore[method-assign]
+            c.vision.detect_occupied_equip_slots = lambda *_a, **_kw: []  # type: ignore[method-assign]
+            c.vision.find_hand_change_slot = lambda *_a, **_kw: None  # type: ignore[method-assign]
+            c.vision.is_hand_full = lambda *_a, **_kw: False  # type: ignore[method-assign]
+            c.vision.is_bench_full_toast = lambda *_a, **_kw: True  # type: ignore[method-assign]
+            c.vision.recognize_board_map = lambda *_a, **_kw: ("m10", 0.1, 10.0)  # type: ignore[method-assign]
+
+            br = c._get_brain("rule", "rule:auto")
+            br.predict_action = lambda: (ACT_BUY_START + 0, 1.0)  # type: ignore[method-assign]
+            fc = _PopupCtrl()
+            c.execute_rest_turn(
+                None,
+                fc,
+                {"brain": "rule", "dry_run": False, "auto_ready": False, "max_actions_per_round": 1},
+            )
+            # 1) 未扣钱被精准拦截：绝不把 t4_op 塞进影子或整备区；
+            self.assertEqual(len(br.env.bench), 0)
+            self.assertNotIn((0, t4_op.name), c.live_bench_slots)
+            # 2) 自动卖掉最弱的 #2 (t1_op) 破除满手牌死锁（sell_bench_unit 触发拖拽或点击），且关闭了详情遮罩！
+            self.assertFalse(any(bs == 2 for bs, _ in c.live_bench_slots))
+            self.assertGreaterEqual(len(fc.swipes), 1)
+            self.assertTrue(st_7g.hand_full)
+
+    def test_post_verify_active_repair_redeploy_reswap_and_wrong_unit(self) -> None:
+        """回归主诉求：实机回核检出空位/撤卖失败/上错干员后，自动执行补部署/补换人/错人纠正并闭环复核。"""
+        data_dir = resolve_data_dir()
+        brain = self.ctrl._get_brain("rule", "rule:auto")
+        brain.set_map("m10")
+        melee_t1 = next(op for op in brain.env.catalog.operators.values() if op.is_melee and op.tier == 1 and not op.is_healer)
+        melee_t6 = next(op for op in brain.env.catalog.operators.values() if op.is_melee and op.tier >= 5 and not op.is_healer)
+        ranged_t4 = next(op for op in brain.env.catalog.operators.values() if (not op.is_melee) and op.tier >= 4 and not op.is_healer)
+
+        tex_frame = np.full((720, 1280, 3), 45, dtype=np.uint8)
+        tex_frame[100:200, 100:200] = 180
+
+        # ── 场景 A：部署落空（emptied=1）-> 自动避开失败格补部署 + 闭环复核 + 单回合幂等防重 ──
+        with tempfile.TemporaryDirectory() as td:
+            c_a = StrongholdAgentController(data_dir=data_dir, preview_path=Path(td) / "rep_a.png")
+            br_a = c_a._get_brain("rule", "rule:auto")
+            br_a.set_map("m10")
+            c_a.occupied_board_cells = {(2, 1)}
+            c_a.board_unit_records = {(2, 1): ranged_t4.name}
+            c_a._mark_board_cell_operated((2, 1), ranged_t4.name, op_kind="deploy", round_num=6)
+            c_a.live_bench_slots = [(9, ranged_t4.name)]
+            bench_state_a = {"occ": [9]}
+            deploys_a: list[tuple[int, int, int, str]] = []
+
+            def fake_deploy_a(slot, tc, tr, tf, **_kw):
+                deploys_a.append((slot, tc, tr, tf))
+                bench_state_a["occ"] = []
+
+            actor_a = SimpleNamespace(
+                dry_run=False,
+                w=1280,
+                h=720,
+                deploy_from_bench=fake_deploy_a,
+                sell_board_unit=lambda *_a, **_kw: None,
+                recall_from_board=lambda *_a, **_kw: None,
+                _sleep=lambda _ms: None,
+            )
+            inspect_phase = {"repaired": False}
+
+            def fake_inspect_a(_ctx, _ctrl, _act, _pt, **kw):
+                lbl = str(kw.get("label") or "")
+                if "(2,1)" in lbl and not inspect_phase["repaired"]:
+                    return DetailPanelReading(name=None, kind="operator", confidence=0.0, panel_opened=False)
+                return DetailPanelReading(name=ranged_t4.name, kind="operator", confidence=0.95, elite=0, panel_opened=True)
+
+            c_a.inspect_point_via_detail = fake_inspect_a  # type: ignore[method-assign]
+            c_a.vision.read_state = lambda *_a, **_kw: LiveScreenState(  # type: ignore[method-assign]
+                width=1280, height=720, is_rest_phase=True, shop_expanded=True, remaining_deploy=(1 if bench_state_a["occ"] else 0)
+            )
+            vst_a = c_a._verify_operated_board_cells(
+                None, None, actor_a, tex_frame, shop_expanded=True, round_num=6, brain=br_a, allow_fallback_last_rem=False
+            )
+            self.assertEqual(vst_a["emptied"], 1)
+            inspect_phase["repaired"] = True
+            rep_a, _, _ = c_a._repair_after_board_verify(
+                None,
+                None,
+                actor_a,
+                br_a,
+                verify_stats=vst_a,
+                chosen_posture="blue_turtle",
+                focus_fac=None,
+                safe_fallback_cells=[(0, 2, "right"), (0, 1, "right"), (2, 1, "right")],
+                shop_expanded=True,
+                round_num=6,
+                capture_fn=lambda: tex_frame,
+                ensure_expanded_and_scan_fn=lambda **_kw: (True, list(bench_state_a["occ"])),
+            )
+            self.assertEqual(rep_a["triggered"], 1)
+            self.assertEqual(rep_a["redeployed"], 1)
+            self.assertGreaterEqual(rep_a["reverified"], 1)
+            self.assertEqual(len(deploys_a), 1)
+            self.assertNotEqual((deploys_a[0][1], deploys_a[0][2]), (2, 1))
+            self.assertIn(ranged_t4.name, c_a.board_unit_records.values())
+            # 同一回合二次调用必须被幂等锁拦住，绝不无限循环
+            rep_a2, _, _ = c_a._repair_after_board_verify(
+                None, None, actor_a, br_a, verify_stats=vst_a, chosen_posture="blue_turtle", focus_fac=None,
+                safe_fallback_cells=[(0, 2, "right")], shop_expanded=True, round_num=6, capture_fn=lambda: tex_frame,
+            )
+            self.assertEqual(rep_a2["triggered"], 0)
+
+        # ── 场景 B：撤卖失败占格恢复（restored=1, op_kind=vacate）-> 重试售出并验位换上 6 阶核心 ──
+        with tempfile.TemporaryDirectory() as td:
+            c_b = StrongholdAgentController(data_dir=data_dir, preview_path=Path(td) / "rep_b.png")
+            br_b = c_b._get_brain("rule", "rule:auto")
+            br_b.set_map("m10")
+            c_b._mark_board_cell_operated((1, 2), "", op_kind="vacate", round_num=8)
+            c_b.live_bench_slots = [(8, melee_t6.name)]
+            state_b = {"occ": [8], "rem": 0, "sold": [], "deployed": []}
+
+            def fake_sell_b(col, row, **_kw):
+                state_b["sold"].append((col, row))
+                state_b["rem"] = 1
+
+            def fake_deploy_b(slot, tc, tr, tf, **_kw):
+                state_b["deployed"].append((slot, tc, tr))
+                state_b["occ"] = []
+                state_b["rem"] = 0
+
+            actor_b = SimpleNamespace(
+                dry_run=False, w=1280, h=720,
+                deploy_from_bench=fake_deploy_b,
+                sell_board_unit=fake_sell_b,
+                recall_from_board=lambda *_a, **_kw: None,
+                _sleep=lambda _ms: None,
+            )
+
+            def fake_inspect_b(_ctx, _ctrl, _act, _pt, **kw):
+                if state_b["deployed"]:
+                    return DetailPanelReading(name=melee_t6.name, kind="operator", confidence=0.96, elite=0, panel_opened=True)
+                return DetailPanelReading(name=melee_t1.name, kind="operator", confidence=0.95, elite=0, panel_opened=True)
+
+            c_b.inspect_point_via_detail = fake_inspect_b  # type: ignore[method-assign]
+            c_b.vision.read_state = lambda *_a, **_kw: LiveScreenState(  # type: ignore[method-assign]
+                width=1280, height=720, is_rest_phase=True, shop_expanded=True, remaining_deploy=state_b["rem"]
+            )
+            vst_b = c_b._verify_operated_board_cells(
+                None, None, actor_b, tex_frame, shop_expanded=True, round_num=8, brain=br_b, allow_fallback_last_rem=False
+            )
+            self.assertEqual(vst_b["restored"], 1)
+            rep_b, _, _ = c_b._repair_after_board_verify(
+                None, None, actor_b, br_b, verify_stats=vst_b, chosen_posture="blue_turtle", focus_fac=None,
+                safe_fallback_cells=[(1, 2, "right"), (2, 2, "right")], shop_expanded=True, round_num=8,
+                capture_fn=lambda: tex_frame,
+                ensure_expanded_and_scan_fn=lambda **_kw: (True, list(state_b["occ"])),
+            )
+            self.assertEqual(rep_b["reswapped"], 1)
+            self.assertEqual(state_b["sold"], [(1, 2)])
+            self.assertEqual(c_b.board_unit_records.get((1, 2)), melee_t6.name)
+
+        # ── 场景 C：上错同定位弱卡（corrected=1）且预期高阶核心仍在整备区 -> 自动撤回弱卡并换回强卡 ──
+        with tempfile.TemporaryDirectory() as td:
+            c_c = StrongholdAgentController(data_dir=data_dir, preview_path=Path(td) / "rep_c.png")
+            br_c = c_c._get_brain("rule", "rule:auto")
+            br_c.set_map("m10")
+            c_c.occupied_board_cells = {(2, 2)}
+            c_c.board_unit_records = {(2, 2): melee_t6.name}
+            c_c._mark_board_cell_operated((2, 2), melee_t6.name, op_kind="deploy", round_num=9)
+            c_c.live_bench_slots = [(7, melee_t6.name)]
+            state_c = {"occ": [7], "recalled": [], "deployed": []}
+
+            def fake_recall_c(col, row, to_slot, **_kw):
+                state_c["recalled"].append((col, row, to_slot))
+                state_c["occ"] = sorted(set(state_c["occ"] + [to_slot]), reverse=True)
+
+            def fake_deploy_c(slot, tc, tr, tf, **_kw):
+                state_c["deployed"].append((slot, tc, tr))
+                state_c["occ"] = [s for s in state_c["occ"] if s != slot]
+
+            actor_c = SimpleNamespace(
+                dry_run=False, w=1280, h=720,
+                deploy_from_bench=fake_deploy_c,
+                sell_board_unit=lambda *_a, **_kw: None,
+                recall_from_board=fake_recall_c,
+                _sleep=lambda _ms: None,
+            )
+
+            def fake_inspect_c(_ctx, _ctrl, _act, _pt, **kw):
+                lbl = str(kw.get("label") or "")
+                if "整备#7" in lbl:
+                    return DetailPanelReading(name=melee_t6.name, kind="operator", confidence=0.98, elite=0, panel_opened=True)
+                if state_c["deployed"]:
+                    return DetailPanelReading(name=melee_t6.name, kind="operator", confidence=0.98, elite=0, panel_opened=True)
+                return DetailPanelReading(name=melee_t1.name, kind="operator", confidence=0.95, elite=0, panel_opened=True)
+
+            c_c.inspect_point_via_detail = fake_inspect_c  # type: ignore[method-assign]
+            c_c.vision.read_state = lambda *_a, **_kw: LiveScreenState(  # type: ignore[method-assign]
+                width=1280, height=720, is_rest_phase=True, shop_expanded=True, remaining_deploy=0
+            )
+            vst_c = c_c._verify_operated_board_cells(
+                None, None, actor_c, tex_frame, shop_expanded=True, round_num=9, brain=br_c, allow_fallback_last_rem=False
+            )
+            self.assertEqual(vst_c["corrected"], 1)
+            rep_c, _, _ = c_c._repair_after_board_verify(
+                None, None, actor_c, br_c, verify_stats=vst_c, chosen_posture="blue_turtle", focus_fac=None,
+                safe_fallback_cells=[(2, 2, "right")], shop_expanded=True, round_num=9,
+                capture_fn=lambda: tex_frame,
+                ensure_expanded_and_scan_fn=lambda **_kw: (True, list(state_c["occ"])),
+            )
+            self.assertEqual(rep_c["fixed_wrong"], 1)
+            self.assertEqual(len(state_c["recalled"]), 1)
+            self.assertEqual(c_c.board_unit_records.get((2, 2)), melee_t6.name)
+
+    def test_swap_first_bounce_detects_phantom_cell_and_aborts_spam(self) -> None:
+        """回归 R9 森蚺 6 连撞墙：满员换人卖出幽灵空位后首次落位弹回，检出剩余可放=0 且实为空格时立刻熔断中止！"""
+        from env import ACT_END_BALANCED
+
+        data_dir = resolve_data_dir()
+        tex = np.full((720, 1280, 3), 40, dtype=np.uint8)
+        tex[200:400, 200:400] = 160
+
+        class _BounceCtrl:
+            def __init__(self):
+                self.swipes: list[tuple[int, int, int, int]] = []
+
+            def post_screencap(self):
+                return SimpleNamespace(wait=lambda: SimpleNamespace(get=lambda: tex.copy()))
+
+            def post_click(self, *_a):
+                return SimpleNamespace(wait=lambda: None)
+
+            def post_swipe(self, x1, y1, x2, y2, *_a):
+                self.swipes.append((x1, y1, x2, y2))
+                return SimpleNamespace(wait=lambda: None)
+
+        with tempfile.TemporaryDirectory() as td:
+            c = StrongholdAgentController(data_dir=data_dir, preview_path=Path(td) / "r9.png")
+            br = c._get_brain("rule", "rule:auto")
+            br.set_map("m10")
+            melee_t1 = next(op for op in br.env.catalog.operators.values() if op.is_melee and op.tier == 1 and not op.is_healer)
+            melee_t6 = next(op for op in br.env.catalog.operators.values() if op.is_melee and op.tier >= 5 and not op.is_healer)
+            c.occupied_board_cells = {(2, 3)}
+            c.board_unit_records = {(2, 3): melee_t1.name}
+            c.live_bench_slots = [(4, melee_t6.name), (1, melee_t6.name)]
+            c._last_turn_round = 9
+
+            st_full = LiveScreenState(
+                width=1280, height=720, is_rest_phase=True, is_ready=False, shop_expanded=True,
+                round_num=9, money=0, level=4, remaining_deploy=0,
+            )
+            c.vision.read_state = lambda *_a, **_kw: st_full  # type: ignore[method-assign]
+            c.vision.is_shop_expanded = lambda *_a, **_kw: True  # type: ignore[method-assign]
+            c.vision.is_sell_overlay_visible = lambda *_a, **_kw: False  # type: ignore[method-assign]
+            # 模拟森蚺始终弹回整备区 [4, 1]（因为实机已满 8/8，卖出的 (2,3) 其实是幽灵空位）
+            c.vision.detect_occupied_bench_slots = lambda *_a, **_kw: [4, 1]  # type: ignore[method-assign]
+            c.vision.detect_occupied_equip_slots = lambda *_a, **_kw: []  # type: ignore[method-assign]
+            c.vision.recognize_board_map = lambda *_a, **_kw: ("m10", 0.1, 10.0)  # type: ignore[method-assign]
+            c.inspect_point_via_detail = (  # type: ignore[method-assign]
+                lambda *_a, **_kw: DetailPanelReading(name=None, kind="operator", confidence=0.0, panel_opened=False)
+            )
+            br.predict_action = lambda: (ACT_END_BALANCED, 1.0)  # type: ignore[method-assign]
+
+            fc = _BounceCtrl()
+            c.execute_rest_turn(
+                None,
+                fc,
+                {"brain": "rule", "dry_run": False, "auto_ready": False, "max_actions_per_round": 1, "map_id": "m10"},
+            )
+            # 卖出(1次拖) + 首次落位(拖+定朝向=2次拖) = 共 3 次滑动，绝不会继续撞墙 6 次(12+ 次滑动)！
+            self.assertLessEqual(len(fc.swipes), 4)
+
+    def test_bench_summon_detection_no_sell_free_deploy_and_spawn_awareness(self) -> None:
+        """回归待部署区召唤物全链路：详情识别不被召唤者反客为主 + 禁误卖 + 召唤者上场防误判弹回 + 免费部署占独立格 + 回核兼容。"""
+        from env import ACT_END_BALANCED, ACT_SELL_START
+
+        data_dir = resolve_data_dir()
+        geo = StrongholdGeometry(data_dir)
+        # 1) 详情栏识别：标题为「“打字机”」、特质正文提及「鸿雪」-> 必须判 kind='summon' 且绝不被正文干员名反客为主；商店模式绝不匹配召唤物
+        img_panel = np.zeros((720, 1280, 3), dtype=np.uint8)
+        hp_roi = geo.roi_detail_hp_bar(1280, 720)
+        y_mid = hp_roi.y + hp_roi.h // 2
+        img_panel[y_mid - 2 : y_mid + 3, hp_roi.x + 10 : hp_roi.x + 360] = (230, 140, 20)
+        title_r = geo.roi_detail_title(1280, 720)
+        trait_r = geo.roi_detail_trait(1280, 720)
+
+        def fake_ocr_typewriter(_im, rect):
+            if rect.y <= title_r.y + 10 and rect.h <= title_r.h + 10:
+                return [OcrBox("“打字机”", title_r.x + 20, title_r.y + 10, 110, 30)]
+            return [
+                OcrBox("特质", trait_r.x + 10, trait_r.y + 150, 50, 22),
+                OcrBox("不会受到攻击，放在鸿雪周围四格减防23%", trait_r.x + 10, trait_r.y + 185, 320, 28),
+            ]
+
+        vis_sum = StrongholdVision(geo, data_dir, ocr_fn=fake_ocr_typewriter)
+        rd_tw = vis_sum.read_detail_panel(None, img_panel, expected_kind="operator")
+        self.assertEqual(rd_tw.kind, "summon")
+        self.assertEqual(rd_tw.name, "“打字机”")
+        self.assertIsNone(vis_sum.matcher.match("打字机", in_shop_only=True))
+        self.assertIn("鸿雪", vis_sum.summon_owner_ops)
+        self.assertEqual(vis_sum.get_summon_meta("打字机")["position"], "RANGED")
+
+        # 未知新召唤物文本启发式兜底
+        vis_unk = StrongholdVision(
+            geo,
+            data_dir,
+            ocr_fn=lambda _im, _r: [OcrBox("未知小装置：不会受到攻击，在待部署区独立部署", trait_r.x + 10, trait_r.y + 180, 320, 28)],
+        )
+        rd_unk = vis_unk.read_detail_panel(None, img_panel, expected_kind="operator")
+        self.assertEqual(rd_unk.kind, "summon")
+        self.assertEqual(rd_unk.name, "召唤物")
+
+        # 2) 卖牌严格排除召唤物：仅剩召唤物时跳过无效卖牌（0 滑动）
+        tex = np.full((720, 1280, 3), 45, dtype=np.uint8)
+        tex[100:200, 100:200] = 175
+
+        class _RecCtrl:
+            def __init__(self):
+                self.swipes: list[tuple[int, int, int, int]] = []
+                self.clicks: list[tuple[int, int]] = []
+
+            def post_screencap(self):
+                return SimpleNamespace(wait=lambda: SimpleNamespace(get=lambda: tex.copy()))
+
+            def post_click(self, x, y):
+                self.clicks.append((x, y))
+                return SimpleNamespace(wait=lambda: None)
+
+            def post_swipe(self, x1, y1, x2, y2, *_a):
+                self.swipes.append((x1, y1, x2, y2))
+                return SimpleNamespace(wait=lambda: None)
+
+        with tempfile.TemporaryDirectory() as td:
+            c_s = StrongholdAgentController(data_dir=data_dir, preview_path=Path(td) / "sum_sell.png")
+            c_s._record_bench_summon(8, "“打字机”")
+            self.assertEqual(c_s._sellable_bench_slots([8, 3]), [3])
+            self.assertEqual(c_s._sellable_bench_slots([8]), [])
+            st_sell = LiveScreenState(
+                width=1280, height=720, is_rest_phase=True, is_ready=False, shop_expanded=True,
+                round_num=10, money=5, level=4, remaining_deploy=0,
+            )
+            c_s.vision.read_state = lambda *_a, **_kw: st_sell  # type: ignore[method-assign]
+            c_s.vision.is_shop_expanded = lambda *_a, **_kw: True  # type: ignore[method-assign]
+            c_s.vision.detect_occupied_bench_slots = lambda *_a, **_kw: [8]  # type: ignore[method-assign]
+            c_s.vision.detect_occupied_equip_slots = lambda *_a, **_kw: []  # type: ignore[method-assign]
+            c_s.vision.recognize_board_map = lambda *_a, **_kw: ("m10", 0.1, 10.0)  # type: ignore[method-assign]
+            br_s = c_s._get_brain("rule", "rule:auto")
+            br_s.set_map("m10")
+            # 模拟触发卖牌：仅 #8 召唤物在整备区 -> 严禁卖掉召唤物，且阶段 B1.5 自动把 #8 打字机免费部署上高台！
+            seq_s = iter([(ACT_SELL_START + 0, 1.0), (ACT_END_BALANCED, 1.0)])
+            br_s.predict_action = lambda: next(seq_s, (ACT_END_BALANCED, 1.0))  # type: ignore[method-assign]
+            fc_s = _RecCtrl()
+            # 模拟部署召唤物后 #8 离开整备区
+            orig_swipe = fc_s.post_swipe
+            def _swipe_free_sum(x1, y1, x2, y2, *a):
+                c_s.vision.detect_occupied_bench_slots = lambda *_a, **_kw: []  # type: ignore[method-assign]
+                return orig_swipe(x1, y1, x2, y2, *a)
+            fc_s.post_swipe = _swipe_free_sum  # type: ignore[method-assign]
+            c_s.execute_rest_turn(
+                None, fc_s, {"brain": "rule", "dry_run": False, "auto_ready": False, "max_actions_per_round": 2, "map_id": "m10"}
+            )
+            # 召唤物已免费部署入 summon_board_cells，绝未污染真干员 board_unit_records！
+            self.assertEqual(len(c_s.summon_board_cells), 1)
+            self.assertEqual(next(iter(c_s.summon_board_cells.values())), "“打字机”")
+            self.assertEqual(c_s.board_unit_records, {})
+            self.assertEqual(c_s.live_bench_summon_slots, {})
+
+        # 3) 召唤者干员（鸿雪）上场瞬间在原槽位 #8 刷出召唤物 -> 凭 remaining_deploy 减少确认上场成功（不误判弹回/不拉黑格位）并自动免费部署打字机！
+        with tempfile.TemporaryDirectory() as td:
+            c_h = StrongholdAgentController(data_dir=data_dir, preview_path=Path(td) / "sum_hongxue.png")
+            br_h = c_h._get_brain("rule", "rule:auto")
+            br_h.set_map("m10")
+            c_h.live_bench_slots = [(8, "鸿雪")]
+            st_box = {"rem": 1, "occ": [8], "step": 0}
+
+            def _read_st_h(*_a, **_kw):
+                return LiveScreenState(
+                    width=1280, height=720, is_rest_phase=True, is_ready=False, shop_expanded=True,
+                    round_num=9, money=0, level=4, remaining_deploy=st_box["rem"],
+                )
+
+            c_h.vision.read_state = _read_st_h  # type: ignore[method-assign]
+            c_h.vision.is_shop_expanded = lambda *_a, **_kw: True  # type: ignore[method-assign]
+            c_h.vision.is_sell_overlay_visible = lambda *_a, **_kw: False  # type: ignore[method-assign]
+            c_h.vision.detect_occupied_bench_slots = lambda *_a, **_kw: list(st_box["occ"])  # type: ignore[method-assign]
+            c_h.vision.detect_occupied_equip_slots = lambda *_a, **_kw: []  # type: ignore[method-assign]
+            c_h.vision.recognize_board_map = lambda *_a, **_kw: ("m10", 0.1, 10.0)  # type: ignore[method-assign]
+            c_h._write_manual_control({**c_h.DEFAULT_MANUAL_CONTROL, "click_inspect_uncertain": False})
+            br_h.predict_action = lambda: (ACT_END_BALANCED, 1.0)  # type: ignore[method-assign]
+
+            fc_h = _RecCtrl()
+            def _swipe_h(x1, y1, x2, y2, *a):
+                fc_h.swipes.append((x1, y1, x2, y2))
+                # 第 1 次部署（2 次滑动=拖放+定朝向）：鸿雪上场导致 rem 1->0，但 #8 立刻被新生成的打字机占住！
+                # 第 2 次部署（第 3 次滑动起）：阶段 B1.5 免费把 #8 打字机部署上高台 -> #8 变空！
+                if len(fc_h.swipes) == 2:
+                    st_box["rem"] = 0
+                    st_box["occ"] = [8]
+                elif len(fc_h.swipes) >= 4:
+                    st_box["occ"] = []
+                return SimpleNamespace(wait=lambda: None)
+
+            fc_h.post_swipe = _swipe_h  # type: ignore[method-assign]
+            c_h.execute_rest_turn(
+                None, fc_h, {"brain": "rule", "dry_run": False, "auto_ready": False, "max_actions_per_round": 1, "map_id": "m10"}
+            )
+            self.assertIn("鸿雪", c_h.board_unit_records.values())
+            self.assertEqual(len(c_h._match_blocked_ranged_cells), 0)
+            self.assertEqual(len(c_h.summon_board_cells), 1)
+            self.assertEqual(next(iter(c_h.summon_board_cells.values())), "“打字机”")
+
+        # 4) 回核检出棋盘格实机是召唤物：预期真干员格释放真干员记账并归档召唤物格；预期清空格判一致并记录召唤物占格
+        with tempfile.TemporaryDirectory() as td:
+            c_v = StrongholdAgentController(data_dir=data_dir, preview_path=Path(td) / "sum_ver.png")
+            br_v = c_v._get_brain("rule", "rule:auto")
+            c_v.occupied_board_cells = {(0, 1)}
+            c_v.board_unit_records = {(0, 1): "鸿雪"}
+            c_v._mark_board_cell_operated((0, 1), "鸿雪", op_kind="deploy", round_num=9)
+            c_v._mark_board_cell_operated((0, 2), "", op_kind="vacate", round_num=9)
+            c_v.inspect_point_via_detail = (  # type: ignore[method-assign]
+                lambda *_a, **_kw: DetailPanelReading(name="“打字机”", kind="summon", confidence=0.98, panel_opened=True)
+            )
+            actor_v = SimpleNamespace(dry_run=False, w=1280, h=720, _sleep=lambda _ms: None)
+            vst_v = c_v._verify_operated_board_cells(
+                None, None, actor_v, tex, shop_expanded=True, round_num=9, brain=br_v, allow_fallback_last_rem=False
+            )
+            self.assertEqual(vst_v["emptied"], 1)
+            self.assertEqual(vst_v["matched"], 1)
+            self.assertNotIn((0, 1), c_v.board_unit_records)
+            self.assertEqual(c_v.summon_board_cells.get((0, 1)), "“打字机”")
+            self.assertEqual(c_v.summon_board_cells.get((0, 2)), "“打字机”")
+
+
+
 
 class TestWebUiRoiEndpoints(unittest.TestCase):
     def test_roi_config_http_get_post_reset(self) -> None:

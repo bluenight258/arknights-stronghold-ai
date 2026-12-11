@@ -28,8 +28,8 @@ RL_DATA_DIR = RL_DIR / "data"
 MODELS_DIR = MAA_ROOT / "models"
 
 READONLY_REFERENCE_DIRS: tuple[str, ...] = (
-    "StrongholdAssistant",
-    "MAA-AutoPick-Release",
+    "third_party/StrongholdAssistant",
+    "third_party/MAA-AutoPick-Release",
 )
 READONLY_RL_DATA_DIR = "stronghold_rl_ai/data"
 

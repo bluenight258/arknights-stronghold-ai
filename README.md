@@ -31,26 +31,30 @@
 
 ```text
 arknights-stronghold-ai/
-├── 一键启动卫戍V7实机桌面端.bat      # 推荐入口：无黑框启动 PySide6 独立桌面控制台
-├── 一键启动卫戍V6实机助手_图形界面.bat # 兼容入口：同桌面控制台
-├── 一键启动卫戍V5实机助手.bat        # CLI 命令行交互直连入口
-├── stronghold_maa/                  # 实机自动化代理 + Web 服务 + PRTS 桌面前端
-│   ├── desktop_app.py               # PySide6 (QMainWindow + QWebEngineView) 桌面外壳
-│   ├── web_ui.py                    # 本地 HTTP/JSON 控制服务与 REST API
-│   ├── run_live.py                  # MaaFramework 原生直连 CLI 启动器
-│   ├── interface.json               # MFAAvalonia Project Interface V2 声明
-│   ├── ui/index.html                # PRTS 战术控制台单页前端
-│   ├── agent/                       # main / onnx_brain / preset_store / vision / geometry / actions
-│   ├── resource/                    # Pipeline JSON、流程模板图、61 策略头像库、OCR 词表
-│   ├── scripts/                     # 依赖安装与模型同步辅助脚本
-│   └── tests/                       # 单元测试、Tier 5 对抗测试与 E2E 浏览器测试
-└── stronghold_rl_ai/                # 2.8.01 离线仿真环境、RulePolicy 规则老师与 PPO 训练管线
-    ├── env.py / combat_sim.py       # 卫戍协议仿真环境与战斗模拟器
-    ├── rule_policy.py               # 2.8.01 纯规则专家策略
-    ├── model.py / train.py          # V7 网络结构、Dream-BC 模仿与 PPO 强化训练
-    ├── batch_train_factions.py      # 多阵营批量训练与 ONNX 导出脚本
-    ├── data/                        # 2.8.01 官方干员、装备、盟约、地图与波次数据
-    └── test_env_and_model.py        # 仿真与模型单元测试
+├── 一键启动卫戍V7实机桌面端.bat        # 推荐入口：无黑框启动 PySide6 独立桌面控制台
+├── 一键启动卫戍实机命令行.bat          # CLI 命令行交互直连入口
+├── stronghold_maa/                    # 实机自动化代理 + Web 服务 + PRTS 桌面前端（100% 自包含可运行）
+│   ├── desktop_app.py                 # PySide6 (QMainWindow + QWebEngineView) 桌面外壳
+│   ├── web_ui.py                      # 本地 HTTP/JSON 控制服务与 REST API
+│   ├── run_live.py                    # MaaFramework 原生直连 CLI 启动器
+│   ├── interface.json                 # MFAAvalonia Project Interface V2 声明
+│   ├── ui/index.html                  # PRTS 战术控制台单页前端
+│   ├── agent/                         # main / onnx_brain / preset_store / roi_store / vision / geometry / actions
+│   ├── data/operator_avatars/         # 可选本地自包含干员彩色头像（运行时不依赖任何第三方目录）
+│   ├── resource/                      # Pipeline JSON、流程模板图、61 策略头像库、OCR 词表
+│   ├── scripts/                       # 依赖安装、5090 模型同步与离线头像库构建工具
+│   └── tests/                         # 单元测试、Tier 5 对抗测试与 E2E 浏览器测试
+├── stronghold_rl_ai/                  # V3_1_1 (2.8.01) 离线仿真环境、RulePolicy 规则老师与 V7/V8 PPO 训练管线
+│   ├── env.py / combat_sim.py         # 卫戍协议仿真环境与战斗模拟器
+│   ├── rule_policy.py / teacher.py    # 2.8.01 纯规则专家策略与老师策略
+│   ├── pivot_policy.py                # 联机/单人动态转型与多专精接力决策器
+│   ├── model.py / v8_algo.py / train.py # V7/V8 Entity Transformer、Round-GAE/HL-Gauss/SIL 与 PPO 训练
+│   ├── batch_train_factions.py        # 多阵营批量训练与 ONNX 导出脚本
+│   ├── distill_teachers.py / distill_pivot_generalist.py # 多专精离线蒸馏与通才训练
+│   ├── eval_policy.py / eval_pivot_hybrid.py / replay_match.py # 离线评测与逐局复盘工具
+│   ├── data/                          # 自包含 2.8.01 官方干员、装备、盟约、召唤物、地图与波次数据
+│   └── test_*.py                      # 仿真、Pivot 策略与 V8 架构单元测试
+└── third_party/                       # （本地可选，已 gitignore）第三方开源参考库物理隔离目录，与可运行代码完全解耦
 ```
 
 ---
@@ -84,7 +88,7 @@ python -m zipfile -e models_solo_v7_2801.zip .
 python -m zipfile -e models_coop_wave18.zip .
 ```
 
-> **提示**：不下载 `.onnx` 模型时，也可以在「单人兜底」分区切换推理引擎为 **纯规则专家引擎** 免模型运行；若希望在前端显示干员彩色头像，可将 `StrongholdAssistant/data/operator_avatars/*.png` 放入 `stronghold_maa/data/operator_avatars/`（未放入时自动降级为哑光职业文字徽章）。
+> **提示**：不下载 `.onnx` 模型时，也可以在「单人兜底」分区切换推理引擎为 **纯规则专家引擎** 免模型运行；若希望在前端显示干员彩色头像，可将干员 PNG 头像放入 `stronghold_maa/data/operator_avatars/`（或通过环境变量 `STRONGHOLD_AVATAR_DIR` 指定路径；未放入时自动降级为哑光职业文字徽章，运行时绝不依赖任何外部参考仓库）。
 
 ### 3. 启动控制台
 
@@ -96,7 +100,7 @@ python -m zipfile -e models_coop_wave18.zip .
   ```powershell
   python -X utf8 stronghold_maa/web_ui.py --port 8765
   ```
-- **命令行直连（支持 `check` / `dry` / `single` / `auto`）**：
+- **命令行直连（支持 `check` / `dry` / `single` / `auto`）**：双击 `一键启动卫戍实机命令行.bat`，或执行：
   ```powershell
   python -X utf8 stronghold_maa/run_live.py --mode check
   python -X utf8 stronghold_maa/run_live.py --mode auto --model models/generalist_v7_2801.onnx

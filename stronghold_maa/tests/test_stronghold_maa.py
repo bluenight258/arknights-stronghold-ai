@@ -678,9 +678,6 @@ class StrongholdMaaTests(unittest.TestCase):
             for st_cn in pref_strats:
                 self.assertIn(st_cn, valid_strat_names, f"{m_fn} 含有非法策略名: {st_cn}")
         self.assertNotIn("~", (ROOT / "web_ui.py").read_text(encoding="utf-8"))
-        handover_doc = ROOT.parent / "交接文档_StrongholdMAA实机托管.md"
-        if handover_doc.is_file():
-            self.assertNotIn("~", handover_doc.read_text(encoding="utf-8"))
         for cur_fn, cur_disp in expected_curated_models.items():
             self.assertEqual(MODEL_DISPLAY_CATALOG[cur_fn][0], cur_disp)
             if (ROOT / "models" / cur_fn).is_file():
@@ -1944,9 +1941,9 @@ class StrongholdMaaTests(unittest.TestCase):
             dbg = ws / "stronghold_maa" / "debug"
             err_dir = dbg / "on_error"
             err_dir.mkdir(parents=True, exist_ok=True)
-            pycache_dir = ws / "auto_stronghold" / "__pycache__"
+            pycache_dir = ws / "stronghold_rl_ai" / "__pycache__"
             pycache_dir.mkdir(parents=True, exist_ok=True)
-            (pycache_dir / "bot.cpython-314.pyc").write_bytes(b"pycdata")
+            (pycache_dir / "env.cpython-314.pyc").write_bytes(b"pycdata")
 
             # 受保护文件
             (dbg / "manual_control.json").write_text('{"paused": false}', encoding="utf-8")
@@ -4720,8 +4717,16 @@ class StrongholdMaaTests(unittest.TestCase):
             bad_mid, _, _ = v_map.recognize_board_map(bad_img, shop_expanded=True)
             self.assertIsNone(bad_mid)
 
-        # 若本地存在 StrongholdAssistant 真实 m01 截图，同步真图回归验证
-        real_m01 = self.data_dir.parent.parent / "StrongholdAssistant" / "src" / "StrongholdAssistant.Tests" / "TestData" / "field-368-64.png"
+        # 若本地 third_party 存在 StrongholdAssistant 真实 m01 截图，同步真图回归验证
+        real_m01 = (
+            self.data_dir.parent.parent
+            / "third_party"
+            / "StrongholdAssistant"
+            / "src"
+            / "StrongholdAssistant.Tests"
+            / "TestData"
+            / "field-368-64.png"
+        )
         if real_m01.is_file():
             raw_m01 = np.fromfile(str(real_m01), dtype=np.uint8)
             img_m01 = cv2.imdecode(raw_m01, cv2.IMREAD_COLOR)
@@ -4812,9 +4817,10 @@ class StrongholdMaaTests(unittest.TestCase):
         finally:
             vis._run_ocr = orig_ocr  # type: ignore[method-assign]
 
-        # 3) 若本地存在官方真实休整期截图，校验右上角圆形头像秒认策略
+        # 3) 若本地 third_party 存在官方真实休整期截图，校验右上角圆形头像秒认策略
         real_board = (
             self.data_dir.parent.parent
+            / "third_party"
             / "StrongholdAssistant"
             / "src"
             / "StrongholdAssistant.Tests"

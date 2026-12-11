@@ -56,7 +56,6 @@ from env import (  # noqa: E402
     ACT_UPGRADE,
     BENCH_CAPACITY,
     BOARD_COLS,
-    BOARD_ROWS,
     BOARD_TILE_COUNT,
     EQ_PRICE_BY_TIER,
     EQUIP_BAG_CAPACITY,
@@ -192,7 +191,7 @@ def _slot_sort_key(item: Any) -> int:
 
 
 def resolve_data_dir() -> Path:
-    for cand in (_ROOT / "data", _RL_DIR / "data", _WORKSPACE / "StrongholdAssistant" / "data"):
+    for cand in (_ROOT / "data", _RL_DIR / "data"):
         if (cand / "garrison_maps.json").is_file() and (cand / "operators.json").is_file():
             return cand
     raise FileNotFoundError("未找到卫戍协议 data/ 数据目录（需要 garrison_maps.json / operators.json 等）")
@@ -1728,24 +1727,19 @@ class OnnxStrongholdBrain:
                     new_shop.append(ShopCard(slot=s, kind="operator", name="", tier=1, price=99, bought=True))
                 elif rd.kind == "equipment" and rd.name in self.env.catalog.equipments:
                     eq = self.env.catalog.equipments[rd.name]
-                    if state.in_promo_pick:
-                        eq_price = 0
-                    elif rd.price is not None and rd.price > 0:
-                        eq_price = rd.price
-                    else:
-                        eq_price = {1: 1, 2: 2, 3: 2, 4: 3, 5: 3, 6: 4}.get(eq.tier, eq.tier)
+                    eq_official = int(getattr(eq, "price", 0) or 0) or EQ_PRICE_BY_TIER.get(eq.tier, eq.tier)
+                    eq_price = 0 if state.in_promo_pick else eq_official
                     new_shop.append(ShopCard(slot=s, kind="equipment", name=eq.name, tier=eq.tier, price=eq_price, eq_spec=eq))
                 elif rd.name in self.env.catalog.operators:
                     op = self.env.catalog.operators[rd.name]
-                    # 晋升免费三选一弹窗下强制 0 金（哪怕 OCR 未读出数字也绝不回退 4 金锁死买牌）；常规商店 0/None 回退官方真实定价
+                    # 晋升免费三选一强制 0 金；常规商店严格锁定 2.8.01 官方基准原价，减费统一由 env._effective_card_price() 计算，
+                    # 彻底杜绝 OCR 错读/跨卡吸价把 3 金干员压成 1–2 金（导致「2 块钱去买 3 块钱」）或对远见/雪域折后价二次重复打折！
                     if state.in_promo_pick:
                         op_price = 0
-                    elif rd.price is not None and rd.price > 0:
-                        op_price = rd.price
-                    elif op.name in ("真理", "至简"):
+                    elif op.name in SPECIAL_ONE_GOLD_OPS:
                         op_price = 1
                     else:
-                        op_price = {1: 2, 2: 3, 3: 3, 4: 3, 5: 4, 6: 4}.get(op.tier, 3)
+                        op_price = OP_PRICE_BY_TIER.get(op.tier, 3)
                     new_shop.append(ShopCard(slot=s, kind="operator", name=op.name, tier=op.tier, price=op_price, op_spec=op))
                     # 若某单核心阵营干员实际出现在商店中且不在主动避开名单内，说明该核心阵营本局未被 Ban，自动纠偏！
                     if (

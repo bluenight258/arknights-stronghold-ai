@@ -84,16 +84,19 @@ def compute_stack_boss_eval_score(
     *,
     is_generalist: bool = False,
     stage2_focus_weight: float = 0.0,
+    r14_primary_clear: bool = False,
 ) -> float:
     """
     4 人叠层 + Boss 决战（stack_boss_reward）选模评分（单次通关率绝对主导）：
       - 彻底修复旧版 stack_m * 0.65（688 层占 447 分）把通关率（120 分）淹没的问题；
       - +1% 通关率 = +2.2 分（约等同 +73 层），层数仅作同通关率时的轻量决胜项；
-      - 通才模式不歧视双 3 核 / 精准奥术灵巧流派，同时兼顾 3 核与 6 核活跃阵营多样性防坍缩。
+      - 通才模式不歧视双 3 核 / 精准奥术灵巧流派，同时兼顾 3 核与 6 核活跃阵营多样性防坍缩；
+      - r14_primary_clear=True 时，以「真存活 R14 正式通关率（clear_rate）」为核心主导，兼顾含锁血 R14 击杀率与 R15 隐秘核心奖励击杀率。
     """
     boss_cr = float(ev_d.get("clear_rate", 0.0))
     r14_cr = float(ev_d.get("r14_clear_rate", 0.0))
-    boss_dmg = float(ev_d.get("r15_boss_dmg_ratio", 0.0))
+    r15_cr = float(ev_d.get("r15_clear_rate", 0.0))
+    boss_dmg = float(ev_d.get("r14_boss_dmg_ratio", 0.0) if r14_primary_clear else ev_d.get("r15_boss_dmg_ratio", 0.0))
     if is_generalist:
         stack_raw = min(650.0, float(ev_d.get("avg_core_layers", 0.0)))
     else:
@@ -101,15 +104,27 @@ def compute_stack_boss_eval_score(
     avg_leaks = float(ev_d.get("avg_leaks", 0.0))
     def_seal = float(ev_d.get("defender_sealed_rate", 0.0))
     waste = float(ev_d.get("avg_gold_wasted", 0.0))
-    score = (
-        boss_cr * 220.0
-        + r14_cr * 25.0
-        + boss_dmg * 18.0
-        + stack_raw * 0.03
-        - min(6.0, avg_leaks * 0.06)
-        - max(0.0, def_seal - 0.01) * 150.0
-        - max(0.0, waste - 4.0) * 0.35
-    )
+    if r14_primary_clear:
+        score = (
+            boss_cr * 220.0
+            + r14_cr * 55.0
+            + r15_cr * 45.0
+            + boss_dmg * 18.0
+            + stack_raw * 0.03
+            - min(6.0, avg_leaks * 0.06)
+            - max(0.0, def_seal - 0.01) * 150.0
+            - max(0.0, waste - 4.0) * 0.35
+        )
+    else:
+        score = (
+            boss_cr * 220.0
+            + r14_cr * 25.0
+            + boss_dmg * 18.0
+            + stack_raw * 0.03
+            - min(6.0, avg_leaks * 0.06)
+            - max(0.0, def_seal - 0.01) * 150.0
+            - max(0.0, waste - 4.0) * 0.35
+        )
     if is_generalist:
         c3_map = ev_d.get("core_3c_rates") or {}
         c6_map = ev_d.get("core_6c_rates") or {}
@@ -122,8 +137,19 @@ def compute_stack_boss_eval_score(
     return score
 
 
-def _clear_rate_rank_key(ev_d: dict[str, Any]) -> tuple[float, float, float, float]:
+def _clear_rate_rank_key(
+    ev_d: dict[str, Any],
+    *,
+    r14_primary_clear: bool = False,
+) -> tuple[float, float, float, float]:
     """纯单次通关率优先排序键（用于独立维护 best_clear.pt / best_clear.onnx，防止丢失峰值通关权重）。"""
+    if r14_primary_clear:
+        return (
+            float(ev_d.get("clear_rate", -1.0)),
+            float(ev_d.get("r14_clear_rate", -1.0)),
+            float(ev_d.get("r15_clear_rate", -1.0)),
+            float(ev_d.get("avg_reward", -1e9)),
+        )
     return (
         float(ev_d.get("clear_rate", -1.0)),
         float(ev_d.get("r14_clear_rate", -1.0)),
@@ -210,7 +236,10 @@ class EvalStats:
     defender_sealed_rate: float = 0.0
     ranged_high_rate: float = 0.0
     r14_clear_rate: float = 0.0
+    r15_clear_rate: float = 0.0
+    r14_boss_dmg_ratio: float = 0.0
     r15_boss_dmg_ratio: float = 0.0
+    avg_virtual_hp: float = 0.0
     avg_leaks: float = 0.0
     avg_hp_damage: float = 0.0
     would_die_rate: float = 0.0
@@ -250,6 +279,9 @@ def _collect_teacher_chunk(
     stack_boss_reward = bool(rest[2]) if len(rest) >= 3 else False
     enable_v8_obs = bool(rest[3]) if len(rest) >= 4 else False
     smooth_boss_reward = bool(rest[4]) if len(rest) >= 5 else False
+    difficulty_mode = str(rest[5]) if len(rest) >= 6 else "mode_multi_abyss"
+    negative_hp_penalty = bool(rest[6]) if len(rest) >= 7 else False
+    r14_primary_clear = bool(rest[7]) if len(rest) >= 8 else False
     env = StrongholdRLEnv(
         data_dir=data_dir,
         focus_faction=focus_faction,
@@ -264,6 +296,9 @@ def _collect_teacher_chunk(
         pure_outcome_reward=pure_outcome_reward,
         stack_boss_reward=stack_boss_reward,
         smooth_boss_reward=smooth_boss_reward,
+        difficulty_mode=difficulty_mode,
+        negative_hp_penalty=negative_hp_penalty,
+        r14_primary_clear=r14_primary_clear,
     )
     teacher = TeacherPolicy()
     gamma = 0.99
@@ -329,7 +364,10 @@ class _EvalAccumulator:
         self.equips: list[int] = []
         self.ranged_deaths: list[int] = []
         self.r14_clears = 0
+        self.r15_clears = 0
+        self.r14_boss_dmgs: list[float] = []
         self.r15_boss_dmgs: list[float] = []
+        self.virtual_hps: list[int] = []
         self.leaks_list: list[int] = []
         self.hp_dmg_list: list[int] = []
         self.would_dies = 0
@@ -367,7 +405,11 @@ class _EvalAccumulator:
         self.ranged_deaths.append(info.get("ranged_deaths", 0))
         if info.get("r14_boss_cleared", False):
             self.r14_clears += 1
+        if info.get("r15_boss_cleared", False):
+            self.r15_clears += 1
+        self.r14_boss_dmgs.append(float(info.get("r14_boss_dmg_ratio", 0.0)))
         self.r15_boss_dmgs.append(float(info.get("r15_boss_dmg_ratio", 0.0)))
+        self.virtual_hps.append(int(info.get("virtual_hp", info.get("hp", 0))))
         self.leaks_list.append(int(info.get("leaks", 0)))
         self.hp_dmg_list.append(int(info.get("hp_damage_taken", 0)))
         if info.get("would_have_died", False):
@@ -426,7 +468,10 @@ class _EvalAccumulator:
             defender_sealed_rate=self.def_sl_tot / max(1, self.def_pl_tot),
             ranged_high_rate=self.rng_hi_tot / max(1, self.rng_pl_tot),
             r14_clear_rate=self.r14_clears / denom,
+            r15_clear_rate=self.r15_clears / denom,
+            r14_boss_dmg_ratio=float(np.mean(self.r14_boss_dmgs)),
             r15_boss_dmg_ratio=float(np.mean(self.r15_boss_dmgs)),
+            avg_virtual_hp=float(np.mean(self.virtual_hps)),
             avg_leaks=float(np.mean(self.leaks_list)),
             avg_hp_damage=float(np.mean(self.hp_dmg_list)),
             would_die_rate=self.would_dies / denom,
@@ -456,6 +501,9 @@ def evaluate_teacher(
     pure_outcome_reward: bool = False,
     stack_boss_reward: bool = False,
     smooth_boss_reward: bool = False,
+    difficulty_mode: str = "mode_multi_abyss",
+    negative_hp_penalty: bool = False,
+    r14_primary_clear: bool = False,
 ) -> EvalStats:
     env = StrongholdRLEnv(
         data_dir=data_dir,
@@ -472,6 +520,9 @@ def evaluate_teacher(
         pure_outcome_reward=pure_outcome_reward,
         stack_boss_reward=stack_boss_reward,
         smooth_boss_reward=smooth_boss_reward,
+        difficulty_mode=difficulty_mode,
+        negative_hp_penalty=negative_hp_penalty,
+        r14_primary_clear=r14_primary_clear,
         boss_hp_scale=1.0,
     )
     teacher = TeacherPolicy()
@@ -497,10 +548,13 @@ def evaluate_model(
     pure_outcome_reward: bool = False,
     stack_boss_reward: bool = False,
     smooth_boss_reward: bool = False,
+    difficulty_mode: str = "mode_multi_abyss",
+    negative_hp_penalty: bool = False,
+    r14_primary_clear: bool = False,
     eval_batch_envs: int = 32,
     use_bf16: bool = False,
 ) -> EvalStats:
-    """固定种子评测（默认 32 环境批量推理提速 10–25x，且永远锁定 boss_hp_scale=1.0 满血官方深渊）。"""
+    """固定种子评测（默认 32 环境批量推理提速 10–25x，且永远锁定 boss_hp_scale=1.0 满血）。"""
     env_kwargs = dict(
         data_dir=data_dir,
         focus_faction=focus_faction,
@@ -516,6 +570,9 @@ def evaluate_model(
         pure_outcome_reward=pure_outcome_reward,
         stack_boss_reward=stack_boss_reward,
         smooth_boss_reward=smooth_boss_reward,
+        difficulty_mode=difficulty_mode,
+        negative_hp_penalty=negative_hp_penalty,
+        r14_primary_clear=r14_primary_clear,
         boss_hp_scale=1.0,
     )
     was_training = model.training
@@ -610,6 +667,9 @@ class VectorizedEnvs:
         pure_outcome_reward: bool = False,
         stack_boss_reward: bool = False,
         smooth_boss_reward: bool = False,
+        difficulty_mode: str = "mode_multi_abyss",
+        negative_hp_penalty: bool = False,
+        r14_primary_clear: bool = False,
         boss_hp_scale: float = 1.0,
         crn_group_size: int = 1,
         group_id_base: int = 0,
@@ -633,6 +693,9 @@ class VectorizedEnvs:
                 pure_outcome_reward=pure_outcome_reward,
                 stack_boss_reward=stack_boss_reward,
                 smooth_boss_reward=smooth_boss_reward,
+                difficulty_mode=difficulty_mode,
+                negative_hp_penalty=negative_hp_penalty,
+                r14_primary_clear=r14_primary_clear,
                 boss_hp_scale=boss_hp_scale,
             )
             for i in range(num_envs)
@@ -762,6 +825,9 @@ def _env_worker_loop(
     boss_hp_scale: float = 1.0,
     crn_group_size: int = 1,
     group_id_base: int = 0,
+    difficulty_mode: str = "mode_multi_abyss",
+    negative_hp_penalty: bool = False,
+    r14_primary_clear: bool = False,
 ) -> None:
     """多核并行采样工作进程：独立承载 count 个物理塔防仿真环境，吃满多核 CPU 喂饱 RTX 5090。"""
     vec = VectorizedEnvs(
@@ -781,6 +847,9 @@ def _env_worker_loop(
         pure_outcome_reward=pure_outcome_reward,
         stack_boss_reward=stack_boss_reward,
         smooth_boss_reward=smooth_boss_reward,
+        difficulty_mode=difficulty_mode,
+        negative_hp_penalty=negative_hp_penalty,
+        r14_primary_clear=r14_primary_clear,
         boss_hp_scale=boss_hp_scale,
         crn_group_size=crn_group_size,
         group_id_base=group_id_base,
@@ -835,6 +904,9 @@ class SubprocVecEnv:
         pure_outcome_reward: bool = False,
         stack_boss_reward: bool = False,
         smooth_boss_reward: bool = False,
+        difficulty_mode: str = "mode_multi_abyss",
+        negative_hp_penalty: bool = False,
+        r14_primary_clear: bool = False,
         boss_hp_scale: float = 1.0,
         crn_group_size: int = 1,
     ):
@@ -893,6 +965,9 @@ class SubprocVecEnv:
                             boss_hp_scale,
                             g,
                             wi * 1000000,
+                            difficulty_mode,
+                            negative_hp_penalty,
+                            r14_primary_clear,
                         ),
                         daemon=True,
                     )
@@ -1069,6 +1144,9 @@ def run_bc_pretraining(
     pure_outcome_reward: bool = False,
     stack_boss_reward: bool = False,
     smooth_boss_reward: bool = False,
+    difficulty_mode: str = "mode_multi_abyss",
+    negative_hp_penalty: bool = False,
+    r14_primary_clear: bool = False,
 ) -> None:
     if bc_episodes <= 0 or bc_epochs <= 0:
         return
@@ -1101,6 +1179,9 @@ def run_bc_pretraining(
                     stack_boss_reward,
                     enable_v8_obs,
                     smooth_boss_reward,
+                    difficulty_mode,
+                    negative_hp_penalty,
+                    r14_primary_clear,
                 )
             )
             seed_cursor += cnt
@@ -1129,6 +1210,9 @@ def run_bc_pretraining(
                 stack_boss_reward,
                 enable_v8_obs,
                 smooth_boss_reward,
+                difficulty_mode,
+                negative_hp_penalty,
+                r14_primary_clear,
             )
         )
 
@@ -1615,8 +1699,25 @@ def main() -> int:
     parser.add_argument("--crn-group-size", type=int, default=None, help="CRN 同种子分组大小（默认 1=关闭；v8-recipe 默认 4）")
     parser.add_argument("--crn-alpha", type=float, default=0.25, help="CRN 同组去噪优势融合比例（默认 0.25）")
     parser.add_argument("--boss-curriculum", action="store_true", help="启用自适应 Boss 血量混合课程（30%% 满血锚定 + 70%% 动态爬坡）")
+    parser.add_argument("--no-boss-curriculum", action="store_true", help="强制关闭自适应 Boss 血量课程（覆盖 --v8-recipe 默认开启，全程 1.00x 满血）")
     parser.add_argument("--boss-scale-start", type=float, default=0.45, help="Boss 血量课程起始倍率（默认 0.45）")
     parser.add_argument("--smooth-boss-reward", action="store_true", help="启用平滑凸进度 R15 终局 Boss 奖励并软化 stack_boss 低血倍率")
+    parser.add_argument(
+        "--difficulty-mode",
+        default="mode_multi_abyss",
+        choices=("mode_multi_abyss", "mode_single_20", "mode_multi_hard", "mode_multi_normal", "mode_multi_funny"),
+        help="波次与 Boss 血池难度模式（默认 mode_multi_abyss；单人 20 难请传 mode_single_20）",
+    )
+    parser.add_argument(
+        "--negative-hp-penalty",
+        action="store_true",
+        help="配合 --stack-boss-reward 锁 1 血练后期，同时追踪有符号虚拟血量（允许变为负数）并对跨 0 与负血掉血持续重罚",
+    )
+    parser.add_argument(
+        "--r14-primary-clear",
+        action="store_true",
+        help="按官方单人口径：R14 最终攻势打过 Boss 即正式通关（含真存活大奖），R15 隐秘核心作为额外高额奖励内容",
+    )
     parser.add_argument("--sil-buffer-size", type=int, default=None, help="SIL 稀缺胜局/高削血轨迹回放池容量（默认 0=关闭；v8-recipe 默认 128）")
     parser.add_argument("--sil-coef", type=float, default=0.15, help="SIL 自我模仿损失权重（默认 0.15）")
     parser.add_argument("--sil-batches", type=int, default=4, help="每轮 PPO 后执行的 SIL 小批量步数（默认 4）")
@@ -1650,6 +1751,8 @@ def main() -> int:
             args.crn_group_size = 4
         if args.sil_buffer_size is None:
             args.sil_buffer_size = 128
+    if args.no_boss_curriculum:
+        args.boss_curriculum = False
     if args.enable_v8_obs:
         args.enable_tile_placement = True
     if args.crn_group_size is None:
@@ -1757,6 +1860,7 @@ def main() -> int:
                 ev_d,
                 is_generalist=(focus_faction is None),
                 stage2_focus_weight=float(args.stage2_focus_weight),
+                r14_primary_clear=bool(args.r14_primary_clear),
             )
         if args.pure_outcome_reward:
             return float(ev_d.get("clear_rate", 0.0)) * 100.0 + float(ev_d.get("avg_reward", 0.0)) * 0.5
@@ -1791,6 +1895,9 @@ def main() -> int:
             "crn_group_size": int(args.crn_group_size),
             "boss_curriculum": bool(args.boss_curriculum),
             "smooth_boss_reward": bool(args.smooth_boss_reward),
+            "difficulty_mode": str(args.difficulty_mode),
+            "negative_hp_penalty": bool(args.negative_hp_penalty),
+            "r14_primary_clear": bool(args.r14_primary_clear),
             "sil_buffer_size": int(args.sil_buffer_size),
             "upgrade_elite_gate": args.upgrade_elite_gate,
             "vf_warmup_updates": args.vf_warmup_updates,
@@ -1829,7 +1936,7 @@ def main() -> int:
         f"专精阵营={focus_faction or '全阵营通才'}（锁定不被Ban） | "
         f"强制Ban={list(exclude_factions) or '无'} | 锁定策略池={list(allowed_strategies) or '全15策略'} | "
         f"特化混采={f'{force_strategy}@{force_strategy_prob:.2f}' if force_strategy else '无'} | "
-        f"6核权重={args.stage2_focus_weight:.2f} | 叠层Boss={args.stack_boss_reward} | 平滑Boss奖={args.smooth_boss_reward} | "
+        f"6核权重={args.stage2_focus_weight:.2f} | 难度={args.difficulty_mode} | 叠层Boss={args.stack_boss_reward} | 负血续罚={args.negative_hp_penalty} | R14主通关={args.r14_primary_clear} | 平滑Boss奖={args.smooth_boss_reward} | "
         f"RoundGAE={args.round_gae} | HL-Gauss={args.hl_gauss_value} | PhaseBal={args.phase_balance} | "
         f"CRN={args.crn_group_size} | BossCurr={args.boss_curriculum}({args.boss_scale_start:.2f}) | "
         f"SIL={args.sil_buffer_size} | ExIt={args.exit_placement_interval} | EvalBatch={args.eval_batch_envs}"
@@ -1838,6 +1945,13 @@ def main() -> int:
     def _sb_tag(ev_s: EvalStats) -> str:
         if not args.stack_boss_reward:
             return ""
+        if args.r14_primary_clear:
+            return (
+                f" | R14全过={100 * ev_s.r14_clear_rate:.1f}% R15隐秘={100 * ev_s.r15_clear_rate:.1f}%"
+                f" | 均虚血={ev_s.avg_virtual_hp:+.1f} | R14削={100 * ev_s.r14_boss_dmg_ratio:.1f}% R15削={100 * ev_s.r15_boss_dmg_ratio:.1f}%"
+                f" | 漏={ev_s.avg_leaks:.1f}(原死={100 * ev_s.would_die_rate:.0f}%)"
+                f" | 伊桑={ev_s.avg_ethan_flips:.2f}(中{ev_s.avg_ethan_focus_hits:.2f})"
+            )
         return (
             f" | R14过={100 * ev_s.r14_clear_rate:.1f}% R15削血={100 * ev_s.r15_boss_dmg_ratio:.1f}%"
             f" | 漏={ev_s.avg_leaks:.1f}(原死={100 * ev_s.would_die_rate:.0f}%)"
@@ -1860,6 +1974,9 @@ def main() -> int:
         pure_outcome_reward=args.pure_outcome_reward,
         stack_boss_reward=args.stack_boss_reward,
         smooth_boss_reward=args.smooth_boss_reward,
+        difficulty_mode=args.difficulty_mode,
+        negative_hp_penalty=args.negative_hp_penalty,
+        r14_primary_clear=args.r14_primary_clear,
     )
     logger.info(
         f"📏 V6.5 规则老师基准线（{teacher_stats.episodes} 局）："
@@ -1909,13 +2026,13 @@ def main() -> int:
                 bc_ckpt = torch.load(best_clear_pt, map_location="cpu", weights_only=False)
                 bc_ev = (bc_ckpt.get("meta") or {}).get("eval") or {}
                 if "clear_rate" in bc_ev:
-                    best_clear_key = _clear_rate_rank_key(bc_ev)
+                    best_clear_key = _clear_rate_rank_key(bc_ev, r14_primary_clear=bool(args.r14_primary_clear))
             except Exception:
                 pass
         if best_clear_key[0] < 0.0:
             r_ev_c = meta.get("eval") or {}
             if "clear_rate" in r_ev_c:
-                best_clear_key = _clear_rate_rank_key(r_ev_c)
+                best_clear_key = _clear_rate_rank_key(r_ev_c, r14_primary_clear=bool(args.r14_primary_clear))
         logger.info(
             f"♻️ 已无损断点续训恢复：{args.resume} | 接力轮次={start_update}/{args.ppo_updates} | "
             f"累计步数={total_env_steps:,} | 历史最优分={best_score:.2f}"
@@ -1981,6 +2098,9 @@ def main() -> int:
                     pure_outcome_reward=args.pure_outcome_reward,
                     stack_boss_reward=args.stack_boss_reward,
                     smooth_boss_reward=args.smooth_boss_reward,
+                    difficulty_mode=args.difficulty_mode,
+                    negative_hp_penalty=args.negative_hp_penalty,
+                    r14_primary_clear=args.r14_primary_clear,
                 )
 
         if args.warm_bc_first:
@@ -2007,6 +2127,9 @@ def main() -> int:
             pure_outcome_reward=args.pure_outcome_reward,
             stack_boss_reward=args.stack_boss_reward,
             smooth_boss_reward=args.smooth_boss_reward,
+            difficulty_mode=args.difficulty_mode,
+            negative_hp_penalty=args.negative_hp_penalty,
+            r14_primary_clear=args.r14_primary_clear,
             eval_batch_envs=args.eval_batch_envs,
             use_bf16=use_bf16,
         )
@@ -2023,7 +2146,7 @@ def main() -> int:
             logger.info(_format_ecology_line(init_eval))
         logger.metric({"stage": "init_eval", "update": 0, **asdict(init_eval)})
         best_score = _calc_eval_score(init_eval)
-        best_clear_key = _clear_rate_rank_key(asdict(init_eval))
+        best_clear_key = _clear_rate_rank_key(asdict(init_eval), r14_primary_clear=bool(args.r14_primary_clear))
         init_meta = _build_ckpt_meta("init", init_eval)
         save_checkpoint(
             model,
@@ -2086,6 +2209,9 @@ def main() -> int:
             pure_outcome_reward=args.pure_outcome_reward,
             stack_boss_reward=args.stack_boss_reward,
             smooth_boss_reward=args.smooth_boss_reward,
+            difficulty_mode=args.difficulty_mode,
+            negative_hp_penalty=args.negative_hp_penalty,
+            r14_primary_clear=args.r14_primary_clear,
         )
         bc_eval = evaluate_model(
             model,
@@ -2105,6 +2231,9 @@ def main() -> int:
             pure_outcome_reward=args.pure_outcome_reward,
             stack_boss_reward=args.stack_boss_reward,
             smooth_boss_reward=args.smooth_boss_reward,
+            difficulty_mode=args.difficulty_mode,
+            negative_hp_penalty=args.negative_hp_penalty,
+            r14_primary_clear=args.r14_primary_clear,
             eval_batch_envs=args.eval_batch_envs,
             use_bf16=use_bf16,
         )
@@ -2122,7 +2251,7 @@ def main() -> int:
         stage_tag = "zero_init" if is_zero_scratch else "bc"
         logger.metric({"stage": f"{stage_tag}_eval", "update": 0, **asdict(bc_eval)})
         best_score = _calc_eval_score(bc_eval)
-        best_clear_key = _clear_rate_rank_key(asdict(bc_eval))
+        best_clear_key = _clear_rate_rank_key(asdict(bc_eval), r14_primary_clear=bool(args.r14_primary_clear))
         bc_meta = _build_ckpt_meta(stage_tag, bc_eval)
         save_checkpoint(
             model,
@@ -2160,6 +2289,9 @@ def main() -> int:
             pure_outcome_reward=args.pure_outcome_reward,
             stack_boss_reward=args.stack_boss_reward,
             smooth_boss_reward=args.smooth_boss_reward,
+            difficulty_mode=args.difficulty_mode,
+            negative_hp_penalty=args.negative_hp_penalty,
+            r14_primary_clear=args.r14_primary_clear,
         )
         if args.env_workers > 1 and args.num_envs >= args.env_workers:
             vec_envs = SubprocVecEnv(
@@ -2360,12 +2492,15 @@ def main() -> int:
 
                     if 0 <= ei < N:
                         gid = int(fin.get("seed_group_id", -1))
+                        r14_dmg = float(fin.get("r14_boss_dmg_ratio", 0.0))
                         r15_dmg = float(fin.get("r15_boss_dmg_ratio", 0.0))
+                        aux_boss_dmg = (0.7 * r14_dmg + 0.3 * r15_dmg) if args.r14_primary_clear else r15_dmg
+                        sil_boss_dmg = r14_dmg if args.r14_primary_clear else r15_dmg
                         core_lay_norm = min(1.0, float(fin.get("core_layers", 0)) / 600.0)
                         for st_t in rollout_ep_steps[ei]:
                             buf_ep_gid[st_t, ei] = gid
                             buf_ep_ret[st_t, ei] = ep_ret
-                            buf_aux_dmg[st_t, ei] = r15_dmg
+                            buf_aux_dmg[st_t, ei] = aux_boss_dmg
                             buf_aux_layers[st_t, ei] = core_lay_norm
                             buf_aux_ep_valid[st_t, ei] = True
                         rollout_ep_steps[ei].clear()
@@ -2384,7 +2519,7 @@ def main() -> int:
                                 actions=np.asarray(ep_sil_act[ei], dtype=np.int64),
                                 mc_returns=mc_r,
                                 cleared=bool(fin["cleared"]),
-                                r15_boss_dmg_ratio=r15_dmg,
+                                r15_boss_dmg_ratio=sil_boss_dmg,
                                 episode_return=ep_ret,
                                 faction=fac_key,
                             )
@@ -2670,12 +2805,15 @@ def main() -> int:
                     pure_outcome_reward=args.pure_outcome_reward,
                     stack_boss_reward=args.stack_boss_reward,
                     smooth_boss_reward=args.smooth_boss_reward,
+                    difficulty_mode=args.difficulty_mode,
+                    negative_hp_penalty=args.negative_hp_penalty,
+                    r14_primary_clear=args.r14_primary_clear,
                     eval_batch_envs=args.eval_batch_envs,
                     use_bf16=use_bf16,
                 )
                 score = _calc_eval_score(ev)
                 is_best = score > best_score
-                clear_key = _clear_rate_rank_key(asdict(ev))
+                clear_key = _clear_rate_rank_key(asdict(ev), r14_primary_clear=bool(args.r14_primary_clear))
                 is_best_clear = clear_key > best_clear_key
                 ckpt_meta = _build_ckpt_meta("ppo", ev, update=update, env_steps=total_env_steps)
                 if is_best:
