@@ -1,5 +1,5 @@
 # StrongholdMAA Python Agent 依赖（配合 MFAAvalonia 外壳使用，无需安装 PyTorch！）
-maafw>=4.0.0
+maafw>=5.16.1
 onnxruntime>=1.18.0
 numpy>=1.26.0
 opencv-python>=4.9.0
