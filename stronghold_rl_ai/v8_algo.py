@@ -21,7 +21,13 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
-from scipy.special import erf
+try:
+    from scipy.special import erf
+except ModuleNotFoundError as exc:
+    if exc.name != "scipy":
+        raise
+    # 仅 NumPy 参考实现需要 erf，离线环境可直接使用标准库。
+    erf = np.vectorize(math.erf, otypes=[float])
 
 
 # =============================================================================
@@ -89,11 +95,23 @@ def compute_discounted_mc_returns(
     return out
 
 
+def compute_training_returns(
+    rewards: list[float], round_ends: list[bool], round_gamma: float | None, *, step_gamma: float = 0.99,
+) -> np.ndarray:
+    """BC、SIL 与 PPO 共用折扣单位。常规模式每步折扣，Round-GAE 仅跨回合折扣。"""
+    if len(rewards) != len(round_ends):
+        raise ValueError("奖励与回合边界长度不一致")
+    if round_gamma is None:
+        return compute_discounted_mc_returns(rewards, gamma_intra=step_gamma)
+    return compute_discounted_mc_returns(rewards, round_ends, gamma_round=round_gamma)
+
+
 def blend_crn_group_advantages(
     step_adv: np.ndarray,
     ep_group_ids: np.ndarray,
     ep_returns: np.ndarray,
     *,
+    episode_ids: np.ndarray | None = None,
     crn_alpha: float = 0.25,
     eps: float = 1e-6,
 ) -> np.ndarray:
@@ -105,7 +123,11 @@ def blend_crn_group_advantages(
     """
     adv = np.asarray(step_adv, dtype=np.float32)
     gids = np.asarray(ep_group_ids)
-    rets = np.asarray(ep_returns, dtype=np.float32)
+    rets = np.asarray(ep_returns, dtype=np.float64)
+    # 未传 episode_ids 时保留每行一条轨迹的接口；PPO 传递每步所属的唯一局号。
+    ids = np.arange(adv.size).reshape(adv.shape) if episode_ids is None else np.asarray(episode_ids)
+    if not (adv.shape == gids.shape == rets.shape == ids.shape):
+        raise ValueError("CRN 输入数组形状必须一致")
 
     adv_std = float(adv.std())
     adv_norm = (adv - float(adv.mean())) / (adv_std + eps)
@@ -117,15 +139,15 @@ def blend_crn_group_advantages(
     valid_groups = np.unique(gids[gids >= 0])
     for g in valid_groups:
         idx = gids == g
-        # 注意：同组可能包含多条轨迹的若干步，需检查组内轨迹回报方差是否非零
-        sub = rets[idx]
-        if sub.size < 2:
+        # 每局只计一次，之后广播至本次 rollout 内该局的所有步。
+        _, first, inverse = np.unique(ids[idx], return_index=True, return_inverse=True)
+        sub = rets[idx][first]
+        if sub.size < 2 or np.ptp(sub) <= eps:
             continue
-        mu = float(sub.mean())
         sd = float(sub.std())
         if sd > eps:
-            g_adv = (sub - mu) / (sd + eps)
-            out[idx] = (1.0 - alpha) * adv_norm[idx] + alpha * g_adv
+            g_adv = (sub - sub.mean()) / (sd + eps)
+            out[idx] = (1.0 - alpha) * adv_norm[idx] + alpha * g_adv[inverse.reshape(-1)]
     return out.astype(np.float32)
 
 

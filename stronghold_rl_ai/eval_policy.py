@@ -14,7 +14,8 @@ from typing import Any
 
 import numpy as np
 
-from env import StrongholdRLEnv, TOTAL_ROUNDS, V7_NUM_ACTIONS, V7_OBS_DIM, normalize_faction_name
+from env import StrongholdRLEnv, TOTAL_ROUNDS, NUM_ACTIONS, OBS_DIM, normalize_faction_name
+from checkpoint_config import evaluation_kwargs, load_model
 from train import EvalStats, _evaluate_loop, evaluate_model, evaluate_teacher
 
 
@@ -32,6 +33,7 @@ def evaluate_random(
     force_strategy_prob: float = 0.0,
     upgrade_elite_gate: bool = False,
     pure_outcome_reward: bool = False,
+    **env_kwargs: Any,
 ) -> EvalStats:
     env = StrongholdRLEnv(
         data_dir=data_dir,
@@ -45,6 +47,7 @@ def evaluate_random(
         force_strategy_prob=force_strategy_prob,
         upgrade_elite_gate=upgrade_elite_gate,
         pure_outcome_reward=pure_outcome_reward,
+        **env_kwargs,
     )
     rng = np.random.default_rng(12345)
 
@@ -76,7 +79,7 @@ def main() -> int:
     episodes = max(1, int(args.episodes))
     data_dir = Path(args.data_dir)
     ckpt_path = Path(args.checkpoint)
-    is_v7 = False
+    env_options = evaluation_kwargs({"obs_dim": OBS_DIM, "num_actions": NUM_ACTIONS})
     ckpt: dict[str, Any] | None = None
     device: Any = None
     meta: dict[str, Any] = {}
@@ -84,7 +87,7 @@ def main() -> int:
         import torch
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
-        is_v7 = int(ckpt["obs_dim"]) == V7_OBS_DIM and int(ckpt["num_actions"]) == V7_NUM_ACTIONS
+        env_options = evaluation_kwargs(ckpt)
         meta = ckpt.get("meta") or {}
 
     if args.focus_faction is not None:
@@ -119,26 +122,22 @@ def main() -> int:
         allowed_strategies=strats,
         stage2_focus_weight=s2_weight,
         greedy_stack_mode=greedy_stack,
-        enable_tile_placement=is_v7,
+        **env_options,
         force_strategy=force_strat,
         force_strategy_prob=force_prob,
         upgrade_elite_gate=upgrade_gate,
         pure_outcome_reward=pure_outcome,
     )
 
-    print(f"=== 卫戍协议 AI 正面评测（固定 {episodes} 局 | 专精={focus or '通才'} | 架构={'V7逐格选位' if is_v7 else 'V6阵型'}）===")
+    arch = "V8" if env_options["enable_v8_obs"] else ("V7" if env_options["enable_tile_placement"] else "V6")
+    goal = "R14" if env_options["r14_primary_clear"] else "R15"
+    print(f"=== 卫戍协议 AI 正面评测（固定 {episodes} 局 | 专精={focus or '通才'} | "
+          f"架构={arch} | 难度={env_options['difficulty_mode']} | 通关={goal}）===")
     print(_fmt("Random随机", evaluate_random(data_dir, episodes, **eval_kwargs)))
     print(_fmt("规则老师Teacher", evaluate_teacher(data_dir, episodes, **eval_kwargs)))
 
     if ckpt is not None:
-        from model import StrongholdActorCritic
-        model = StrongholdActorCritic(
-            obs_dim=int(ckpt["obs_dim"]),
-            num_actions=int(ckpt["num_actions"]),
-            hidden_dim=int(ckpt.get("hidden_dim", 384)),
-            num_blocks=int(ckpt.get("num_blocks", 4)),
-        ).to(device)
-        model.load_state_dict(ckpt["model_state"])
+        model = load_model(ckpt, device)
         print(_fmt("训练后RL小模型", evaluate_model(model, device, data_dir, episodes, **eval_kwargs)))
     else:
         print(f"（未找到权重文件 {ckpt_path}，仅展示了 Random 与规则老师基准）")

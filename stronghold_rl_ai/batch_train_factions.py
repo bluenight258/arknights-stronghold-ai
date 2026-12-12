@@ -2488,8 +2488,7 @@ def verify_onnx_io_dims(onnx_path: Path, *, expect_v7: bool = False, expect_v8: 
     """严格校验导出的 best.onnx 文件完好且输入/动作维度匹配（V6=879/28，V7=1227/56，V8=2119/56）。"""
     if not onnx_path.is_file():
         return False
-    min_bytes = 48_000_000 if expect_v8 else (47_500_000 if expect_v7 else 40_000_000)
-    if onnx_path.stat().st_size < min_bytes:
+    if onnx_path.stat().st_size == 0:
         return False
     exp_obs = 2119 if expect_v8 else (1227 if expect_v7 else 879)
     exp_act = 56 if (expect_v7 or expect_v8) else 28
@@ -2509,6 +2508,7 @@ def verify_onnx_io_dims(onnx_path: Path, *, expect_v7: bool = False, expect_v8: 
         try:
             import onnx
 
+            onnx.checker.check_model(str(onnx_path))
             m = onnx.load_model(str(onnx_path), load_external_data=False)
             inps = m.graph.input
             outs = m.graph.output
@@ -2519,7 +2519,7 @@ def verify_onnx_io_dims(onnx_path: Path, *, expect_v7: bool = False, expect_v8: 
             out_d = outs[0].type.tensor_type.shape.dim[1].dim_value
             return int(obs_d) == exp_obs and int(act_d) == exp_act and int(out_d) == exp_act
         except ImportError:
-            return True
+            return False
         except Exception:
             return False
     except Exception:
@@ -2551,10 +2551,13 @@ def inspect_checkpoint_state(
         ckpt = torch.load(latest_pt, map_location="cpu", weights_only=False)
         meta = ckpt.get("meta") or {}
         upd = int(meta.get("update", 0))
-    except Exception:
-        return ("fresh", 0)
+    except Exception as exc:
+        raise RuntimeError(f"无法读取已有断点 {latest_pt}，已停止以免覆盖原训练结果") from exc
 
-    if upd >= target_updates and verify_onnx_io_dims(best_onnx, expect_v7=expect_v7, expect_v8=expect_v8):
+    best_pt = ckpt_dir / "best.pt"
+    if (upd >= target_updates and best_pt.is_file() and best_onnx.is_file()
+            and best_onnx.stat().st_mtime_ns >= best_pt.stat().st_mtime_ns
+            and verify_onnx_io_dims(best_onnx, expect_v7=expect_v7, expect_v8=expect_v8)):
         return ("done", upd)
     return ("resume", upd)
 
@@ -2563,36 +2566,18 @@ def ensure_best_onnx_exported(out_dir: Path, *, expect_v7: bool = False, expect_
     ckpt_dir = out_dir / "checkpoints"
     best_pt = ckpt_dir / "best.pt"
     best_onnx = ckpt_dir / "best.onnx"
-    if verify_onnx_io_dims(best_onnx, expect_v7=expect_v7, expect_v8=expect_v8):
-        return
     if not best_pt.is_file():
+        raise FileNotFoundError(f"缺少最优权重 {best_pt}")
+    if (best_onnx.is_file() and best_onnx.stat().st_mtime_ns >= best_pt.stat().st_mtime_ns
+            and verify_onnx_io_dims(best_onnx, expect_v7=expect_v7, expect_v8=expect_v8)):
         return
-    try:
-        import torch
-        from env import NUM_ACTIONS, OBS_DIM, V7_NUM_ACTIONS, V7_OBS_DIM, V8_NUM_ACTIONS, V8_OBS_DIM
-        from model import StrongholdActorCritic
+    import torch
+    from checkpoint_config import load_model
 
-        ckpt = torch.load(best_pt, map_location="cpu", weights_only=False)
-        meta = ckpt.get("meta") or {}
-        default_obs = V8_OBS_DIM if expect_v8 else (V7_OBS_DIM if expect_v7 else OBS_DIM)
-        default_act = V8_NUM_ACTIONS if expect_v8 else (V7_NUM_ACTIONS if expect_v7 else NUM_ACTIONS)
-        model = StrongholdActorCritic(
-            obs_dim=int(ckpt.get("obs_dim", default_obs)),
-            num_actions=int(ckpt.get("num_actions", default_act)),
-            hidden_dim=int(ckpt.get("hidden_dim", 384)),
-            num_blocks=int(ckpt.get("num_blocks", 4)),
-            use_hl_gauss_value=bool(ckpt.get("use_hl_gauss_value", meta.get("use_hl_gauss_value", False))),
-            hl_num_bins=int(ckpt.get("hl_num_bins", meta.get("hl_num_bins", 51))),
-            use_aux_heads=bool(ckpt.get("use_aux_heads", meta.get("use_aux_heads", False))),
-            use_simba_norm=bool(ckpt.get("use_simba_norm", meta.get("use_simba_norm", False))),
-        )
-        model.load_state_dict(ckpt["model_state"])
-        model.eval()
-        model.export_onnx(best_onnx)
-        if not verify_onnx_io_dims(best_onnx, expect_v7=expect_v7, expect_v8=expect_v8):
-            _log(f"⚠️ 补导后的 best.onnx 未通过 V7={expect_v7}/V8={expect_v8} 维度校验: {best_onnx}")
-    except Exception as exc:
-        _log(f"⚠️ 补导 best.onnx 失败 ({best_pt}): {exc}")
+    ckpt = torch.load(best_pt, map_location="cpu", weights_only=False)
+    load_model(ckpt, "cpu").export_onnx(best_onnx)
+    if not verify_onnx_io_dims(best_onnx, expect_v7=expect_v7, expect_v8=expect_v8):
+        raise RuntimeError(f"补导的 ONNX 校验失败 {best_onnx}")
 
 
 def collect_faction_summary(
@@ -3089,11 +3074,21 @@ def main(argv: list[str] | None = None) -> int:
                         )
                         continue
 
-                    ensure_best_onnx_exported(
-                        job.out_dir,
-                        expect_v7=job.spec.enable_tile_placement,
-                        expect_v8=(job.spec.enable_v8_obs or job.spec.v8_recipe),
-                    )
+                    try:
+                        ensure_best_onnx_exported(
+                            job.out_dir,
+                            expect_v7=job.spec.enable_tile_placement,
+                            expect_v8=(job.spec.enable_v8_obs or job.spec.v8_recipe),
+                        )
+                    except Exception as exc:
+                        job.log_fp.close()
+                        overall_rc = 1
+                        _log(f"❌ [{job.spec.slug}] 模型导出或校验失败 {exc}")
+                        summaries[job.spec.slug] = collect_faction_summary(
+                            job.spec, job.out_dir, target_updates=job.target_updates,
+                            status="export_failed", returncode=1, elapsed_sec=time.monotonic() - job.start_time,
+                        )
+                        continue
                     replay_cmd = build_replay_command(job.spec, job.out_dir, replay_eps)
                     job.log_fp.write(
                         f"\n[{time.strftime('%Y-%m-%d %H:%M:%S')}] RUN REPLAY: {' '.join(replay_cmd)}\n"

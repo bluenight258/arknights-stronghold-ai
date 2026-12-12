@@ -620,7 +620,7 @@ class StrongholdMaaTests(unittest.TestCase):
         self.assertEqual(meta["default_avoid"], [])
         model_names = {m["name"]: m["display_name"] for m in meta.get("models", [])}
         if (ROOT / "models" / "ursus_v7_grid.onnx").is_file():
-            self.assertEqual(model_names.get("ursus_v7_grid.onnx"), "大乌萨斯·V7逐格")
+            self.assertEqual(model_names.get("ursus_v7_grid.onnx"), "大乌萨斯·V8单人20难")
         if (ROOT / "models" / "best.onnx").is_file():
             self.assertEqual(model_names.get("best.onnx"), "全阵营通用兜底")
 
@@ -645,16 +645,16 @@ class StrongholdMaaTests(unittest.TestCase):
             "aegir_v7_2801.onnx": "大阿戈尔·V7(2.8.01)",
             "victoria_v7_2801.onnx": "大维多利亚·V7(2.8.01)",
             "siracusa_v7_2801.onnx": "大叙拉古·V7(2.8.01)",
-            "ursus_v7_grid.onnx": "大乌萨斯·V7逐格",
-            "sargon_v7_grid.onnx": "大萨尔贡·V7逐格",
+            "ursus_v7_grid.onnx": "大乌萨斯·V8单人20难",
+            "sargon_v7_grid.onnx": "大萨尔贡·V8单人20难",
             "kazimierz_v7_grid.onnx": "大卡西米尔·V7逐格",
-            "kjerag_v7_grid.onnx": "大谢拉格·V7逐格",
-            "leithanien_v7_grid.onnx": "大莱塔尼亚·V7逐格",
-            "yan_v7_grid.onnx": "大炎·V7逐格",
-            "iberia_v7_grid.onnx": "大伊比利亚·V7逐格",
-            "aegir_v7_grid.onnx": "大阿戈尔·V7逐格",
-            "victoria_v7_grid.onnx": "大维多利亚·V7逐格",
-            "siracusa_v7_grid.onnx": "大叙拉古·V7逐格",
+            "kjerag_v7_grid.onnx": "大谢拉格·V8单人20难",
+            "leithanien_v7_grid.onnx": "大莱塔尼亚·V8单人20难",
+            "yan_v7_grid.onnx": "大炎·V8单人20难",
+            "iberia_v7_grid.onnx": "大伊比利亚·V8单人20难",
+            "aegir_v7_grid.onnx": "大阿戈尔·V8单人20难",
+            "victoria_v7_grid.onnx": "大维多利亚·V8单人20难",
+            "siracusa_v7_grid.onnx": "大叙拉古·V8单人20难",
             "ursus_dream6.onnx": "大乌萨斯·V6巅峰",
             "best.onnx": "全阵营通用兜底",
         }
@@ -725,7 +725,8 @@ class StrongholdMaaTests(unittest.TestCase):
             for v7_fn in v7_specialists:
                 v7_br = OnnxStrongholdBrain(brain_mode="onnx", model_path=real_models_dir / v7_fn, data_dir=self.data_dir)
                 self.assertTrue(v7_br.is_v7_tile_model)
-                self.assertEqual((v7_br.model_obs_dim, v7_br.model_num_actions), (1227, 56))
+                self.assertIn(v7_br.model_obs_dim, (1227, 2119))
+                self.assertEqual(v7_br.model_num_actions, 56)
                 act_v7, _ = v7_br.predict_action()
                 self.assertTrue(0 <= act_v7 < 28)
                 self.assertIsInstance(v7_br.plan_board_deployment("blue_turtle"), tuple)
@@ -1716,7 +1717,7 @@ class StrongholdMaaTests(unittest.TestCase):
 
         brain = OnnxStrongholdBrain(brain_mode="onnx", model_path=model_path, data_dir=self.data_dir)
         self.assertTrue(brain.is_v7_tile_model)
-        self.assertEqual(brain.model_obs_dim, 1227)
+        self.assertIn(brain.model_obs_dim, (1227, 2119))
         self.assertEqual(brain.model_num_actions, 56)
 
         # 1) 验证 locked_board：已上场干员在合法格 (2,3) 与 (1,1) 时必须保持原格不变，只为未落位干员选新格
@@ -2330,7 +2331,7 @@ class StrongholdMaaTests(unittest.TestCase):
 
         # WebUI 中 kjerag_v7_grid.onnx 挂载 Wave 14 大谢拉格无废金 600 局 Top 5，严禁包含会吞巨人的『雪域礼赠(休露丝)』
         expected_kjerag_top5 = ("众志合一(阿米娅)", "以己之长(陈)", "统御号令(伊奥莱塔)", "二重奏(复奏)", "外勤医疗(Touch)")
-        self.assertEqual(MODEL_DISPLAY_CATALOG["kjerag_v7_grid.onnx"][0], "大谢拉格·V7逐格")
+        self.assertEqual(MODEL_DISPLAY_CATALOG["kjerag_v7_grid.onnx"][0], "大谢拉格·V8单人20难")
         kjerag_prefs = MODEL_DISPLAY_CATALOG["kjerag_v7_grid.onnx"][3]
         self.assertEqual(kjerag_prefs, expected_kjerag_top5)
         self.assertNotIn("雪域礼赠(休露丝)", kjerag_prefs)
@@ -2422,7 +2423,8 @@ class StrongholdMaaTests(unittest.TestCase):
             has_kj_mlynar, _ = core._unit_covenant_status(brain, "玛恩纳", "谢拉格")
             self.assertTrue(has_kj_mlynar)
 
-            # 4) 谢拉格 2/3 开局选策防吞雪山巨人保护：候选含『雪域礼赠(band_kjerag)』时，auto 模式坚决避开并选伊奥莱塔/阿米娅
+            # 4) 谢拉格 2/3 开局选策：2.8.01 下『雪域礼赠(band_kjerag)』已改为纯经济策略且不再吞雪山巨人，
+            # 实机 V8/V7 模型在 auto 模式下可从三项建模被动策略中自主打分择优
             img_strat = np.zeros((720, 1280, 3), dtype=np.uint8)
 
             def ocr_kjerag_strat(_img: np.ndarray, rect: PixelRect) -> list[OcrBox]:
@@ -2438,14 +2440,13 @@ class StrongholdMaaTests(unittest.TestCase):
             core.vision = StrongholdVision(self.geo, self.data_dir, ocr_fn=ocr_kjerag_strat)
             ctrl_st = _FakeController(img_strat)
             kjerag_model = str(ROOT / "models" / "kjerag_v7_grid.onnx")
-            self.assertTrue(Path(kjerag_model).is_file(), f"缺少 V7 谢拉格模型: {kjerag_model}")
+            self.assertTrue(Path(kjerag_model).is_file(), f"缺少谢拉格模型: {kjerag_model}")
             res_kj = core.execute_pick_strategy(
                 None,
                 ctrl_st,
                 {"brain": "onnx", "model_path": kjerag_model, "focus_faction": "谢拉格", "strategy_id": "auto", "dry_run": False},
             )
-            self.assertIn(res_kj["picked"], ("band_ioleta", "band_amiya"))
-            self.assertNotEqual(res_kj["picked"], "band_kjerag")
+            self.assertIn(res_kj["picked"], ("band_kjerag", "band_ioleta", "band_amiya"))
 
             # 若用户手动显式指定 band_kjerag，则依然尊重手动覆盖
             core._strategy_attempts = 0

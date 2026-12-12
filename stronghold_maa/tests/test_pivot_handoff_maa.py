@@ -486,6 +486,47 @@ class TestPivotHandoffMaa(unittest.TestCase):
         self.assertNotIn("transition: all", html)
         self.assertNotIn("aria-controls=", html)
 
+    def test_v8_specialist_aligns_shop_is_focus_new_without_mutating_focus(self) -> None:
+        """校验 V8 单阵营专精构造观测时自动对齐 is_focus_new 且不污染 focus_faction，通才与被 Ban 阵营不受误设。"""
+        from env import SHOP_SLOTS, ShopCard, V7_OBS_DIM, V8_CTX_DIM, V8_OBS_DIM, V8_SHOP_EXTRA_DIM
+
+        vic_path = ROOT / "models" / "victoria_v7_grid.onnx"
+        if not vic_path.is_file():
+            self.skipTest("缺少本地 victoria_v7_grid.onnx")
+
+        br = OnnxStrongholdBrain(brain_mode="onnx", model_path=vic_path, data_dir=RL_DIR / "data")
+        if not br.is_v8_model:
+            self.skipTest("本地 victoria_v7_grid.onnx 非 V8 模型")
+
+        self.assertIsNone(br.focus_faction)
+        self.assertEqual(br._model_focus_hint, "维多利亚")
+        vic_op = next(op for op in br.env.catalog.operators.values() if "维多利亚" in op.core_covenants)
+        br.env.board = []
+        br.env.bench = []
+        br.env.shop = [
+            ShopCard(slot=0, kind="operator", name=vic_op.name, tier=vic_op.tier, price=3, op_spec=vic_op),
+            *[ShopCard(slot=s, kind="operator", name="", tier=1, price=99, bought=True) for s in range(1, SHOP_SLOTS)],
+        ]
+        idx_focus_new = V7_OBS_DIM + V8_CTX_DIM + 1
+
+        # 1) 正常单阵营 V8 推理：商店维多利亚新卡 is_focus_new 必须为 1.0，且结束后 env.focus_faction 保持 None
+        obs_spec = br._build_model_obs()
+        self.assertEqual(obs_spec.shape, (V8_OBS_DIM,))
+        self.assertAlmostEqual(float(obs_spec[idx_focus_new]), 1.0, places=5)
+        self.assertIsNone(br.env.focus_faction)
+
+        # 2) 当维多利亚被 Ban 时，不强行标记 is_focus_new
+        br.set_banned_covenants({"维多利亚"}, set())
+        obs_banned = br._build_model_obs()
+        self.assertAlmostEqual(float(obs_banned[idx_focus_new]), 0.0, places=5)
+        br.set_banned_covenants(set(), set())
+
+        # 3) 通才模型（_model_focus_hint=None）保持 is_focus_new == 0.0
+        br._model_focus_hint = None
+        obs_gen = br._build_model_obs()
+        self.assertAlmostEqual(float(obs_gen[idx_focus_new]), 0.0, places=5)
+        self.assertEqual(V8_SHOP_EXTRA_DIM, 12)
+
 
 if __name__ == "__main__":
     unittest.main()

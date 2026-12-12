@@ -493,7 +493,7 @@ class TestTier5Adversarial(unittest.TestCase):
             self.assertEqual(len(v7_items), 10)
             for item in v7_items:
                 self.assertTrue(item["exists"])
-                self.assertEqual(item["obs_dim"], 1227, f"{item['name']} obs_dim 异常: {item}")
+                self.assertIn(item["obs_dim"], (1227, 2119), f"{item['name']} obs_dim 异常: {item}")
                 self.assertEqual(item["num_actions"], 56, f"{item['name']} num_actions 异常: {item}")
             for v6_name in ("best.onnx", "ursus_dream6.onnx"):
                 if v6_name in models_by_name:

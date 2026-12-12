@@ -14,15 +14,15 @@
 from __future__ import annotations
 
 import math
-import random
 import sys
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from .preset_store import PRIORITY_WEIGHT, VALID_FACINGS
-from .vision import LiveScreenState
+if TYPE_CHECKING:
+    from .vision import LiveScreenState
 
 # 自动定位 stronghold_rl_ai 共享规则与数据目录
 _ROOT = Path(__file__).resolve().parent.parent
@@ -243,13 +243,17 @@ class OnnxStrongholdBrain:
         data_dir: Path | None = None,
         avoid_covenants: Any = None,
         focus_faction: str | None = None,
+        difficulty_mode: str | None = None,
     ):
         self.data_dir = data_dir or resolve_data_dir()
-        self.env = StrongholdRLEnv(data_dir=self.data_dir, seed=2026)
-        self.env.reset(seed=2026)
-        # 实机进入休整回合时默认已完成开局选策略（若实机调用 set_strategy 可覆盖为当前实际策略）
-        if getattr(self.env, "in_strategy_pick", False):
-            self.env.step(ACT_PICK_STRAT_START)
+        # 单人和联机均可能使用 V8，维数无法区分模式。沿用控制台的模型分区。
+        pool = parse_pivot_model_mode(model_path)
+        parts = str(model_path or "").lower().replace(chr(92), "/").split("/")
+        coop = pool == "coop" or (pool is None and ("coop" in parts or "staging_v8_w22" in parts
+                or parts[-1].endswith(("_v7_sb.onnx", "_v8_w22.onnx"))))
+        mode = difficulty_mode or ("mode_multi_abyss" if coop else "mode_single_20")
+        self.env = StrongholdRLEnv(data_dir=self.data_dir, seed=2026, difficulty_mode=mode)
+        self._reset_shadow_env()
         self.teacher = TeacherPolicy()
         self.brain_mode = brain_mode
         self.session: Any = None
@@ -262,7 +266,8 @@ class OnnxStrongholdBrain:
         self.last_lookahead_note: str = ""
         self.model_loaded_path: Path | None = None
         self._last_synced_round: int = 1
-        self._preview_round: int = 1
+        self._preview_round = 0
+        self._refresh_wave_preview(1)
         self._upg_cache: tuple[int, int, int] | None = None
         self.upgrade_blocked_round: int | None = None
         self.avoid_covenants: set[str] = set()
@@ -989,7 +994,7 @@ class OnnxStrongholdBrain:
                     idx = max(0, min(len(eval_cands) - 1, act - ACT_PICK_STRAT_START))
                     return eval_cands[idx], 1.0
 
-                obs = self._adapt_obs_for_model(self.env.get_obs().astype(np.float32), self.model_obs_dim)
+                obs = self._build_model_obs()
                 if mask.shape[0] > self.model_num_actions:
                     mask = mask[: self.model_num_actions]
                 elif mask.shape[0] < self.model_num_actions:
@@ -1084,14 +1089,11 @@ class OnnxStrongholdBrain:
         self._match_banned_add = {c for c in (banned_add or set()) if c in self.env.catalog.additional_covenants}
         self._sync_effective_bans()
 
-    def _refresh_wave_preview(self, round_num: int) -> None:
-        """按当前回合号同步刷新影子环境波次预览（含飞行怪/首领/血防抗特征），避免整局锁死在第 1 回合！"""
+    def _refresh_wave_preview(self, round_num: int, enemy_key: str | None = None) -> None:
+        """同回合沿用预览。若有实际敌人 ID，优先按该 ID 缩小候选范围。"""
         r_clamped = max(1, min(15, int(round_num)))
-        if self._preview_round != r_clamped or self.env.current_preview is None:
-            spawns, preview = self.env.catalog.waves.sample_wave(
-                r_clamped,
-                random.Random(202600 + r_clamped),
-            )
+        if self._preview_round != r_clamped or self.env.current_preview is None or enemy_key:
+            spawns, preview = self.env.catalog.waves.forecast_wave(r_clamped, enemy_key)
             self.env.current_spawns = spawns
             self.env.current_preview = preview
             self._preview_round = r_clamped
@@ -1128,9 +1130,7 @@ class OnnxStrongholdBrain:
             prev_strat = getattr(self.env, "strategy_id", None)
             prev_avoid = set(self.avoid_covenants)
             prev_focus = self.focus_faction
-            self.env.reset(seed=2026)
-            if getattr(self.env, "in_strategy_pick", False):
-                self.env.step(ACT_PICK_STRAT_START)
+            self._reset_shadow_env()
             if prev_strat:
                 self.set_strategy(prev_strat)
             self.set_focus_faction(prev_focus)
@@ -1138,7 +1138,7 @@ class OnnxStrongholdBrain:
             self.set_avoid_covenants(prev_avoid)
             self._upg_cache = None
             self.upgrade_blocked_round = None
-            self._preview_round = 1
+            self._preview_round = 0
             if self.pivot_mode is not None:
                 self._reset_pivot_state()
                 self._pivot_last_round_seen = r_in
@@ -1165,6 +1165,16 @@ class OnnxStrongholdBrain:
             self._last_synced_round = r_in
             self._refresh_wave_preview(r_in)
 
+    def _reset_shadow_env(self) -> None:
+        self.env.reset(seed=2026)
+        if self.env.in_strategy_pick:
+            self.env.step(ACT_PICK_STRAT_START)
+        # 初始化策略会发模拟商店卡。未识别或未手动指定的槽位不能进入实机购买候选。
+        self.env.shop = [
+            ShopCard(slot=s, kind="operator", name="", tier=1, price=99, bought=True)
+            for s in range(SHOP_SLOTS)
+        ]
+
     def reset_for_new_match(self) -> None:
         """实机一局结算后调用：完整重置影子环境（保留专精阵营与避开名单，清空上局策略/Ban/升本缓存）。"""
         self.clear_memory_override()
@@ -1172,16 +1182,14 @@ class OnnxStrongholdBrain:
         self._last_live_ocr_round = 0
         prev_avoid = set(self.avoid_covenants)
         prev_focus = self.focus_faction
-        self.env.reset(seed=2026)
-        if getattr(self.env, "in_strategy_pick", False):
-            self.env.step(ACT_PICK_STRAT_START)
+        self._reset_shadow_env()
         self.set_focus_faction(prev_focus)
         self.set_avoid_covenants(prev_avoid)
         self.set_banned_covenants(set(), set())
         self._upg_cache = None
         self.upgrade_blocked_round = None
         self._last_synced_round = 1
-        self._preview_round = 1
+        self._preview_round = 0
         self._refresh_wave_preview(1)
         if self.pivot_mode is not None:
             self._reset_pivot_state()
@@ -1684,7 +1692,7 @@ class OnnxStrongholdBrain:
             if state.round_num != self._last_synced_round:
                 self.begin_rest_turn(state.round_num)
             self.env.round_num = max(1, min(15, state.round_num))
-            self._refresh_wave_preview(self.env.round_num)
+            self._refresh_wave_preview(self.env.round_num, getattr(state, "wave_enemy_key", None))
         # 防御性兜底：影子环境永远不因单回合未调 ACT_END 而在实机中后期被 45 步上限锁死
         self.env.done = False
         if self.env.steps_this_round >= 38:
@@ -2284,6 +2292,24 @@ class OnnxStrongholdBrain:
                 g_act = int(valid[0]) if len(valid) > 0 else ACT_END_BALANCED
         return g_act, bool(blocked), str(reason or "")
 
+    def _build_model_obs(self) -> np.ndarray:
+        """构造与当前 ONNX 维度对齐的观测；V8 单阵营专精推理时临时对齐 env.focus_faction，防止商店 is_focus_new 特征漂移。"""
+        eff_focus: str | None = None
+        if self.is_v8_model:
+            cand = self.focus_faction or self._model_focus_hint
+            if cand and (cand not in self.env.banned_core) and (cand not in self.avoid_covenants):
+                eff_focus = cand
+        prev_focus = self.env.focus_faction
+        need_swap = self.is_v8_model and (eff_focus is not None) and (prev_focus != eff_focus)
+        if need_swap:
+            self.env.focus_faction = eff_focus
+        try:
+            raw = self.env.get_obs().astype(np.float32)
+        finally:
+            if need_swap:
+                self.env.focus_faction = prev_focus
+        return self._adapt_obs_for_model(raw, self.model_obs_dim)
+
     def _predict_action_impl(self) -> tuple[int, float]:
         """返回 (最优合法动作 ID, 策略置信度/价值参考)。"""
         self.last_ethan_action_note = ""
@@ -2438,7 +2464,7 @@ class OnnxStrongholdBrain:
                 print(strict_note_r, flush=True)
             return act_r, val_r
 
-        obs = self._adapt_obs_for_model(self.env.get_obs().astype(np.float32), self.model_obs_dim)
+        obs = self._build_model_obs()
         if mask.shape[0] > self.model_num_actions:
             mask = mask[: self.model_num_actions]
         elif mask.shape[0] < self.model_num_actions:
@@ -3044,7 +3070,7 @@ class OnnxStrongholdBrain:
                     # 当前干员无合法空格时弹出待摆队列项，防止后续干员特征与掩码错位 1 格！
                     self.env._pending_place_units.pop(cur_idx)
                     continue
-                obs = self._adapt_obs_for_model(self.env.get_obs().astype(np.float32), self.model_obs_dim)
+                obs = self._build_model_obs()
                 if mask.shape[0] > self.model_num_actions:
                     mask = mask[: self.model_num_actions]
                 elif mask.shape[0] < self.model_num_actions:

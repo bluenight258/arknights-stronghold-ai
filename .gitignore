@@ -51,6 +51,7 @@ desktop.ini
 *.chunkpart
 /stronghold_maa/models/staging_*/
 /stronghold_maa/models/coop_backup_*/
+/stronghold_maa/models/solo_backup_*/
 
 # 运行时调试截图、日志、记忆快照、自包含头像缓存与本地个人预设
 /stronghold_maa/debug/

@@ -57,8 +57,10 @@ except ImportError:
     nn = None  # type: ignore[assignment]
     F = None  # type: ignore[assignment]
 
-from distill_teachers import _compute_mc_returns, _load_v7_model, _log
+from distill_teachers import _load_v7_model, _log
+from v8_algo import compute_training_returns
 from env import (
+    generalist_observations,
     ACT_END_BALANCED,
     StrongholdRLEnv,
     TOTAL_ROUNDS,
@@ -125,6 +127,7 @@ DATASET_KEYS: tuple[str, ...] = (
 # 已逐行核实存在于 train.py (argparse 定义) 中的 Stage 2 PPO 参数白名单
 VERIFIED_TRAIN_CLI_FLAGS: frozenset[str] = frozenset({
     "--data-dir",
+    "--seed",
     "--out-dir",
     "--device",
     "--hidden-dim",
@@ -741,6 +744,7 @@ def load_dataset_npz(path: Path) -> tuple[dict[str, np.ndarray], dict[str, Any] 
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
         except Exception:
             meta = None
+    generalist_observations(ds["obs"], copy=False)
     return ds, meta
 
 
@@ -943,6 +947,7 @@ def collect_pivot_hybrid_trajectories(
     sample_prob: float = 0.12,
     sample_temp: float = 0.7,
     gamma: float = DEFAULT_GAMMA,
+    round_gamma: float | None = None,
     seed_base: int = 30000,
     smoke: bool = False,
     allow_missing_teachers: bool = False,
@@ -970,6 +975,7 @@ def collect_pivot_hybrid_trajectories(
         _log(f"⚠️ 警告：以下阵营缺少专精权重，交棒时将触发安全兜底：{missing_factions}")
 
     t_load = time.perf_counter()
+    torch.manual_seed(int(seed_base))
     teachers = load_specialist_teachers(teacher_paths, device)
     teacher_dims = {int(getattr(m, "obs_dim", V7_OBS_DIM)) for m in teachers.values()}
     if len(teacher_dims) > 1:
@@ -1039,6 +1045,7 @@ def collect_pivot_hybrid_trajectories(
             ep_ce_w: list[float] = []
             ep_sw: list[float] = []
             ep_rew: list[float] = []
+            ep_boundaries: list[bool] = []
 
             phase_counts: Counter[str] = Counter()
             mode_counts: Counter[str] = Counter()
@@ -1092,7 +1099,7 @@ def collect_pivot_hybrid_trajectories(
                     pivot_trigger_card = str(meta_d.get("pivot_trigger_card") or "")
                     pivot_reason = str(meta_d.get("pivot_reason") or "")
 
-                ep_obs.append(obs_f32.copy())
+                ep_obs.append(generalist_observations(obs_f32))
                 ep_mask.append(mask_bool.copy())
                 ep_act.append(act_int)
                 ep_probs.append(probs_f32)
@@ -1102,6 +1109,7 @@ def collect_pivot_hybrid_trajectories(
 
                 obs, rew, done, _trunc, info = env.step(act_int)
                 ep_rew.append(float(rew))
+                ep_boundaries.append(bool(info["round_ended"]))
 
             main_layers = max((int(env.layers.get(c, 0)) for c in core_covenants), default=0)
             cleared = bool(info.get("cleared", False))
@@ -1140,7 +1148,7 @@ def collect_pivot_hybrid_trajectories(
                     "kl_weight": np.asarray(ep_kl_w, dtype=np.float32),
                     "ce_weight": np.asarray(ep_ce_w, dtype=np.float32),
                     "sample_weight": sw_arr,
-                    "mc_return": _compute_mc_returns(ep_rew, gamma=float(gamma)),
+                    "mc_return": compute_training_returns(ep_rew, ep_boundaries, round_gamma, step_gamma=gamma),
                 }
             )
 
@@ -1219,6 +1227,8 @@ def collect_pivot_hybrid_trajectories(
     if stats["zero_sample_factions"] and not smoke:
         _log(f"⚠️ 警告：以下核心阵营保留样本为 0：{stats['zero_sample_factions']}")
 
+    stats["round_gamma"] = round_gamma
+    stats["gamma"] = float(gamma)
     return dataset, stats
 
 
@@ -1556,6 +1566,7 @@ def verify_v7_onnx_file(
     try:
         import onnx
 
+        onnx.checker.check_model(str(onnx_path))
         m = onnx.load_model(str(onnx_path), load_external_data=False)
         inps = m.graph.input
         outs = m.graph.output
@@ -1640,6 +1651,8 @@ def verify_v7_onnx_file(
     except ImportError:
         pass
 
+    if not (report["onnx_checked"] or report["ort_checked"]):
+        raise RuntimeError("缺少 onnx 和 onnxruntime，无法验证导出模型")
     return report
 
 
@@ -1827,6 +1840,8 @@ def build_stage2_ppo_cmd(
         "-X",
         "utf8",
         str(ROOT_DIR / "train.py"),
+        "--seed",
+        str(int(getattr(args, "seed", 0))),
         "--data-dir",
         str(Path(args.data_dir)),
         "--out-dir",
@@ -1883,7 +1898,7 @@ def build_stage2_ppo_cmd(
         cmd.append("--v8-recipe")
         if int(getattr(args, "ppo_exit_interval", 0) or 0) > 0:
             cmd.extend(["--exit-placement-interval", str(int(args.ppo_exit_interval))])
-    elif bool(getattr(args, "smooth_boss_reward", False)):
+    elif bool(getattr(args, "smooth_boss_reward", False) or getattr(args, "enable_v8_obs", False)):
         cmd.append("--smooth-boss-reward")
     if float(args.ppo_anchor_kl_coef) > 0.0:
         cmd.extend([
@@ -1926,14 +1941,18 @@ def run_stage2_ppo(
     onnx_verify: dict[str, Any] | None = None
     final_eval: dict[str, Any] | None = None
 
-    if best_pt.is_file() and torch is not None:
+    status = int(proc.returncode)
+    if status == 0 and not best_pt.is_file():
+        status = 1
+        _log(f"未生成 Stage 2 权重 {best_pt}")
+    if status == 0 and torch is not None:
         try:
             b_ckpt = torch.load(best_pt, map_location="cpu", weights_only=False)
             meta = b_ckpt.get("meta") or {}
             if isinstance(meta.get("eval"), dict):
                 final_eval = meta["eval"]
             b_obs_dim = int(b_ckpt.get("obs_dim", V8_OBS_DIM if bool(getattr(args, "enable_v8_obs", False)) else V7_OBS_DIM))
-            need_export = not best_onnx.is_file()
+            need_export = not best_onnx.is_file() or best_onnx.stat().st_mtime_ns < best_pt.stat().st_mtime_ns
             if not need_export:
                 try:
                     onnx_verify = verify_v7_onnx_file(best_onnx, expected_obs_dim=b_obs_dim)
@@ -1946,11 +1965,12 @@ def run_stage2_ppo(
                 onnx_verify = export_and_verify_v7_onnx(m_best, best_onnx, device=m_dev)
                 del m_best
         except Exception as exc:
+            status = 1
             _log(f"⚠️ 读取或补导 Stage 2 best 产物时出错：{exc}")
 
     return {
         "enabled": True,
-        "returncode": int(proc.returncode),
+        "returncode": status,
         "elapsed_min": elapsed_min,
         "out_dir": str(ppo_out_dir),
         "cmd": cmd,
@@ -2207,9 +2227,16 @@ def main(argv: list[str] | None = None) -> int:
     dataset_path = Path(args.dataset_path) if args.dataset_path else (out_dir / "dataset.npz")
 
     t_all = time.perf_counter()
+    round_gamma = 0.96 if args.v8_recipe else None
     if args.reuse_dataset:
         _log(f"📦 直接复用已有蒸馏数据集缓存：{dataset_path}")
         dataset, cached_stats = load_dataset_npz(dataset_path)
+        cache_meta = cached_stats or {}
+        if (args.enable_v8_obs or args.v8_recipe) and dataset["obs"].shape[1] != V8_OBS_DIM:
+            raise ValueError("V8 蒸馏要求 V8 数据集，请移除 --reuse-dataset 重新采集")
+        if (cache_meta.get("round_gamma") != round_gamma or
+                (round_gamma is None and float(cache_meta.get("gamma", DEFAULT_GAMMA)) != args.gamma)):
+            raise ValueError("缓存中的回报折扣与当前配置不符，请移除 --reuse-dataset 重新采集")
         collect_stats: dict[str, Any] = cached_stats if cached_stats is not None else {
             "reused_dataset_only": True,
             "dataset_path": str(dataset_path),
@@ -2244,6 +2271,7 @@ def main(argv: list[str] | None = None) -> int:
             sample_prob=args.sample_prob,
             sample_temp=args.sample_temp,
             gamma=args.gamma,
+            round_gamma=round_gamma,
             seed_base=30000 + int(args.seed) * 100,
             smoke=args.smoke,
             allow_missing_teachers=args.allow_missing_teachers,
@@ -2396,6 +2424,7 @@ def main(argv: list[str] | None = None) -> int:
             "clear_weight_mult": float(args.clear_weight_mult),
             "value_coef": float(args.value_coef),
             "gamma": float(args.gamma),
+            "round_gamma": round_gamma,
         },
         "collect_stats": collect_stats,
         "train_history": history,

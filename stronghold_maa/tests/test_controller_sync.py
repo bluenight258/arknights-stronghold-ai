@@ -225,7 +225,7 @@ class TestControllerSync(unittest.TestCase):
             )
             self.assertEqual(res2["picked"], "band_kjerag")
 
-            # 3) 与既有 V7 谢拉格模型兼容性验证：在 [band_kjerag, band_ioleta, band_amiya] 仍选强被动策略
+            # 3) 与既有谢拉格模型兼容性验证：2.8.01 下 band_kjerag 为合法纯经济策略，模型可从三项被动候选中自主择优
             kjerag_onnx = MAA_ROOT / "models" / "kjerag_v7_grid.onnx"
             self.assertTrue(kjerag_onnx.is_file())
             ctrl._strategy_attempts = 0
@@ -241,7 +241,7 @@ class TestControllerSync(unittest.TestCase):
                     "dry_run": True,
                 },
             )
-            self.assertIn(res3["picked"], ("band_ioleta", "band_amiya"))
+            self.assertIn(res3["picked"], ("band_kjerag", "band_ioleta", "band_amiya"))
 
     def test_m3_ten_faction_specialist_routing_and_teacher_alias(self) -> None:
         """M3-1: 十阵营 V7 模型路由（2801 优先回退 grid）、阿戈尔别名推断及 teacher->rule 兼容。"""
@@ -1735,8 +1735,8 @@ class TestControllerSync(unittest.TestCase):
             snap_empty = ctrl_empty.build_ai_memory_snapshot()
             self.assertEqual([e["occupied"] for e in snap_empty["equip_slots"]], [False] * 5)
 
-            # 2) E2a + E2c: 锁定 [#0 炎国短刀, #1 先锋芯片] 且视觉误报 [3]
-            #    2a) ACT_EQUIP_DPS 拖 #0 而非 #3，且仅 pop #0 保留 #1
+            # 2) E2a + E2c: 锁定 [#0 炎国短刀, #1 突袭手雷] 且视觉误报 [3]
+            #    2a) ACT_EQUIP_DPS 按训练环境的输出评分先穿高分装备，自动穿装再消耗另一件。
             ctrl_eq = self._make_ctrl(td_p / "locked_eq")
             ctrl_eq._write_manual_control(
                 {**ctrl_eq.DEFAULT_MANUAL_CONTROL, "auto_equip": True, "click_inspect_uncertain": False}
@@ -1780,7 +1780,9 @@ class TestControllerSync(unittest.TestCase):
             pt1 = self.geo.equip_slot_point(1, 1280, 720, shop_expanded=True)
             pt3 = self.geo.equip_slot_point(3, 1280, 720, shop_expanded=True)
             starts_eq = [(sx, sy) for sx, sy, _, _, _ in fc_eq.swipes]
-            self.assertEqual(starts_eq, [(pt0.x, pt0.y), (pt1.x, pt1.y)])
+            specs = br_eq.env.catalog.equipments
+            self.assertGreater(specs["突袭手雷"].offensive_score(False), specs["炎国短刀"].offensive_score(False))
+            self.assertEqual(starts_eq, [(pt1.x, pt1.y), (pt0.x, pt0.y)])
             self.assertNotIn((pt3.x, pt3.y), starts_eq)
             self.assertEqual(ctrl_eq._inspected_equip_cache, {})
             self.assertEqual(len(br_eq.env.equip_bag), 0)

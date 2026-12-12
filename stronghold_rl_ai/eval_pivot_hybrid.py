@@ -21,7 +21,6 @@
 from __future__ import annotations
 
 import argparse
-import copy
 import json
 import sys
 import time
@@ -36,7 +35,7 @@ if str(_THIS_DIR) not in sys.path:
 
 import numpy as np
 
-from combat_sim import WaveCatalog
+from checkpoint_config import load_model
 from env import (
     OBS_DIM,
     StrongholdRLEnv,
@@ -233,27 +232,11 @@ class SpecialistRouter:
                     self._torch_device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
                 else:
                     self._torch_device = torch.device(self.device_pref)
-            from model import StrongholdActorCritic
-
-            torch = self._torch_mod
             dev = self._torch_device
-            ckpt = torch.load(path, map_location=dev, weights_only=False)
-            obs_dim = int(ckpt.get("obs_dim", V7_OBS_DIM))
-            num_actions = int(ckpt.get("num_actions", 56 if obs_dim in (V7_OBS_DIM, V8_OBS_DIM) else 28))
-            hidden_dim = int(ckpt.get("hidden_dim", ckpt.get("d_model", 384)))
-            num_blocks = int(ckpt.get("num_blocks", 4))
-            model_obj = StrongholdActorCritic(
-                obs_dim=obs_dim,
-                num_actions=num_actions,
-                hidden_dim=hidden_dim,
-                num_blocks=num_blocks,
-                use_hl_gauss_value=bool(ckpt.get("use_hl_gauss_value", False)),
-                hl_num_bins=int(ckpt.get("hl_num_bins", 51)),
-                use_aux_heads=bool(ckpt.get("use_aux_heads", False)),
-                use_simba_norm=bool(ckpt.get("use_simba_norm", False)),
-            ).to(dev)
-            model_obj.load_pretrained_compatible(ckpt["model_state"])
-            model_obj.eval()
+            ckpt = self._torch_mod.load(path, map_location=dev, weights_only=False)
+            ckpt.setdefault("obs_dim", V7_OBS_DIM)
+            ckpt.setdefault("num_actions", 56 if ckpt["obs_dim"] in (V7_OBS_DIM, V8_OBS_DIM) else 28)
+            model_obj = load_model(ckpt, dev)
             pair = (model_obj, dev)
             self._pt_cache[fac] = pair
             if fac not in self.loaded_factions:
@@ -348,18 +331,17 @@ def build_eval_env(
     enable_tile_placement: bool,
     enable_v8_obs: bool = False,
 ) -> StrongholdRLEnv:
-    """构造独立评测环境；solo 模式通过浅拷贝 catalog 切换 mode_single_20，绝不污染全局缓存。"""
-    env = StrongholdRLEnv(
+    """使用和训练一致的难度缓存、单人 R14 通关判定和锁血惩罚。"""
+    solo = mode == "solo"
+    return StrongholdRLEnv(
         data_dir=data_dir,
         enable_tile_placement=enable_tile_placement or enable_v8_obs,
         enable_v8_obs=enable_v8_obs,
         stack_boss_reward=stack_boss_reward,
+        difficulty_mode="mode_single_20" if solo else "mode_multi_abyss",
+        r14_primary_clear=solo,
+        negative_hp_penalty=solo and stack_boss_reward,
     )
-    if mode == "solo":
-        cat_copy = copy.copy(env.catalog)
-        cat_copy.waves = WaveCatalog(data_dir, difficulty_mode="mode_single_20")
-        env.catalog = cat_copy
-    return env
 
 
 def run_policy_eval(

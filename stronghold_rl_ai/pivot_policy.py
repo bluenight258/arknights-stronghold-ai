@@ -1679,14 +1679,15 @@ class HybridPivotPolicy:
             return act, meta
 
         # Phase 2：已锁定阵营（含本步刚刚触发转型），立即交棒专精模型或平滑回退规则
-        if self.sync_env_focus and env.focus_faction != self.locked_faction:
+        refresh_focus = self.sync_env_focus and (just_pivoted or env.focus_faction != self.locked_faction)
+        if refresh_focus:
             env.focus_faction = self.locked_faction
 
         spec_res: tuple[int, np.ndarray | None] | None = None
         if self.specialist_fn is not None:
             obs_arr = (
                 np.asarray(env.get_obs(), dtype=np.float32)
-                if obs is None
+                if obs is None or refresh_focus
                 else np.asarray(obs, dtype=np.float32)
             )
             spec_res = self.specialist_fn(self.locked_faction, env, obs_arr, mask_arr)

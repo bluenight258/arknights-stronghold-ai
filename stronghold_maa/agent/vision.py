@@ -153,6 +153,7 @@ class LiveScreenState:
     is_question_round: bool = False
     theme: str = "terminal"
     shop_slot_visuals: dict[int, dict[str, Any]] = field(default_factory=dict)
+    wave_enemy_key: str | None = None  # 可选外部出怪预览；未知时由大脑按候选波次估算
 
 
 LiveRestState = LiveScreenState

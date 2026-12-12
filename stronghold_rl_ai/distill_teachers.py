@@ -81,22 +81,13 @@ def _load_v7_model(ckpt_path: Path, device: Any) -> StrongholdActorCritic:
     ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
     obs_dim = int(ckpt.get("obs_dim", V7_OBS_DIM))
     num_actions = int(ckpt.get("num_actions", V7_NUM_ACTIONS))
-    hidden_dim = int(ckpt.get("hidden_dim", 384))
-    num_blocks = int(ckpt.get("num_blocks", 4))
     if obs_dim not in (V7_OBS_DIM, V8_OBS_DIM) or num_actions != V7_NUM_ACTIONS:
         raise ValueError(f"老师权重非 V7/V8 (1227|2119 / 56) 架构：{ckpt_path} ({obs_dim}/{num_actions})")
-    model = StrongholdActorCritic(
-        obs_dim=obs_dim,
-        num_actions=num_actions,
-        hidden_dim=hidden_dim,
-        num_blocks=num_blocks,
-        use_hl_gauss_value=bool(ckpt.get("use_hl_gauss_value", False)),
-        hl_num_bins=int(ckpt.get("hl_num_bins", 51)),
-        use_aux_heads=bool(ckpt.get("use_aux_heads", False)),
-        use_simba_norm=bool(ckpt.get("use_simba_norm", False)),
-    ).to(device)
-    model.load_pretrained_compatible(ckpt["model_state"])
-    model.eval()
+    from checkpoint_config import load_model
+
+    ckpt.setdefault("obs_dim", obs_dim)
+    ckpt.setdefault("num_actions", num_actions)
+    model = load_model(ckpt, device)
     for p in model.parameters():
         p.requires_grad_(False)
     return model
@@ -128,9 +119,10 @@ def collect_teacher_trajectories(
     seed_base: int = 20000,
     stage2_focus_weight: float = 0.55,
 ) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
-    """使用单阵营 V7 老师在统一 15 纯被动策略下批量采集高质量示范轨迹。"""
+    """使用单阵营 V7/V8 老师在统一 15 纯被动策略下批量采集高质量示范轨迹。"""
     if torch is None:
         raise RuntimeError("当前环境未安装 PyTorch，无法采集教师轨迹。")
+    torch.manual_seed(int(seed_base))
     teacher = _load_v7_model(ckpt_path, device)
     t0 = time.perf_counter()
     target_episodes = max(1, int(target_episodes))
@@ -146,6 +138,7 @@ def collect_teacher_trajectories(
             stage2_focus_weight=stage2_focus_weight,
             upgrade_elite_gate=True,
             enable_tile_placement=True,
+            enable_v8_obs=teacher.obs_dim == V8_OBS_DIM,
             force_strategy=None,
             force_strategy_prob=0.0,
         )
@@ -199,7 +192,8 @@ def collect_teacher_trajectories(
                 is_early = bool(env.round_num <= 2 or env.in_strategy_pick)
 
                 buf = ep_buffers[i]
-                buf["obs"].append(obs_batch[i].copy())
+                # 旧版学生固定为 V7，V8 在 V7 观测的末尾追加实体特征。
+                buf["obs"].append(obs_batch[i, :V7_OBS_DIM].copy())
                 buf["mask"].append(mask_batch[i].copy())
                 buf["act"].append(act_i)
                 buf["probs"].append(probs_np[i].copy())

@@ -14,6 +14,8 @@ import argparse
 import json
 import math
 import multiprocessing as mp
+import random
+import tempfile
 import time
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass, field
@@ -54,7 +56,7 @@ from v8_algo import (
     AdaptiveBossCurriculum,
     EliteTrajectorySILBuffer,
     blend_crn_group_advantages,
-    compute_discounted_mc_returns,
+    compute_training_returns,
     compute_phase_loss_weights,
     compute_round_level_gae,
 )
@@ -282,6 +284,7 @@ def _collect_teacher_chunk(
     difficulty_mode = str(rest[5]) if len(rest) >= 6 else "mode_multi_abyss"
     negative_hp_penalty = bool(rest[6]) if len(rest) >= 7 else False
     r14_primary_clear = bool(rest[7]) if len(rest) >= 8 else False
+    round_gamma = rest[8] if len(rest) >= 9 else None
     env = StrongholdRLEnv(
         data_dir=data_dir,
         focus_faction=focus_faction,
@@ -301,7 +304,6 @@ def _collect_teacher_chunk(
         r14_primary_clear=r14_primary_clear,
     )
     teacher = TeacherPolicy()
-    gamma = 0.99
 
     obs_list: list[np.ndarray] = []
     mask_list: list[np.ndarray] = []
@@ -314,6 +316,7 @@ def _collect_teacher_chunk(
         ep_masks: list[np.ndarray] = []
         ep_acts: list[int] = []
         ep_rews: list[float] = []
+        ep_boundaries: list[bool] = []
         done = False
         while not done:
             mask = info["action_mask"]
@@ -323,13 +326,9 @@ def _collect_teacher_chunk(
             ep_acts.append(act)
             obs, rew, done, _, info = env.step(act)
             ep_rews.append(rew)
+            ep_boundaries.append(info["round_ended"])
 
-        g = 0.0
-        ep_rets = [0.0] * len(ep_rews)
-        for t in range(len(ep_rews) - 1, -1, -1):
-            g = ep_rews[t] + gamma * g
-            ep_rets[t] = g
-
+        ep_rets = compute_training_returns(ep_rews, ep_boundaries, round_gamma)
         obs_list.extend(ep_obs)
         mask_list.extend(ep_masks)
         act_list.extend(ep_acts)
@@ -716,6 +715,7 @@ class VectorizedEnvs:
         self._next_seed = seed_base + num_envs
         self._group_size = max(1, int(crn_group_size)) if num_envs >= max(2, int(crn_group_size)) else 1
         self._next_group_id = int(group_id_base)
+        self._target_scales = [float(boss_hp_scale)] * num_envs
         self._pending_seeds: list[Any] = [_deque() for _ in range(num_envs)]
         self._cur_group_ids = np.full(num_envs, -1, dtype=np.int64)
         self.ep_returns = np.zeros(num_envs, dtype=np.float32)
@@ -724,12 +724,24 @@ class VectorizedEnvs:
         self.last_seed_groups = np.full(num_envs, -1, dtype=np.int64)
         self.last_boss_scales = np.full(num_envs, float(boss_hp_scale), dtype=np.float32)
 
-    def _alloc_seed_for_slot(self, slot_i: int) -> tuple[int, int]:
+    def state_dict(self) -> dict[str, Any]:
+        # 同时保存未结束的对局、独立 RNG、CRN 种子队列和待生效的课程倍率。
+        return dict(vars(self))
+
+    def load_state_dict(self, state: dict[str, Any]) -> None:
+        for key in ("num_envs", "obs_dim", "num_actions", "_group_size"):
+            if state.get(key) != getattr(self, key):
+                raise ValueError(f"续训环境配置不匹配: {key}")
+        if len(state["envs"]) != self.num_envs or set(state) != set(vars(self)):
+            raise ValueError("续训环境状态不完整或版本不匹配")
+        vars(self).update(state)
+
+    def _alloc_seed_for_slot(self, slot_i: int) -> tuple[int, int, float]:
         g = self._group_size
         if g <= 1:
             sd = self._next_seed
             self._next_seed += 1
-            return -1, sd
+            return -1, sd, self._target_scales[slot_i]
         if not self._pending_seeds[slot_i]:
             grp_idx = slot_i // g
             s0 = grp_idx * g
@@ -739,14 +751,14 @@ class VectorizedEnvs:
             sd = self._next_seed
             self._next_seed += 1
             for k in range(s0, s1):
-                self._pending_seeds[k].append((gid, sd))
+                self._pending_seeds[k].append((gid, sd, self._target_scales[s0]))
         return self._pending_seeds[slot_i].popleft()
 
     def set_boss_hp_scales(self, scales: list[float]) -> None:
-        for i, env in enumerate(self.envs):
-            sc = float(scales[i]) if i < len(scales) else float(scales[-1] if scales else 1.0)
-            env.set_boss_hp_scale(sc)
-            self.last_boss_scales[i] = env.boss_hp_scale
+        # 将倍率与同组种子一起分配，早结束的槽位不会改变同组其他局的难度。
+        if len(scales) != self.num_envs:
+            raise ValueError("课程倍率数量与环境数不匹配")
+        self._target_scales = list(scales)
 
     def reset_all(self) -> tuple[np.ndarray, np.ndarray]:
         obs_arr = np.zeros((self.num_envs, self.obs_dim), dtype=np.float32)
@@ -754,7 +766,8 @@ class VectorizedEnvs:
         for q in self._pending_seeds:
             q.clear()
         for i, env in enumerate(self.envs):
-            gid, sd = self._alloc_seed_for_slot(i)
+            gid, sd, scale = self._alloc_seed_for_slot(i)
+            env.set_boss_hp_scale(scale)
             o, info = env.reset(seed=sd)
             self._cur_group_ids[i] = gid
             obs_arr[i] = o
@@ -789,7 +802,8 @@ class VectorizedEnvs:
                 info["boss_hp_scale"] = float(env.boss_hp_scale)
                 finished.append(info)
                 self.ep_returns[i] = 0.0
-                gid, sd = self._alloc_seed_for_slot(i)
+                gid, sd, scale = self._alloc_seed_for_slot(i)
+                env.set_boss_hp_scale(scale)
                 o, info_new = env.reset(seed=sd)
                 self._cur_group_ids[i] = gid
                 obs_arr[i] = o
@@ -873,6 +887,15 @@ def _env_worker_loop(
                     vec.last_seed_groups.copy(),
                     vec.last_boss_scales.copy(),
                 ))
+            elif cmd == "state":
+                conn.send(vec.state_dict())
+            elif cmd == "restore":
+                try:
+                    vec.load_state_dict(payload)
+                except (KeyError, ValueError, TypeError) as exc:
+                    conn.send(str(exc))
+                else:
+                    conn.send(None)
             elif cmd == "set_scales":
                 vec.set_boss_hp_scales(payload)
                 conn.send(True)
@@ -997,8 +1020,6 @@ class SubprocVecEnv:
             c.send(("set_scales", sub))
         for c in self.conns:
             c.recv()
-        for i in range(self.num_envs):
-            self.last_boss_scales[i] = float(scales[i]) if i < len(scales) else float(scales[-1] if scales else 1.0)
 
     def reset_all(self) -> tuple[np.ndarray, np.ndarray]:
         for c in self.conns:
@@ -1047,6 +1068,23 @@ class SubprocVecEnv:
             finished,
         )
 
+    def state_dict(self) -> dict[str, Any]:
+        for c in self.conns:
+            c.send(("state", None))
+        return {"slices": self.slices.copy(), "workers": [c.recv() for c in self.conns]}
+
+    def load_state_dict(self, state: dict[str, Any]) -> None:
+        if state.get("slices") != self.slices or len(state["workers"]) != len(self.conns):
+            raise ValueError("续训进程划分与保存时不一致")
+        workers = state["workers"]
+        for c, worker in zip(self.conns, workers):
+            c.send(("restore", worker))
+        errors = [c.recv() for c in self.conns]
+        if any(errors):
+            raise ValueError(f"恢复采样进程失败: {errors}")
+        for key in ("last_round_ends", "last_wave_leaked", "last_seed_groups", "last_boss_scales"):
+            setattr(self, key, np.concatenate([w[key] for w in workers]))
+
     def close(self) -> None:
         for c in self.conns:
             try:
@@ -1091,35 +1129,63 @@ class TrainLogger:
         self._fp.close()
 
 
+def _capture_rng_state(device: Any, sil_rng: np.random.Generator) -> dict[str, Any]:
+    state = {
+        "python": random.getstate(), "numpy": np.random.get_state(),
+        "torch": torch.get_rng_state(), "sil": sil_rng.bit_generator.state,
+    }
+    if device.type == "cuda":
+        state["cuda"] = torch.cuda.get_rng_state(device)
+    return state
+
+
+def _restore_rng_state(state: dict[str, Any], device: Any, sil_rng: np.random.Generator) -> None:
+    random.setstate(state["python"])
+    np.random.set_state(state["numpy"])
+    torch.set_rng_state(state["torch"].cpu())
+    sil_rng.bit_generator.state = state["sil"]
+    if device.type == "cuda" and "cuda" in state:
+        torch.cuda.set_rng_state(state["cuda"].cpu(), device)
+
+
+def _write_checkpoint(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+        candidate = Path(tmp) / path.name
+        torch.save(payload, candidate)
+        candidate.replace(path)
+
+
 def save_checkpoint(
     model: StrongholdActorCritic,
     optimizer: Any,
     path: Path,
     meta: dict[str, Any],
     export_onnx_path: Path | None = None,
+    *,
+    training_state: dict[str, Any] | None = None,
 ) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    torch.save(
-        {
-            "model_state": model.state_dict(),
-            "optimizer_state": optimizer.state_dict() if optimizer is not None else None,
-            "obs_dim": model.obs_dim,
-            "num_actions": model.num_actions,
-            "hidden_dim": model.hidden_dim,
-            "num_blocks": model.num_blocks,
-            "use_hl_gauss_value": bool(getattr(model, "use_hl_gauss_value", False)),
-            "hl_num_bins": int(getattr(model, "hl_num_bins", 51)),
-            "use_aux_heads": bool(getattr(model, "use_aux_heads", False)),
-            "use_simba_norm": bool(getattr(model, "use_simba_norm", False)),
-            "meta": meta,
-        },
-        path,
-    )
+    payload = {
+        "model_state": model.state_dict(),
+        "optimizer_state": optimizer.state_dict() if optimizer is not None else None,
+        "obs_dim": model.obs_dim,
+        "num_actions": model.num_actions,
+        "hidden_dim": model.hidden_dim,
+        "num_blocks": model.num_blocks,
+        "use_hl_gauss_value": bool(getattr(model, "use_hl_gauss_value", False)),
+        "hl_num_bins": int(getattr(model, "hl_num_bins", 51)),
+        "use_aux_heads": bool(getattr(model, "use_aux_heads", False)),
+        "use_simba_norm": bool(getattr(model, "use_simba_norm", False)),
+        "meta": meta,
+    }
+    if training_state is not None:
+        payload["training_state"] = training_state
+    _write_checkpoint(path, payload)
     if export_onnx_path is not None:
         try:
             model.export_onnx(export_onnx_path)
-        except Exception:
-            pass
+        except Exception as exc:
+            raise RuntimeError(f"权重已保存至 {path}，ONNX 导出失败: {export_onnx_path}") from exc
 
 
 def run_bc_pretraining(
@@ -1147,6 +1213,7 @@ def run_bc_pretraining(
     difficulty_mode: str = "mode_multi_abyss",
     negative_hp_penalty: bool = False,
     r14_primary_clear: bool = False,
+    round_gamma: float | None = None,
 ) -> None:
     if bc_episodes <= 0 or bc_epochs <= 0:
         return
@@ -1182,6 +1249,7 @@ def run_bc_pretraining(
                     difficulty_mode,
                     negative_hp_penalty,
                     r14_primary_clear,
+                    round_gamma,
                 )
             )
             seed_cursor += cnt
@@ -1213,6 +1281,7 @@ def run_bc_pretraining(
                 difficulty_mode,
                 negative_hp_penalty,
                 r14_primary_clear,
+                round_gamma,
             )
         )
 
@@ -1295,6 +1364,10 @@ def run_dream_bc_injection(
     migrated_tile_head: bool = False,
     v6_ref_state: dict[str, torch.Tensor] | None = None,
     kl_weight: float = 3.20,
+    round_gamma: float | None = None,
+    difficulty_mode: str = "mode_multi_abyss",
+    negative_hp_penalty: bool = False,
+    r14_primary_clear: bool = False,
 ) -> None:
     """用定制理论最胡毕业阵容录像对模型做轻度 BC 注入（支持同维可调 KL 保护与 V6->V7 分阶段 KL 及 V8 2119 维实体观测）。"""
     if episodes <= 0 or epochs <= 0 or faction not in DREAM_BLUEPRINTS:
@@ -1321,6 +1394,10 @@ def run_dream_bc_injection(
         pure_outcome_reward=pure_outcome_reward,
         stack_boss_reward=stack_boss_reward,
         smooth_boss_reward=smooth_boss_reward,
+        difficulty_mode=difficulty_mode,
+        negative_hp_penalty=negative_hp_penalty,
+        r14_primary_clear=r14_primary_clear,
+        round_gamma=round_gamma,
     )
     n_samples = len(act_all)
     logger.info(
@@ -1641,6 +1718,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="《明日方舟·卫戍协议》V5 顶配 Entity Transformer 强化学习训练程序")
     parser.add_argument("--data-dir", default=str(Path(__file__).resolve().parent / "data"), help="游戏静态数据目录")
     parser.add_argument("--out-dir", default=str(Path(__file__).resolve().parent / "runs" / "v5_strategy_attention"), help="模型与日志输出目录")
+    parser.add_argument("--seed", type=int, default=0, help="模型初始化、抽样、洗牌与并行训练环境种子")
     parser.add_argument("--device", default="auto", choices=["auto", "cuda", "cpu"], help="训练设备")
     parser.add_argument("--hidden-dim", type=int, default=384, help="Entity Transformer d_model 维度（384 ≈ 11M 参数）")
     parser.add_argument("--num-blocks", type=int, default=4, help="Transformer 自注意力层数")
@@ -1656,7 +1734,7 @@ def main() -> int:
     parser.add_argument("--lr", type=float, default=2.2e-4, help="PPO 初始学习率")
     parser.add_argument("--eval-interval", type=int, default=40, help="每隔多少轮 PPO 做一次固定集评测")
     parser.add_argument("--eval-episodes", type=int, default=100, help="每次评测的对局数")
-    parser.add_argument("--resume", default=None, help="从已有 checkpoint .pt 无损断点续训（继承轮次与优化器）")
+    parser.add_argument("--resume", default=None, help="从 latest.pt 或 upd_*.pt 恢复训练；旧版权重只能部分恢复")
     parser.add_argument("--init-from", default=None, help="从已有权重 .pt 热启动微调（新环境/新经济规则，轮次与学习率从头开始）")
     parser.add_argument("--focus-faction", "--faction", dest="focus_faction", default=None, help="单阵营绝活专精训练目标（如 乌萨斯/萨尔贡/炎/伊比利亚/维多利亚；锁定永不被Ban）")
     parser.add_argument("--exclude-factions", default="", help="训练时强制 Ban 掉的核心阵营，逗号分隔（默认空，允许其他阵营打工）")
@@ -1682,7 +1760,7 @@ def main() -> int:
     parser.add_argument("--greedy-stack-mode", action="store_true", help="「一瘤到底」极限叠层模式：无视回合掉血与远程阵亡惩罚，全力冲核心/专精叠层（助力仍为0）")
     parser.add_argument("--stack-boss-reward", action="store_true", help="「极限叠层 + Boss 决战」模式：R1–R14 锁 1 血兜底、漏怪仅极微弱扣分，主攻核心叠层与 R14/R15 Boss 击杀通关（默认关闭）")
     parser.add_argument("--enable-tile-placement", action="store_true", help="开启 V7「模型逐格选位(1227维/56动作) + 规则自动定朝向」架构")
-    parser.add_argument("--enable-v8-obs", action="store_true", help="开启 V8 全实体完整观测(2119维/56动作/96 Tokens，自动启用逐格选位)")
+    parser.add_argument("--enable-v8-obs", "--v8-obs", action="store_true", help="开启 V8 全实体完整观测(2119维/56动作/96 Tokens，自动启用逐格选位)")
     parser.add_argument("--v8-recipe", action="store_true", help="一键开启 V8 下一代黄金训练配方（V8实体观测 + Round-GAE + 无偏HL-Gauss + 辅助头 + 阶段均衡 + 平滑Boss奖 + 课程 + CRN + SIL + BF16）")
     parser.add_argument("--round-gae", action="store_true", help="启用回合级双折扣 GAE（回合内 gamma=1.0，仅战斗边界折扣）")
     parser.add_argument("--gamma-round", type=float, default=0.96, help="Round-GAE 回合边界折扣因子（默认 0.96）")
@@ -1731,10 +1809,22 @@ def main() -> int:
     parser.add_argument("--anchor-kl-end", type=float, default=0.002, help="参考 KL 终止权重（随轮次线性衰减）")
     parser.add_argument("--anchor-early-mult", type=float, default=0.15, help="R1–R2 与开局选策步的参考 KL 缩放系数（放手进化自主择阵）")
     parser.add_argument("--snapshot-interval", type=int, default=0, help="每隔多少轮保存一份历史里程碑快照 upd_XXXX.pt（0=关闭）")
+    parser.add_argument("--snapshot-full-state", action="store_true", help="让 upd_XXXX.pt 也附带完整续训状态（含 SIL 缓存与采样环境，默认仅 latest.pt 保存以节省磁盘）")
     parser.add_argument("--smoke", action="store_true", help="快速冒烟测试模式（几秒跑完验证全流程）")
     args = parser.parse_args()
     if torch is None:
         raise RuntimeError("当前 Python 环境未安装 PyTorch，无法运行 train.py 训练，请在已安装 torch 的环境中执行。")
+
+    resume_state = None
+    if args.resume:
+        # 在构造模型和采样器前还原训练配置，命令行仍可指定设备、目录和目标轮数等。
+        ckpt = torch.load(args.resume, map_location="cpu", weights_only=False)
+        resume_state = ckpt.pop("training_state", None)
+        if resume_state is not None:
+            if resume_state.get("version") != 1:
+                raise ValueError("不支持的断点版本")
+            parser.set_defaults(**resume_state["args"])
+            args = parser.parse_args()
 
     if args.v8_recipe:
         args.enable_v8_obs = True
@@ -1760,6 +1850,16 @@ def main() -> int:
     if args.sil_buffer_size is None:
         args.sil_buffer_size = 0
 
+    if not 0 <= args.seed < 2**64:
+        parser.error("--seed 必须为无符号 64 位整数")
+    if args.eval_interval <= 0 or args.eval_episodes <= 0:
+        parser.error("--eval-interval 和 --eval-episodes 必须为正数")
+    if args.r14_primary_clear and args.greedy_stack_mode:
+        parser.error("--r14-primary-clear 与 --greedy-stack-mode 不兼容")
+    random.seed(args.seed)
+    np.random.seed(args.seed % (2**32))
+    torch.manual_seed(args.seed)
+    round_gamma = float(args.gamma_round) if args.round_gae else None
     focus_faction = normalize_faction_name(args.focus_faction)
     exclude_factions = tuple(x for x in (normalize_faction_name(s) for s in _parse_csv_tuple(args.exclude_factions)) if x)
     allowed_strategies = _parse_csv_tuple(args.allowed_strategies)
@@ -1798,6 +1898,30 @@ def main() -> int:
             args.exit_placement_interval = 2
             args.exit_episodes = min(args.exit_episodes, 2)
             args.exit_trials = min(args.exit_trials, 8)
+
+    if resume_state is not None:
+        # 更改这些设置会导致观测、环境或已累计的轨迹与接下来的训练不兼容。
+        fixed = (
+            "num_envs", "env_workers", "crn_group_size", "seed", "focus_faction", "exclude_factions",
+            "allowed_strategies", "stage2_focus_weight", "greedy_stack_mode", "enable_tile_placement",
+            "enable_v8_obs", "force_strategy", "force_strategy_prob", "upgrade_elite_gate",
+            "pure_outcome_reward", "stack_boss_reward", "smooth_boss_reward", "difficulty_mode",
+            "negative_hp_penalty", "r14_primary_clear", "sil_buffer_size", "boss_curriculum",
+            "round_gae", "gamma_round", "hl_gauss_value", "use_aux_heads",
+        )
+
+        def _norm_fixed(key: str, raw: Any) -> Any:
+            if key == "focus_faction":
+                return normalize_faction_name(raw)
+            if key == "exclude_factions":
+                return tuple(x for x in (normalize_faction_name(s) for s in _parse_csv_tuple(raw)) if x)
+            if key == "allowed_strategies":
+                return _parse_csv_tuple(raw)
+            return raw
+
+        changed = [k for k in fixed if _norm_fixed(k, getattr(args, k)) != _norm_fixed(k, resume_state["args"][k])]
+        if changed:
+            parser.error(f"续训配置与断点不匹配 {changed}，如需改变环境请用 --init-from")
 
     data_dir = Path(args.data_dir)
     out_dir = Path(args.out_dir)
@@ -1890,6 +2014,9 @@ def main() -> int:
             "hl_num_bins": int(model.hl_num_bins),
             "use_aux_heads": bool(model.use_aux_heads),
             "use_simba_norm": bool(model.use_simba_norm),
+            "seed": args.seed,
+            "gamma_round": float(args.gamma_round),
+            "lam_round": float(args.lam_round),
             "round_gae": bool(args.round_gae),
             "phase_balance": bool(args.phase_balance),
             "crn_group_size": int(args.crn_group_size),
@@ -1996,14 +2123,17 @@ def main() -> int:
     best_clear_key: tuple[float, float, float, float] = (-1.0, -1.0, -1.0, -1e9)
 
     if args.resume:
-        ckpt = torch.load(args.resume, map_location=device, weights_only=False)
         model.load_state_dict(ckpt["model_state"])
         if ckpt.get("optimizer_state"):
-            try:
-                optimizer.load_state_dict(ckpt["optimizer_state"])
-            except Exception:
-                pass
+            optimizer.load_state_dict(ckpt["optimizer_state"])
+        elif resume_state is not None:
+            raise ValueError("续训断点缺少优化器状态")
+        else:
+            logger.info("警告：此权重没有优化器状态，已创建新优化器。")
+        if resume_state is None:
+            logger.info("警告：该断点没有完整采样状态，将重新初始化环境、课程、SIL 和随机数。")
         meta = ckpt.get("meta") or {}
+        del ckpt
         start_update = int(meta.get("update", 0))
         total_env_steps = int(meta.get("env_steps", 0))
         # 优先继承已有 best.pt 的历史最优分，避免续训覆盖历史最佳模型（与 _calc_eval_score 共享同一计分逻辑）
@@ -2014,8 +2144,8 @@ def main() -> int:
                 b_ev = (b_ckpt.get("meta") or {}).get("eval") or {}
                 if "clear_rate" in b_ev and "avg_reward" in b_ev:
                     best_score = _calc_eval_score_from_dict(b_ev)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.info(f"警告：读取历史最优记录失败 {exc}")
         if best_score < -1e8:
             r_ev = meta.get("eval") or {}
             if "clear_rate" in r_ev and "avg_reward" in r_ev:
@@ -2027,14 +2157,17 @@ def main() -> int:
                 bc_ev = (bc_ckpt.get("meta") or {}).get("eval") or {}
                 if "clear_rate" in bc_ev:
                     best_clear_key = _clear_rate_rank_key(bc_ev, r14_primary_clear=bool(args.r14_primary_clear))
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.info(f"警告：读取历史最优记录失败 {exc}")
         if best_clear_key[0] < 0.0:
             r_ev_c = meta.get("eval") or {}
             if "clear_rate" in r_ev_c:
                 best_clear_key = _clear_rate_rank_key(r_ev_c, r14_primary_clear=bool(args.r14_primary_clear))
+        if resume_state is not None:
+            best_score = max(best_score, resume_state["best_score"])
+            best_clear_key = max(best_clear_key, resume_state["best_clear_key"])
         logger.info(
-            f"♻️ 已无损断点续训恢复：{args.resume} | 接力轮次={start_update}/{args.ppo_updates} | "
+            f"♻️ 已载入断点权重：{args.resume} | 接力轮次={start_update}/{args.ppo_updates} | "
             f"累计步数={total_env_steps:,} | 历史最优分={best_score:.2f}"
         )
     elif args.init_from:
@@ -2072,6 +2205,10 @@ def main() -> int:
                     migrated_tile_head=bool(args.enable_tile_placement and n_new > 0 and (not args.enable_v8_obs)),
                     v6_ref_state=ckpt["model_state"] if (args.enable_tile_placement and n_new > 0 and (not args.enable_v8_obs)) else None,
                     kl_weight=args.dream_bc_kl_weight,
+                    round_gamma=round_gamma,
+                    difficulty_mode=args.difficulty_mode,
+                    negative_hp_penalty=args.negative_hp_penalty,
+                    r14_primary_clear=args.r14_primary_clear,
                 )
 
         def _run_init_warm_bc() -> None:
@@ -2100,6 +2237,7 @@ def main() -> int:
                     smooth_boss_reward=args.smooth_boss_reward,
                     difficulty_mode=args.difficulty_mode,
                     negative_hp_penalty=args.negative_hp_penalty,
+                    round_gamma=round_gamma,
                     r14_primary_clear=args.r14_primary_clear,
                 )
 
@@ -2186,6 +2324,10 @@ def main() -> int:
                 force_strategy=force_strategy,
                 force_strategy_prob=force_strategy_prob,
                 kl_weight=0.0,
+                round_gamma=round_gamma,
+                difficulty_mode=args.difficulty_mode,
+                negative_hp_penalty=args.negative_hp_penalty,
+                r14_primary_clear=args.r14_primary_clear,
             )
         run_bc_pretraining(
             model=model,
@@ -2211,6 +2353,7 @@ def main() -> int:
             smooth_boss_reward=args.smooth_boss_reward,
             difficulty_mode=args.difficulty_mode,
             negative_hp_penalty=args.negative_hp_penalty,
+            round_gamma=round_gamma,
             r14_primary_clear=args.r14_primary_clear,
         )
         bc_eval = evaluate_model(
@@ -2298,7 +2441,7 @@ def main() -> int:
                 num_envs=args.num_envs,
                 num_workers=args.env_workers,
                 data_dir=data_dir,
-                seed_base=20000 + start_update * 100,
+                seed_base=20000 + args.seed * 10000000 + start_update * 100,
                 crn_group_size=int(args.crn_group_size),
                 **common_env_kwargs,
             )
@@ -2310,13 +2453,13 @@ def main() -> int:
             vec_envs = VectorizedEnvs(
                 num_envs=args.num_envs,
                 data_dir=data_dir,
-                seed_base=20000 + start_update * 100,
+                seed_base=20000 + args.seed * 10000000 + start_update * 100,
                 crn_group_size=int(args.crn_group_size),
                 **common_env_kwargs,
             )
 
         curriculum: AdaptiveBossCurriculum | None = None
-        if args.boss_curriculum:
+        if args.boss_curriculum and resume_state is None:
             curriculum = AdaptiveBossCurriculum(current_scale=float(args.boss_scale_start))
             init_scales = curriculum.assign_env_scales(args.num_envs, crn_group_size=int(args.crn_group_size))
             vec_envs.set_boss_hp_scales(init_scales)
@@ -2329,9 +2472,15 @@ def main() -> int:
         sil_buffer: EliteTrajectorySILBuffer | None = (
             EliteTrajectorySILBuffer(max_episodes=int(args.sil_buffer_size)) if int(args.sil_buffer_size) > 0 else None
         )
-        sil_rng = np.random.default_rng(20260412)
+        sil_rng = np.random.default_rng(20260412 + args.seed)
 
-        obs_np, mask_np = vec_envs.reset_all()
+        if resume_state is None:
+            obs_np, mask_np = vec_envs.reset_all()
+        else:
+            vec_envs.load_state_dict(resume_state.pop("env"))
+            obs_np, mask_np = resume_state.pop("obs_mask")
+            curriculum = resume_state.pop("curriculum")
+            sil_buffer = resume_state.pop("sil_buffer")
 
         T = args.steps_per_env
         N = args.num_envs
@@ -2401,6 +2550,13 @@ def main() -> int:
             logger.info(
                 f"⚓ 已挂载分段参考 KL 防遗忘锚定：{anc_path} | coef={args.anchor_kl_coef:.4f}->{args.anchor_kl_end:.4f} | early_mult={args.anchor_early_mult:.2f}"
             )
+
+        if resume_state is not None:
+            ep_sil_obs, ep_sil_mask, ep_sil_act, ep_sil_rew, ep_sil_re = resume_state["partial_sil"]
+            recent_clears, recent_rounds, recent_returns = resume_state["recent"]
+            _restore_rng_state(resume_state["rng"], device, sil_rng)
+            resume_state = None
+            logger.info("已恢复采样环境、课程、SIL、未结束对局与随机数。")
 
         vf_frozen_policy = False
         for update in range(start_update + 1, args.ppo_updates + 1):
@@ -2507,11 +2663,7 @@ def main() -> int:
                         rollout_round_steps[ei].clear()
 
                         if sil_buffer is not None and ep_sil_act[ei]:
-                            mc_r = compute_discounted_mc_returns(
-                                np.asarray(ep_sil_rew[ei], dtype=np.float32),
-                                np.asarray(ep_sil_re[ei], dtype=np.bool_),
-                                gamma_round=float(args.gamma_round) if args.round_gae else 0.96,
-                            )
+                            mc_r = compute_training_returns(ep_sil_rew[ei], ep_sil_re[ei], round_gamma)
                             fac_key = focus_faction or str(fin.get("strategy") or "general")
                             sil_buffer.add_episode(
                                 obs=np.asarray(ep_sil_obs[ei], dtype=np.float32),
@@ -2578,6 +2730,8 @@ def main() -> int:
                     adv_flat,
                     buf_ep_gid.reshape(batch_total),
                     buf_ep_ret.reshape(batch_total),
+                    # 同一 gid 内，每个环境槽位只对应一局。
+                    episode_ids=np.tile(np.arange(N), T),
                     crn_alpha=float(args.crn_alpha),
                 )
             else:
@@ -2786,7 +2940,8 @@ def main() -> int:
                     }
                 )
 
-            if update % args.eval_interval == 0 or update == args.ppo_updates:
+            snapshot_due = args.snapshot_interval > 0 and update % args.snapshot_interval == 0
+            if snapshot_due or update % args.eval_interval == 0 or update == args.ppo_updates:
                 ev = evaluate_model(
                     model,
                     device,
@@ -2816,8 +2971,33 @@ def main() -> int:
                 clear_key = _clear_rate_rank_key(asdict(ev), r14_primary_clear=bool(args.r14_primary_clear))
                 is_best_clear = clear_key > best_clear_key
                 ckpt_meta = _build_ckpt_meta("ppo", ev, update=update, env_steps=total_env_steps)
+                best_score = max(best_score, score)
+                best_clear_key = max(best_clear_key, clear_key)
+                # 先写完整断点。即使随后 ONNX 导出失败，最新一轮也能继续训练。
+                state = {
+                    "version": 1,
+                    "args": {k: v for k, v in vars(args).items() if k not in
+                             ("resume", "init_from", "device", "smoke")},
+                    "env": vec_envs.state_dict(),
+                    "obs_mask": (obs_np, mask_np),
+                    "curriculum": curriculum,
+                    "sil_buffer": sil_buffer,
+                    "partial_sil": (ep_sil_obs, ep_sil_mask, ep_sil_act, ep_sil_rew, ep_sil_re),
+                    "recent": (recent_clears, recent_rounds, recent_returns),
+                    "rng": _capture_rng_state(device, sil_rng),
+                    "best_score": best_score,
+                    "best_clear_key": best_clear_key,
+                }
+                save_checkpoint(model, optimizer, ckpt_dir / "latest.pt", ckpt_meta, training_state=state)
+                if snapshot_due:
+                    save_checkpoint(
+                        model,
+                        optimizer,
+                        ckpt_dir / f"upd_{update:04d}.pt",
+                        ckpt_meta,
+                        training_state=(state if args.snapshot_full_state else None),
+                    )
                 if is_best:
-                    best_score = score
                     save_checkpoint(
                         model,
                         optimizer,
@@ -2826,7 +3006,6 @@ def main() -> int:
                         ckpt_dir / "best.onnx",
                     )
                 if is_best_clear:
-                    best_clear_key = clear_key
                     save_checkpoint(
                         model,
                         optimizer,
@@ -2834,19 +3013,8 @@ def main() -> int:
                         ckpt_meta,
                         ckpt_dir / "best_clear.onnx",
                     )
-                save_checkpoint(
-                    model,
-                    optimizer,
-                    ckpt_dir / "latest.pt",
-                    ckpt_meta,
-                )
-                if args.snapshot_interval > 0 and update % args.snapshot_interval == 0:
-                    save_checkpoint(
-                        model,
-                        optimizer,
-                        ckpt_dir / f"upd_{update:04d}.pt",
-                        ckpt_meta,
-                    )
+                _restore_rng_state(state["rng"], device, sil_rng)
+                del state
                 delta_clr = (ev.clear_rate - teacher_stats.clear_rate) * 100.0
                 focus_tag = (
                     f" | 专精[{focus_faction}] 6核={100 * ev.focus_stage2_rate:.1f}% 层={ev.avg_focus_layers:.1f}"

@@ -297,7 +297,7 @@ def run_policy_episode(
 
 def format_match_replay(title: str, rec: dict[str, Any], key_rounds_only: bool = False) -> str:
     out: list[str] = []
-    status = f"通关成功 (剩{rec['hp']}血)" if rec["cleared"] else f"倒在第 {rec['round']} 回合 (0血)"
+    status = f"通关成功 (剩{rec['hp']}血)" if rec["cleared"] else f"未通关，第 {rec['round']} 回合结束 (剩{rec['hp']}血)"
     out.append("=" * 84)
     out.append(f"【{title}】 Seed={rec['seed']} | 结果：{status}")
     out.append(
@@ -356,26 +356,14 @@ def main() -> None:
         raise ValueError(f"--episodes 必须 >= 1，当前为 {args.episodes}")
 
     import torch
-    from model import StrongholdActorCritic
+    from checkpoint_config import evaluation_kwargs, load_model
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     ckpt = torch.load(args.checkpoint, map_location=device, weights_only=False)
     meta = ckpt.get("meta") or {}
-    model = StrongholdActorCritic(
-        obs_dim=int(ckpt["obs_dim"]),
-        num_actions=int(ckpt["num_actions"]),
-        hidden_dim=int(ckpt.get("hidden_dim", 384)),
-        num_blocks=int(ckpt.get("num_blocks", 4)),
-        use_hl_gauss_value=bool(ckpt.get("use_hl_gauss_value", meta.get("use_hl_gauss_value", False))),
-        hl_num_bins=int(ckpt.get("hl_num_bins", meta.get("hl_num_bins", 51))),
-        use_aux_heads=bool(ckpt.get("use_aux_heads", meta.get("use_aux_heads", False))),
-        use_simba_norm=bool(ckpt.get("use_simba_norm", meta.get("use_simba_norm", False))),
-    ).to(device)
-    model.load_state_dict(ckpt["model_state"])
-    model.eval()
+    model = load_model(ckpt, device)
     teacher = TeacherPolicy()
-    is_v8 = int(ckpt["obs_dim"]) == V8_OBS_DIM and int(ckpt["num_actions"]) == V8_NUM_ACTIONS
-    is_v7 = is_v8 or (int(ckpt["obs_dim"]) == V7_OBS_DIM and int(ckpt["num_actions"]) == V7_NUM_ACTIONS)
+    env_options = evaluation_kwargs(ckpt)
     focus_fac = normalize_faction_name(meta.get("focus_faction"))
     excl_facs = tuple(
         x for x in (normalize_faction_name(s) for s in (meta.get("exclude_factions") or ())) if x
@@ -394,14 +382,11 @@ def main() -> None:
         allowed_strategies=meta.get("allowed_strategies") or None,
         stage2_focus_weight=s2_weight,
         greedy_stack_mode=bool(meta.get("greedy_stack_mode", False)),
-        enable_tile_placement=is_v7,
-        enable_v8_obs=is_v8,
+        **env_options,
         force_strategy=force_strat,
         force_strategy_prob=force_prob,
         upgrade_elite_gate=bool(meta.get("upgrade_elite_gate", False)),
         pure_outcome_reward=pure_outcome,
-        stack_boss_reward=bool(meta.get("stack_boss_reward", False)),
-        smooth_boss_reward=bool(meta.get("smooth_boss_reward", False)),
     )
 
     rl_stats: list[dict[str, Any]] = []
@@ -413,7 +398,7 @@ def main() -> None:
 
     lines: list[str] = []
     lines.append("####################################################################################")
-    lines.append(f"《卫戍协议》V2 高保真 100 局同种子正面复盘对比（Seed {args.seed_base}..{args.seed_base + args.episodes - 1}）")
+    lines.append(f"《卫戍协议》{env.difficulty_mode} / {'R14' if env.r14_primary_clear else 'R15'} {args.episodes} 局同种子正面复盘对比（Seed {args.seed_base}..{args.seed_base + args.episodes - 1}）")
     lines.append("####################################################################################")
 
     for name, arr in [("V2 规则老师", tc_stats), ("V2 强化学习 AI (best.pt)", rl_stats)]:

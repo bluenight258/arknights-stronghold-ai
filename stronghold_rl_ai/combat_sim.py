@@ -650,6 +650,12 @@ def load_maps(data_dir: Path) -> dict[str, MapData]:
     return maps
 
 
+def _number(obj: dict[str, Any], key: str, default: float) -> float:
+    """数据中 0 是有效的攻防值和出场时间，仅缺失和 null 使用默认值。"""
+    value = obj.get(key)
+    return default if value is None else float(value)
+
+
 class WaveCatalog:
     """从 garrison_spawns.json 加载全部 225 种真实敌人（含 18 种飞行怪）与联机终极模拟（mode_multi_abyss）数值。"""
 
@@ -742,18 +748,18 @@ class WaveCatalog:
             boss_hp_scale = BOSS_V3_1_1_HP_SCALE.get(key, 1.0)
             if self.difficulty_mode == "mode_multi_abyss" and (key in BOSS_V3_1_1_HP_SCALE or rank == "BOSS"):
                 boss_hp_scale *= ABYSS_V3_1_1_BOSS_HP_MULT
-            hp = float(e.get("hp") or 2000) * float(hp_m) * boss_hp_scale
-        atk = float(e.get("atk") or 260) * float(atk_m)
-        defense = float(e.get("def") or 100)
+            hp = _number(e, "hp", 2000) * float(hp_m) * boss_hp_scale
+        atk = _number(e, "atk", 260) * float(atk_m)
+        defense = _number(e, "def", 100)
         res = float(e.get("res") or 0)
-        speed = max(0.18, float(e.get("speed") or 0.8) * float(spd_m) * 0.5)
-        base_iv = max(0.6, float(e.get("interval") or 2.0))
+        speed = max(0.18, _number(e, "speed", 0.8) * float(spd_m) * 0.5)
+        base_iv = max(0.6, _number(e, "interval", 2.0))
         interval = max(0.45, base_iv / max(0.5, 1.0 + float(aspd_add) / 100.0))
         rng = float(e.get("range") or 0.0)
         arts = bool(e.get("arts", False))
         lp = max(1, int(self.boss_lpr.get(key) or e.get("lifePoints") or 1))
         flying = bool(e.get("flying", False))
-        weight = int(e.get("weight") or 1)
+        weight = int(_number(e, "weight", 1))
         traits = e.get("traits") or {}
         invisible = bool(traits.get("invisible", False))
         return EnemyTemplate(
@@ -785,6 +791,32 @@ class WaveCatalog:
         groups = self.groups_by_round.get(round_num) or self.groups_by_round[13]
         weights = [w for w, _, _ in groups]
         _, acts, is_boss_round = rng.choices(groups, weights=weights, k=1)[0]
+        return self._build_wave(round_num, acts, is_boss_round, boss_hp_scale)
+
+    def forecast_wave(self, round_num: int, enemy_key: str | None = None) -> tuple[tuple[EnemySpawn, ...], WavePreview]:
+        """实机未知波次时，选取最接近加权平均特征的合法波次，供观测和前瞻共用。"""
+        groups = self.groups_by_round.get(round_num) or self.groups_by_round[13]
+        if enemy_key:
+            groups = [g for g in groups if any(a["enemy"] == enemy_key for a in g[1])] or groups
+        candidates = [self._build_wave(round_num, acts, boss, 1.0) for _, acts, boss in groups]
+        if len(candidates) == 1:
+            return candidates[0]
+        features = [(p.total_hp, p.enemy_count, p.avg_def, p.avg_res, p.max_atk, p.ranged_ratio, p.flying_ratio)
+                    for _, p in candidates]
+        weights = [g[0] for g in groups]
+        scores = [0.0] * len(groups)
+        for col in zip(*features):
+            span = max(col) - min(col)
+            if span <= 0:
+                continue
+            mean = sum(x * w for x, w in zip(col, weights)) / sum(weights)
+            for i, value in enumerate(col):
+                scores[i] += ((value - mean) / span) ** 2
+        return candidates[min(range(len(scores)), key=scores.__getitem__)]
+
+    def _build_wave(
+        self, round_num: int, acts: list[dict[str, Any]], is_boss_round: bool, boss_hp_scale: float,
+    ) -> tuple[tuple[EnemySpawn, ...], WavePreview]:
         eff_boss_scale = max(0.05, min(2.0, float(boss_hp_scale)))
         scale_boss = abs(eff_boss_scale - 1.0) > 1e-6
 
@@ -799,9 +831,9 @@ class WaveCatalog:
                 cache[ek] = tmpl0
             tmpl = cache[ek]
             gate = "upper" if str(a.get("gate") or "lower") == "upper" else "lower"
-            cnt = min(14, int(a.get("count") or 1))
-            pre = float(a.get("pre") or 2.5)
-            iv = max(0.8, float(a.get("interval") or 2.5))
+            cnt = min(14, int(_number(a, "count", 1)))
+            pre = _number(a, "pre", 2.5)
+            iv = max(0.8, _number(a, "interval", 2.5))
             for k in range(cnt):
                 spawns.append(EnemySpawn(spawn_time=pre + k * iv, gate=gate, enemy=tmpl))
 
@@ -3991,6 +4023,9 @@ def simulate_wave_combat(
             boss_hp_remaining += max(0.0, float(en[7]))
         hp_damage += en[0].life_points
     for sp_rem in spawns[spawn_cursor:]:
+        leaks += 1
+        flying_leaks += int(sp_rem.enemy.flying)
+        hp_damage += sp_rem.enemy.life_points
         if sp_rem.enemy.is_boss:
             boss_leaks += 1
             boss_hp_remaining += max(0.0, float(sp_rem.enemy.hp))

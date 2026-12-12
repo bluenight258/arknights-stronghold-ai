@@ -18,6 +18,7 @@ from typing import Any
 import numpy as np
 
 from combat_sim import TacticalPlacer
+from v8_algo import compute_training_returns
 from env import (
     ACT_BUY_START,
     ACT_END_BALANCED,
@@ -519,6 +520,10 @@ def collect_dream_bc_dataset(
     pure_outcome_reward: bool = False,
     stack_boss_reward: bool = False,
     smooth_boss_reward: bool = False,
+    round_gamma: float | None = None,
+    difficulty_mode: str = "mode_multi_abyss",
+    negative_hp_penalty: bool = False,
+    r14_primary_clear: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, dict[str, Any]]:
     """
     批量采集定制胡局毕业示范轨迹（零盲刷）：
@@ -544,9 +549,11 @@ def collect_dream_bc_dataset(
         pure_outcome_reward=pure_outcome_reward,
         stack_boss_reward=stack_boss_reward,
         smooth_boss_reward=smooth_boss_reward,
+        difficulty_mode=difficulty_mode,
+        negative_hp_penalty=negative_hp_penalty,
+        r14_primary_clear=r14_primary_clear,
     )
     teacher = DreamLineupTeacher(bp)
-    gamma = 0.99
 
     obs_list: list[np.ndarray] = []
     mask_list: list[np.ndarray] = []
@@ -568,6 +575,7 @@ def collect_dream_bc_dataset(
         ep_masks: list[np.ndarray] = []
         ep_acts: list[int] = []
         ep_rews: list[float] = []
+        ep_boundaries: list[bool] = []
         done = False
         last_round = 0
         last_level = 0
@@ -587,6 +595,7 @@ def collect_dream_bc_dataset(
             ep_acts.append(act)
             obs, rew, done, _, info = env.step(act)
             ep_rews.append(rew)
+            ep_boundaries.append(info["round_ended"])
 
         is_s2 = info.get("focus_stage", 0) >= 2
         is_clr = bool(info.get("cleared", False))
@@ -601,11 +610,7 @@ def collect_dream_bc_dataset(
         final_levels.append(int(info.get("level", 1)))
         final_layers.append(int(info.get("focus_layers", 0)))
 
-        g = 0.0
-        ep_rets = [0.0] * len(ep_rews)
-        for t in range(len(ep_rews) - 1, -1, -1):
-            g = ep_rews[t] + gamma * g
-            ep_rets[t] = g
+        ep_rets = compute_training_returns(ep_rews, ep_boundaries, round_gamma)
         obs_list.extend(ep_obs)
         mask_list.extend(ep_masks)
         act_list.extend(ep_acts)

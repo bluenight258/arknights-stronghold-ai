@@ -21,6 +21,7 @@ import os
 import subprocess
 import sys
 import time
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -149,6 +150,7 @@ def build_arm_command(
     eval_episodes: int,
     lr: float,
     smoke: bool,
+    seed: int = 0,
 ) -> list[str]:
     preset = FACTION_PRESETS[faction]
     cmd = [
@@ -157,6 +159,8 @@ def build_arm_command(
         "utf8",
         "-u",
         str(ROOT_DIR / "train.py"),
+        "--seed",
+        str(seed),
         "--out-dir",
         str(out_dir),
         "--focus-faction",
@@ -191,7 +195,7 @@ def build_arm_command(
         str(eval_episodes),
     ]
     cmd.extend(arm.extra_flags)
-    if init_ckpt is not None and init_ckpt.is_file():
+    if init_ckpt is not None:
         cmd.extend(["--init-from", str(init_ckpt)])
     if smoke:
         cmd.append("--smoke")
@@ -230,6 +234,7 @@ def parse_metrics_summary(out_dir: Path) -> dict[str, Any]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="V8 次世代训练架构 4 组同种子 A/B 消融实验脚本")
+    parser.add_argument("--seed", type=int, default=0, help="所有消融组共享的随机种子")
     parser.add_argument("--factions", default="乌萨斯,维多利亚", help="消融测试阵营列表，逗号分隔（默认 乌萨斯,维多利亚）")
     parser.add_argument("--arms", default="all", help="运行哪几组消融：all 或逗号分隔 arm 名称")
     parser.add_argument("--out-root", default=str(ROOT_DIR / "runs" / "v8_ablation"), help="消融输出根目录")
@@ -244,7 +249,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--smoke", action="store_true", help="冒烟验证模式")
     args = parser.parse_args(argv)
 
-    factions = [f.strip() for f in args.factions.replace("，", ",").split(",") if f.strip()]
+    factions = list(dict.fromkeys(f.strip() for f in args.factions.replace("，", ",").split(",") if f.strip()))
+    if not factions or not 0 <= args.seed < 2**32:
+        parser.error("请指定阵营，并使用 0 到 4294967295 的种子")
     for fac in factions:
         if fac not in FACTION_PRESETS:
             raise ValueError(f"暂未预设阵营「{fac}」，可选：{list(FACTION_PRESETS.keys())}")
@@ -254,21 +261,30 @@ def main(argv: list[str] | None = None) -> int:
     else:
         wanted = {x.strip() for x in args.arms.split(",") if x.strip()}
         arms = [a for a in ABLATION_ARMS if a.name in wanted]
-        if not arms:
+        if not arms or len(arms) != len(wanted):
             raise ValueError(f"未匹配到消融组：{args.arms}，可选：{[a.name for a in ABLATION_ARMS]}")
 
     out_root = Path(args.out_root).resolve()
-    out_root.mkdir(parents=True, exist_ok=True)
+    initial = {fac: resolve_init_ckpt(fac, args.init_from) for fac in factions}
+    if not args.dry_run:
+        for fac, path in initial.items():
+            if (path is None and not args.smoke) or (path is not None and not path.is_file()):
+                raise FileNotFoundError(f"缺少 {fac} 热启动权重，请指定 --init-from 或使用 --smoke")
+        out_root.mkdir(parents=True, exist_ok=True)
+        run_root = Path(tempfile.mkdtemp(prefix=f"run_{args.seed}_", dir=out_root))
+    else:
+        run_root = out_root / "dry_run"
     child_env = dict(os.environ)
     child_env["PYTHONUTF8"] = "1"
+    child_env["PYTHONHASHSEED"] = str(args.seed)
     child_env["PYTHONIOENCODING"] = "utf-8"
 
     rows: list[dict[str, Any]] = []
     for fac in factions:
         slug = FACTION_PRESETS[fac]["slug"]
-        init_ckpt = resolve_init_ckpt(fac, args.init_from)
+        init_ckpt = initial[fac]
         for arm in arms:
-            run_dir = out_root / f"{slug}_{arm.name}"
+            run_dir = run_root / f"{slug}_{arm.name}"
             cmd = build_arm_command(
                 faction=fac,
                 arm=arm,
@@ -281,18 +297,23 @@ def main(argv: list[str] | None = None) -> int:
                 eval_episodes=args.eval_episodes,
                 lr=args.lr,
                 smoke=args.smoke,
+                seed=args.seed,
             )
             print(f"\n[{fac} | {arm.name}] {arm.desc}", flush=True)
             print(f"  CMD: {' '.join(cmd)}", flush=True)
             if args.dry_run:
                 continue
-            run_dir.mkdir(parents=True, exist_ok=True)
+            run_dir.mkdir(parents=True, exist_ok=False)
             t0 = time.perf_counter()
             with (run_dir / "console.log").open("a", encoding="utf-8", buffering=1) as fp:
                 rc = subprocess.call(cmd, cwd=str(ROOT_DIR), stdout=fp, stderr=subprocess.STDOUT, env=child_env)
             elapsed_m = round((time.perf_counter() - t0) / 60.0, 2)
-            stat = parse_metrics_summary(run_dir)
+            try:
+                stat = {"status": "failed"} if rc else parse_metrics_summary(run_dir)
+            except (ValueError, TypeError, OSError) as exc:
+                stat = {"status": "invalid_metrics", "error": str(exc)}
             row = {"faction": fac, "arm": arm.name, "desc": arm.desc, "rc": rc, "elapsed_min": elapsed_m, **stat}
+            row.update(seed=args.seed, run_dir=str(run_dir), init_from=str(init_ckpt) if init_ckpt else None)
             rows.append(row)
             print(f"  DONE rc={rc} ({elapsed_m}m) -> {stat}", flush=True)
 
@@ -300,12 +321,14 @@ def main(argv: list[str] | None = None) -> int:
         md_lines = [
             "# V8 下一代训练体系 4 组同种子 A/B 消融报告",
             "",
-            "| 阵营 | 实验组 | 峰值通关率 | 峰值轮次 | 峰值 R15 削血 | 末轮通关率 | 末轮专精层 | 均速 (SPS) | 耗时 (m) |",
-            "|---|---|---:|---:|---:|---:|---:|---:|---:|",
+            f"随机种子 {args.seed}，批次 {run_root.name}",
+            "",
+            "| 阵营 | 实验组 | 状态 | 峰值通关率 | 峰值轮次 | 峰值 R15 削血 | 末轮通关率 | 末轮专精层 | 均速 (SPS) | 耗时 (m) |",
+            "|---|---|---|---:|---:|---:|---:|---:|---:|---:|",
         ]
         for r in rows:
             md_lines.append(
-                f"| {r['faction']} | {r['arm']} | {r.get('peak_clear_pct', '-')}% | @{r.get('peak_update', '-')} | "
+                f"| {r['faction']} | {r['arm']} | {r['status']} | {r.get('peak_clear_pct', '-')}% | @{r.get('peak_update', '-')} | "
                 f"{r.get('peak_r15_dmg_pct', '-')}% | {r.get('last_clear_pct', '-')}% | {r.get('last_focus_layers', '-')} | "
                 f"{r.get('avg_sps', '-')} | {r.get('elapsed_min', '-')} |"
             )
@@ -313,7 +336,7 @@ def main(argv: list[str] | None = None) -> int:
         report_md.write_text("\n".join(md_lines) + "\n", encoding="utf-8")
         (out_root / "ablation_summary.json").write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"\n[已生成消融对比报告] {report_md}", flush=True)
-    return 0
+    return int(any(r["rc"] != 0 or r["status"] != "ok" for r in rows))
 
 
 if __name__ == "__main__":

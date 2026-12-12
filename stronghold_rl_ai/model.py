@@ -609,6 +609,9 @@ class StrongholdActorCritic(nn.Module):
         return sum(p.numel() for p in self.parameters())
 
     def export_onnx(self, path: str | Path) -> Path:
+        import tempfile
+        import onnx
+
         out = Path(path)
         out.parent.mkdir(parents=True, exist_ok=True)
         was_training = self.training
@@ -634,12 +637,12 @@ class StrongholdActorCritic(nn.Module):
             import inspect
             if "dynamo" in inspect.signature(torch.onnx.export).parameters:
                 export_kwargs["dynamo"] = False
-            torch.onnx.export(
-                self,
-                (dummy_obs, dummy_mask),
-                str(out),
-                **export_kwargs,
-            )
+            # 同盘临时文件先校验再替换，导出失败时保留历史可用版本。
+            with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
+                candidate = Path(tmp) / out.name
+                torch.onnx.export(self, (dummy_obs, dummy_mask), str(candidate), **export_kwargs)
+                onnx.checker.check_model(str(candidate))
+                candidate.replace(out)
             return out
         finally:
             for blk, flag in zip(self.layers, prev_sdpa):

@@ -1034,12 +1034,9 @@ class GameCatalog:
 #   + 10*40(整备区10卡全语义: 6基础+8职业经济+10核心+16次要)
 #   + 31(地图/4特殊地形/飞行波次/装备区/站位反馈)
 #   + 1(是否选策略) + 15(当前策略One-Hot) + 3*(15+3)(3候选策略实体) = 879
+SHOP_OBS_OFFSET = 16 + NUM_CORE_COVS + 2 * NUM_ALL_COVS + 12
 OBS_DIM = (
-    16
-    + NUM_CORE_COVS
-    + NUM_ALL_COVS
-    + NUM_ALL_COVS
-    + 12
+    SHOP_OBS_OFFSET
     + SHOP_SLOTS * SHOP_FEAT_DIM
     + BENCH_CAPACITY * BENCH_FEAT_DIM
     + 31
@@ -1060,6 +1057,21 @@ V8_OBS_DIM = (
     + V8_BAG_SLOTS * V8_BAG_FEAT_DIM
     + BOARD_TILE_COUNT * V8_TILE_EXTRA_DIM
 )
+
+
+def generalist_observations(obs: np.ndarray, *, copy: bool = True) -> np.ndarray:
+    """通才部署时未指定专精阵营。仅清空 V8 商店的 is_focus_new，保留教师原始输入。"""
+    result = obs.copy() if copy else obs
+    if result.shape[-1] == V8_OBS_DIM:
+        start = V7_OBS_DIM + V8_CTX_DIM + 1
+        # 同一位置在装备卡上表示攻击速度，只有干员卡携带专精标志。
+        for slot in range(SHOP_SLOTS):
+            is_op = result[..., SHOP_OBS_OFFSET + slot * SHOP_FEAT_DIM + 1] > 0
+            field = start + slot * V8_SHOP_EXTRA_DIM
+            result[..., field] = np.where(is_op, 0., result[..., field])
+    elif result.shape[-1] != V7_OBS_DIM:
+        raise ValueError(f"未知的蒸馏观测维度 {result.shape[-1]}")
+    return result
 
 
 # V6.5 奖励重塑常量：彻底消除「助力」杂牌叠层刷分，鼓励健康阶梯上本与核心大核构筑
@@ -1136,6 +1148,11 @@ class StrongholdRLEnv:
         self.difficulty_mode: str = str(difficulty_mode or "mode_multi_abyss").strip() or "mode_multi_abyss"
         self.catalog = GameCatalog.load(data_dir, difficulty_mode=self.difficulty_mode)
         self.rng = random.Random(seed)
+        self._pending_boss_scale: float | None = None
+        self._episode_rng = random.Random(seed)
+        self._wave_rng = random.Random(seed)
+        self._combat_rng = random.Random(seed)
+        self._equipment_rng = random.Random(seed)
         self.enable_v8_obs: bool = bool(enable_v8_obs)
         self.enable_tile_placement: bool = bool(enable_tile_placement or self.enable_v8_obs)
         self.obs_dim = V8_OBS_DIM if self.enable_v8_obs else (V7_OBS_DIM if self.enable_tile_placement else OBS_DIM)
@@ -1152,6 +1169,8 @@ class StrongholdRLEnv:
         norm_focus = normalize_faction_name(focus_faction)
         self.focus_faction: str | None = norm_focus if norm_focus in core_set else None
         self.stage2_focus_weight: float = max(0.0, float(stage2_focus_weight))
+        if greedy_stack_mode and r14_primary_clear:
+            raise ValueError("纯叠层模式不记录生存血量，不能同时启用 R14 真实通关")
         self.greedy_stack_mode: bool = bool(greedy_stack_mode)
         self.upgrade_elite_gate: bool = bool(upgrade_elite_gate)
         self.pure_outcome_reward: bool = bool(pure_outcome_reward)
@@ -1265,8 +1284,18 @@ class StrongholdRLEnv:
         self.done: bool = False
 
     def reset(self, seed: int | None = None) -> tuple[np.ndarray, dict[str, Any]]:
+        if self._pending_boss_scale is not None:
+            self.boss_hp_scale = self._pending_boss_scale
+            self._pending_boss_scale = None
+        # 按局拆分随机流。刷店和装备事件不能改变随后抽到的敌人及战斗种子。
         if seed is not None:
-            self.rng.seed(seed)
+            self._episode_rng.seed(seed)
+        else:
+            seed = self._episode_rng.getrandbits(64)
+        self.rng.seed(seed)
+        self._wave_rng.seed(f"{seed}:waves")
+        self._combat_rng.seed(f"{seed}:combat")
+        self._equipment_rng.seed(f"{seed}:equipment")
 
         # 2.8.01 (V3_1_1) 官方 mode_multi_abyss 地图池与权重：排除 in_abyss=False 的 m01，m09/m12 权重 10，其余 7 张地图权重 50
         abyss_map_ids = [mid for mid in self.catalog.map_ids if mid not in ABYSS_EXCLUDED_MAP_IDS] or list(self.catalog.map_ids)
@@ -1425,14 +1454,19 @@ class StrongholdRLEnv:
         self._cached_dps_sig = None
 
         self._roll_shop(allow_equip=True)
-        self.current_spawns, self.current_preview = self.catalog.waves.sample_wave(1, self.rng, boss_hp_scale=self.boss_hp_scale)
+        self.current_spawns, self.current_preview = self.catalog.waves.sample_wave(1, self._wave_rng, boss_hp_scale=self.boss_hp_scale)
         self.last_placement = PlacementSummary((), 0.0, 0, 0, 0)
         self.last_combat = CombatResult(0, 0, 0, 0, 0, 0.0)
         return self.get_obs(), self._build_info()
 
     def set_boss_hp_scale(self, scale: float) -> None:
-        """动态调整自适应 Boss 血量课程倍率（固定集评测恒为 1.0）。"""
-        self.boss_hp_scale = max(0.05, min(2.0, float(scale)))
+        """已开打的局保留原倍率，下一局才应用新课程。"""
+        value = max(0.05, min(2.0, float(scale)))
+        if self.done or (self.in_strategy_pick and self.round_num == 1):
+            self.boss_hp_scale = value
+            self._pending_boss_scale = None
+        else:
+            self._pending_boss_scale = value
 
     def build_combat_kwargs(self) -> dict[str, Any]:
         """组装与 _finalize_round_after_placement 完全一致的 simulate_wave_combat 战斗参数，供前瞻摆位搜索复用。"""
@@ -1566,9 +1600,9 @@ class StrongholdRLEnv:
         tiers = [t for t, _ in weights]
         probs = [p for _, p in weights]
         if is_equip:
-            eq_t = min(self.level, self.rng.choices(tiers, weights=probs, k=1)[0])
+            eq_t = min(self.level, self._equipment_rng.choices(tiers, weights=probs, k=1)[0])
             eq_pool = self.catalog.shop_equip_pool(eq_t)
-            eq = self.rng.choice(eq_pool)
+            eq = self._equipment_rng.choice(eq_pool)
             return ShopCard(slot=slot, kind="equipment", name=eq.name, tier=eq.tier, price=get_equipment_price(eq), eq_spec=eq)
         # 仅在仍有剩余份数的等阶中按本数概率抽阶；若全部等阶耗尽再安全退回均匀兜底防崩溃
         avail_tiers: list[int] = []
@@ -3795,15 +3829,15 @@ class StrongholdRLEnv:
                 ult_h = self.catalog.equipments.get("终极维式重锤")
                 for _ in range(mult):
                     if elite:
-                        if ult_h is not None and self.rng.random() < 0.20:
+                        if ult_h is not None and self._equipment_rng.random() < 0.20:
                             self._acquire_equipment(ult_h)
                         elif sp_hammers:
-                            self._acquire_equipment(self.rng.choice(sp_hammers))
+                            self._acquire_equipment(self._equipment_rng.choice(sp_hammers))
                         elif base_h is not None:
                             self._acquire_equipment(base_h)
                     else:
-                        if sp_hammers and self.rng.random() < 0.20:
-                            self._acquire_equipment(self.rng.choice(sp_hammers))
+                        if sp_hammers and self._equipment_rng.random() < 0.20:
+                            self._acquire_equipment(self._equipment_rng.choice(sp_hammers))
                         elif base_h is not None:
                             self._acquire_equipment(base_h)
             elif spec.name == "承曦格雷伊":
@@ -3815,7 +3849,7 @@ class StrongholdRLEnv:
                 ]
                 if greyy_pool:
                     for _ in range(eq_cnt * mult):
-                        self._acquire_equipment(self.rng.choice(greyy_pool))
+                        self._acquire_equipment(self._equipment_rng.choice(greyy_pool))
             else:
                 eq_name = ACQUIRE_EQUIP_BY_OP.get(spec.name)
                 if eq_name and eq_name in self.catalog.equipments:
@@ -4678,7 +4712,7 @@ class StrongholdRLEnv:
             while self._victoria_hammers_given < target_h:
                 self._victoria_hammers_given += 1
                 if sp_hammers_m:
-                    self._acquire_equipment(self.rng.choice(sp_hammers_m))
+                    self._acquire_equipment(self._equipment_rng.choice(sp_hammers_m))
                 elif fallback_h is not None:
                     self._acquire_equipment(fallback_h)
 
@@ -5072,7 +5106,7 @@ class StrongholdRLEnv:
                     self._victoria_buys += 1
                     if self._victoria_buys % 3 == 0:
                         eq_pool = self.catalog.shop_equip_pool(self.level)
-                        self._acquire_equipment(self.rng.choice(eq_pool))
+                        self._acquire_equipment(self._equipment_rng.choice(eq_pool))
 
                 # 业务指标（玛恩纳）：每购买 1 名卡西米尔干员下回合 +1 资金（最多 +3）
                 if not was_promo and self.strategy_id == "band_mlynar" and "卡西米尔" in op.core_covenants:
@@ -5557,7 +5591,7 @@ class StrongholdRLEnv:
             arcane_stage=arcane_stage,
             unyielding_stage=unyielding_stage,
             raid_active=("突袭" in active_map),
-            rng_seed=self.rng.randint(0, 1_000_000_000),
+            rng_seed=self._combat_rng.randint(0, 1_000_000_000),
         )
         self.last_combat = result
 
@@ -6209,6 +6243,23 @@ class StrongholdRLEnv:
                     else:
                         round_reward -= min(4.00, 0.35 * wasted)
 
+        # 未锁血时也按 R14 结算后的真实剩余血量记录正式通关。R15 不能推翻该结果。
+        if not self.stack_boss_reward and not self.greedy_stack_mode:
+            self.virtual_hp = self.hp
+            self.would_have_died |= self.hp <= 0
+            if self.round_num <= BOSS_ROUND_START:
+                self.died_by_r14 |= self.hp <= 0
+            if self.round_num == BOSS_ROUND_START:
+                self.real_r14_cleared = self.r14_boss_cleared and not self.died_by_r14
+            if self.r14_primary_clear and self.round_num == BOSS_ROUND_START:
+                if not self.real_r14_cleared:
+                    self.done = True
+                    return round_reward - (8.0 if self.pure_outcome_reward else 10.0)
+                round_reward += (20.0 + 0.35 * self.hp if self.pure_outcome_reward else 24.0 + 0.25 * self.hp)
+            if self.r14_primary_clear and self.round_num >= TOTAL_ROUNDS:
+                self.done = True
+                return max(0.0, round_reward) + (12.0 if self.r15_boss_cleared else 0.0)
+
         # 4. 判定胜负终局
         if self.greedy_stack_mode:
             if self.round_num >= TOTAL_ROUNDS:
@@ -6459,7 +6510,7 @@ class StrongholdRLEnv:
         # 全力熔铸（奥达）：第 3、6、9、12、14 回合送 1 件当前本数随机装备（置于开店后，防止送通讯机/寻呼模块触发晋升被覆写）
         if self.strategy_id == "band_smith" and self.round_num in (3, 6, 9, 12, 14):
             eq_pool = self.catalog.shop_equip_pool(self.level)
-            self._acquire_equipment(self.rng.choice(eq_pool))
+            self._acquire_equipment(self._equipment_rng.choice(eq_pool))
 
         def _own_row_has_3(op_name: str) -> bool:
             """判定干员自身所在行是否有至少 3 名干员（无上次摆位记录时回退按场上总数 >=3）。"""
@@ -6475,18 +6526,18 @@ class StrongholdRLEnv:
             un = u.spec.name
             if un == "酒神":
                 for _ in range(2 if u.elite else 1):
-                    t_eq = self.rng.randint(1, self.level)
+                    t_eq = self._equipment_rng.randint(1, self.level)
                     eq_pool = self.catalog.shop_equip_pool(t_eq)
-                    self._acquire_equipment(self.rng.choice(eq_pool))
+                    self._acquire_equipment(self._equipment_rng.choice(eq_pool))
             elif un == "异客":
                 # 异客官方整备原文：<进入休整期时>获得 1 件（精锐 2 件）【盟约之币】或【萨尔贡浓茶】，小概率改为【拟态物质】！
                 cand_eq = [n for n in ("盟约之币", "萨尔贡浓茶") if n in self.catalog.equipments]
                 has_mimic = "拟态物质" in self.catalog.equipments
                 for _ in range(2 if u.elite else 1):
-                    if has_mimic and self.rng.random() < 0.10:
+                    if has_mimic and self._equipment_rng.random() < 0.10:
                         self._acquire_equipment(self.catalog.equipments["拟态物质"])
                     elif cand_eq:
-                        self._acquire_equipment(self.catalog.equipments[self.rng.choice(cand_eq)])
+                        self._acquire_equipment(self.catalog.equipments[self._equipment_rng.choice(cand_eq)])
             elif un == "歌蕾蒂娅":
                 # 官方原文：<进入休整期时>若自身所在行有 >=3 名干员（精锐无条件），获得 1 个幽灵鲨/安哲拉/深巡/斯卡蒂
                 if u.elite or _own_row_has_3("歌蕾蒂娅"):
@@ -6527,7 +6578,7 @@ class StrongholdRLEnv:
         self._auto_select_roster()
         round_reward += self._maybe_trigger_closeout()
         self.current_spawns, self.current_preview = self.catalog.waves.sample_wave(
-            self.round_num, self.rng, boss_hp_scale=self.boss_hp_scale
+            self.round_num, self._wave_rng, boss_hp_scale=self.boss_hp_scale
         )
         return round_reward
 
