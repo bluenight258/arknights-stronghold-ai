@@ -209,7 +209,9 @@ def test_t4_02_complex_2801_rest_turn_closure_freeze_m12_and_overlay(
     assert snap["ocr"]["frozen"] is True
     assert snap["ocr"].get("hp") == 24
     assert (snap["ocr"].get("covenant_layers") or {}).get("炎") == 9
-    assert snap["ocr"]["round"] == 5 and snap["ocr"]["level"] == 4 and snap["ocr"]["remaining_deploy"] == 2
+    assert snap["ocr"]["round"] == 5 and snap["ocr"]["level"] == 4 and snap["ocr"]["remaining_deploy_raw"] == 2
+    # OCR 原始可放数为 2，模拟部署后前端使用的有效值须同步扣减。
+    assert snap["ocr"]["remaining_deploy"] == snap["ocr"]["remaining_deploy_eff"] == 0
     assert snap["match"]["map_id"] == "m12"
     assert not any(c.get("terrain_kind") == "high" for c in snap["board"]["cells"])
     eq0 = next((e for e in snap["equip_slots"] if e["slot"] == 0), None)
@@ -342,7 +344,7 @@ def test_t4_04_ai_memory_manual_correction_drives_next_v7_decision(
     live_server_factory: Callable[..., dict[str, Any]],
     qt_browser: Any,
 ) -> None:
-    """T4-04: AI 记忆全量纠错（资金/策略/场上星级朝向/商店卡）-> 持久化 -> 同回合护盾 -> 驱动下一帧 V7(1227/56) 决策。"""
+    """T4-04: AI 记忆全量纠错（资金/策略/场上星级朝向/商店卡）-> 持久化 -> 同回合护盾 -> 驱动下一帧逐格模型决策。"""
     v7_root = make_isolated_root(models_mode="subset", subset_models=("kjerag_v7_grid.onnx",))
     srv = live_server_factory(v7_root)
     dbg = v7_root / "debug"
@@ -351,8 +353,8 @@ def test_t4_04_ai_memory_manual_correction_drives_next_v7_decision(
     cli = srv["client"]
 
     meta = cli.get("/api/meta").json()
-    v7_models = [m for m in meta["models"] if m.get("exists") and m.get("obs_dim") == 1227 and m.get("num_actions") == 56]
-    assert v7_models, f"未加载到 V7 (1227/56) 模型: {meta.get('models')}"
+    v7_models = [m for m in meta["models"] if m.get("exists") and m.get("obs_dim") in (1227, 2119) and m.get("num_actions") == 56]
+    assert v7_models, f"未加载到 V7 或 V8 逐格模型: {meta.get('models')}"
 
     # 初始误记 state: strategy_id=band_bonus, money=1, refresh_cost=2, (2,1)=普通 陈 朝右, 商店全空/已买（确保不会买卡）
     r_init = cli.post(
@@ -374,6 +376,7 @@ def test_t4_04_ai_memory_manual_correction_drives_next_v7_decision(
     assert act_before not in range(0, 6), f"空商店且 money=1 时不应输出买卡动作: {act_before}"
     assert init_pred["is_v7"] is True
     assert "kjerag_v7_grid.onnx" in init_pred["engine"]
+    assert f"obs={v7_models[0]['obs_dim']}, act=56" in init_pred["engine"]
     assert "V7逐格选位" in init_pred["engine"]
 
     assert qt_browser.open(srv["base_url"] + "/")

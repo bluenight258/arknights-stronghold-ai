@@ -21,6 +21,7 @@ import sys
 import threading
 import time
 import traceback
+from functools import wraps
 from pathlib import Path
 from typing import Any, Callable
 
@@ -30,6 +31,7 @@ if str(_PROJECT_DIR) not in sys.path:
     sys.path.insert(0, str(_PROJECT_DIR))
 
 from agent.actions import NativeMaaActions
+from agent.runtime import control_lock, debug_dir as runtime_debug_dir, live_task_running, write_control
 from agent.geometry import StrongholdGeometry
 from agent.onnx_brain import (
     ACT_BUY_START,
@@ -47,6 +49,7 @@ from agent.onnx_brain import (
     OnnxStrongholdBrain,
     resolve_data_dir,
 )
+from agent.strategy_preferences import opening_preferences
 from agent.preset_store import (
     PRIORITY_DEPLOY_BONUS,
     RESERVE_DEPLOY_BONUS,
@@ -139,7 +142,7 @@ def cleanup_debug_cache(
       - 自动限额模式（clear_all=False）保留最新 1 份不超限 .bak.log、每类最新 8 张诊断截图及实时预览/状态文件；
       - 手动深度模式（clear_all=True）清空全部 .bak.log、报错与标定截图，并按需清理项目 __pycache__。
     """
-    dbg = debug_dir or (_PROJECT_DIR / "debug")
+    dbg = debug_dir or (runtime_debug_dir())
     removed_cnt = 0
     freed_bytes = 0
 
@@ -206,7 +209,7 @@ def cleanup_debug_cache(
 
         # 3) 清理主日志 maafw.log（超限或深度清理时优先删除，被句柄占用时自动原地 truncate(0) 释放空间！）
         main_log = dbg / "maafw.log"
-        if main_log.is_file():
+        if main_log.is_file() and not live_task_running(dbg):
             try:
                 if clear_all or int(main_log.stat().st_size) > max_bytes:
                     _try_unlink(main_log, truncate_fallback=True)
@@ -372,6 +375,22 @@ KJERAG_SNOW_GIANT_STRATEGIES: tuple[str, ...] = (
 )
 
 
+class _AutoInputStopped(Exception):
+    """暂停、手动接管或已离开休整期，不得继续模拟后续动作。"""
+
+
+def _guarded_action(fn):
+    @wraps(fn)
+    def run(self, *args, **kwargs):
+        try:
+            return fn(self, *args, **kwargs)
+        except _AutoInputStopped as exc:
+            _safe_print(f"[已中断] {exc}")
+            return {"reason": str(exc), "clicked": False, "picked": None,
+                    "actions": [], "gestures": 0}
+    return run
+
+
 class StrongholdAgentController:
     """将识别、ONNX 大脑与原生 MAA 触控串联的纯 Python 核心调度器（与 MaaFramework 解耦，便于单测）。"""
 
@@ -416,16 +435,16 @@ class StrongholdAgentController:
         preset_path: Path | None = None,
     ):
         self.data_dir = data_dir or resolve_data_dir()
-        self._preview_path: Path = preview_path or (_PROJECT_DIR / "debug" / "last_self_check.png")
+        self._preview_path: Path = preview_path or (runtime_debug_dir() / "last_self_check.png")
         self._state_path: Path = state_path or (
             (preview_path.parent / "ai_memory_state.json")
             if preview_path is not None
-            else (_PROJECT_DIR / "debug" / "ai_memory_state.json")
+            else (runtime_debug_dir() / "ai_memory_state.json")
         )
         self._control_path: Path = control_path or (
             (preview_path.parent / "manual_control.json")
             if preview_path is not None
-            else (_PROJECT_DIR / "debug" / "manual_control.json")
+            else (runtime_debug_dir() / "manual_control.json")
         )
         self._override_path: Path = override_path or (self._state_path.parent / "memory_override.json")
         self._preset_path: Path = preset_path or (
@@ -496,6 +515,7 @@ class StrongholdAgentController:
         self._override_ocr_round: int | None = None
         self._ban_hit_once: bool = False
         self._match_settled: bool = False
+        self._bounty_selected_at = 0.0
         self._matches_finished: int = 0
         self._match_results: list[str] = []
         self._flow_last_step: str = ""
@@ -4180,6 +4200,13 @@ class StrongholdAgentController:
                 except Exception:
                     pass
 
+    def _check_auto_input(self, setting: str | None = None) -> None:
+        mc = self.read_manual_control()
+        if mc["paused"]:
+            raise _AutoInputStopped("人工接管，停止自动触控")
+        if setting and not mc[setting]:
+            raise _AutoInputStopped(f"自动操作已关闭：{setting}")
+
     def read_manual_control(self) -> dict[str, Any]:
         """读取前端控制台写入的实时热控制配置（人工暂停接管 / 摆完暂停纠正 / 自动穿装 / 详情查名 / 装备优先主力 / 热指令队列）。"""
         state = {
@@ -4203,8 +4230,10 @@ class StrongholdAgentController:
                     cmds = raw.get("pending_commands")
                     if isinstance(cmds, list):
                         state["pending_commands"] = [c for c in cmds if isinstance(c, dict)]
-        except Exception:
-            pass
+                else:
+                    state["paused"] = True
+        except (OSError, ValueError):
+            state["paused"] = True
         return state
 
     def read_active_preset(self) -> dict[str, Any] | None:
@@ -4334,37 +4363,24 @@ class StrongholdAgentController:
         return reading
 
     def _write_manual_control(self, state: dict[str, Any]) -> None:
-        tmp: Path | None = None
-        try:
-            self._control_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self._control_path.with_name(
-                f"{self._control_path.stem}.tmp.{os.getpid()}.{threading.get_ident()}.json"
-            )
-            tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
-            for attempt in range(3):
-                try:
-                    os.replace(str(tmp), str(self._control_path))
-                    break
-                except PermissionError:
-                    if attempt < 2:
-                        time.sleep(0.02)
-        except Exception:
-            pass
-        finally:
-            if tmp is not None and tmp.is_file():
-                try:
-                    tmp.unlink(missing_ok=True)
-                except Exception:
-                    pass
+        write_control(self._control_path, state)
 
     def pop_manual_commands(self) -> list[dict[str, Any]]:
         """原子取出并清空待执行的手动纠正热指令队列，确保每条指令只执行一次。"""
-        st = self.read_manual_control()
-        cmds = list(st.get("pending_commands") or [])
-        if cmds:
-            st["pending_commands"] = []
-            self._write_manual_control(st)
-        return cmds
+        try:
+            with control_lock(self._control_path):
+                st = self.read_manual_control()
+                cmds = list(st.get("pending_commands") or [])
+                if cmds:
+                    st["pending_commands"] = []
+                    # 仅恢复取出确认指令时的暂停，保留稍后到达的人工接管。
+                    if any(c.get("cmd") == "click_ready" for c in cmds):
+                        st["paused"] = False
+                    self._write_manual_control(st)
+                return cmds
+        except OSError as exc:
+            _safe_print(f"[手动指令] 队列提交失败，本次不执行：{exc}")
+            return []
 
     def check_manual_control(self, image: Any) -> tuple[bool, dict[str, Any]]:
         """供主循环高频检测：若当前处于人工接管暂停态或存在待执行热指令，立刻接管并阻断自动买牌/选奖。"""
@@ -4912,6 +4928,8 @@ class StrongholdAgentController:
         allow_inspect = bool(mc.get("click_inspect_uncertain", True))
 
         for _ in range(max_equips):
+            if not force and not self.read_manual_control()["auto_equip"]:
+                break
             candidates_eq = [s for s in cur_eq if s not in tried_slots]
             if not candidates_eq:
                 break
@@ -5017,6 +5035,8 @@ class StrongholdAgentController:
                     f"  [自动穿装] {eq_name}(格#{eq_slot}){role_tag} -> {tc_name}@({tc_cell[0]},{tc_cell[1]})"
                     + (" [主人指定优先]" if any(p == tc_name or (len(p) >= 2 and p in tc_name) for p in pri_ops) else "")
                 )
+                if not force and not self.read_manual_control()["auto_equip"]:
+                    return equipped_cnt
                 actor.equip_to_board_cell(eq_slot, tc_cell[0], tc_cell[1], shop_expanded=cur_expanded)
                 after_frame = controller.post_screencap().wait().get()
                 self._save_live_preview(after_frame, min_interval=0.0)
@@ -5235,12 +5255,17 @@ class StrongholdAgentController:
                     _safe_print("[手动纠正 · 停买留钱] 已收到指令：本回合将跳过剩余买牌与刷新，保留资金给主人！")
                     executed.append("skip_shop_round")
                 elif cname == "click_ready":
-                    _safe_print("[手动纠正 · 确认开打] 立即点击「准备就绪」并恢复自动托管！")
-                    actor.click_ready()
-                    mc_now = self.read_manual_control()
-                    if mc_now["paused"]:
-                        mc_now["paused"] = False
-                        self._write_manual_control(mc_now)
+                    if clicked_ready or self.read_manual_control()["paused"]:
+                        continue
+                    # 取出指令后，查名或穿装期间可能收到新的暂停。
+                    actor.before_input = self._check_auto_input
+                    try:
+                        actor.click_ready()
+                    except _AutoInputStopped:
+                        continue
+                    finally:
+                        actor.before_input = None
+                    _safe_print("[手动纠正 · 确认开打] 已发送「准备就绪」")
                     clicked_ready = True
                     executed.append("click_ready")
 
@@ -5255,6 +5280,40 @@ class StrongholdAgentController:
                 _safe_print("[人工接管暂停中] AI 已让出触控，主人可在模拟器自由手操或用控制台「点图穿装」，调完点「交还 AI」继续！")
 
         return {"paused": mc["paused"], "executed": executed, "clicked_ready": clicked_ready}
+
+    @_guarded_action
+    def execute_guarded_click(self, context: Any, controller: Any, raw_param: Any, box: Any) -> dict[str, Any]:
+        """独立 OCR 兜底节点也要尊重热开关，选中与二次确认分别检查。"""
+        step = self._parse_param(raw_param).get("step")
+        if step not in ("ready", "bounty", "bounty_confirm", "bounty_second"):
+            return {"clicked": False, "reason": "unknown_step"}
+        setting = None if step == "ready" else "auto_pick_reward"
+        if step == "bounty":
+            self._bounty_selected_at = 0.0
+        elif step != "ready":
+            selected_at, self._bounty_selected_at = self._bounty_selected_at, 0.0
+            if not selected_at or time.monotonic() - selected_at > 8:
+                return {"clicked": False, "reason": "no_selection"}
+        self._check_auto_input(setting)
+        image = controller.post_screencap().wait().get()
+        if image is None or not getattr(image, "size", 0):
+            return {"clicked": False, "reason": "empty_frame"}
+        from agent.geometry import PixelPoint
+        h, w = image.shape[:2]
+        if step == "ready":
+            target = self.vision.read_ready_confirm_dialog(context, image)
+        elif step == "bounty_confirm":
+            x, y, bw, bh = tuple(box)
+            target = PixelPoint(x + bw // 2, y + bh // 2) if bw > 0 and bh > 0 else None
+        else:
+            target = PixelPoint(w // 2, h // 2)
+        if target is None:
+            return {"clicked": False, "reason": "no_target"}
+        actor = NativeMaaActions(controller, self.geo, w, h, before_input=lambda: self._check_auto_input(setting))
+        actor.click(target, step)
+        if step == "bounty":
+            self._bounty_selected_at = time.monotonic()
+        return {"clicked": True}
 
     def detect_reward_decision(self, context: Any, image: Any) -> tuple[bool, dict[str, Any]]:
         """检测是否弹出「战术决策 / 请选择奖励 / 装备补给 / 悬赏决策」三选一弹窗。"""
@@ -5272,6 +5331,7 @@ class StrongholdAgentController:
             "has_confirm": reading.confirm_point is not None,
         }
 
+    @_guarded_action
     def execute_pick_reward(self, context: Any, controller: Any, raw_param: Any) -> dict[str, Any]:
         """智能评估并自动选择奖励道具/装备补给/悬赏决策三选一弹窗并点击确认选择。"""
         cfg = self._parse_param(raw_param)
@@ -5294,15 +5354,16 @@ class StrongholdAgentController:
         )
 
         if not dry_run:
-            actor = NativeMaaActions(controller, self.geo, w, h, dry_run=False)
+            actor = NativeMaaActions(controller, self.geo, w, h, dry_run=False,
+                                     before_input=lambda: self._check_auto_input("auto_pick_reward"))
             from agent.geometry import PixelPoint
 
             actor.click(PixelPoint(*best.tap_point), f"选中奖励:{best.label}")
             actor._sleep(550)
             after_img = controller.post_screencap().wait().get()
             self._save_live_preview(after_img, min_interval=0.0)
-            after_reading = self.vision.read_reward_decision_screen(context, after_img)
-            btn_pt = (after_reading.confirm_point if after_reading is not None else None) or reading.confirm_point
+            after_reading = self.vision.read_reward_decision_screen(context, after_img) if after_img is not None else None
+            btn_pt = after_reading.confirm_point if after_reading is not None else None
             if btn_pt is not None:
                 actor.click(PixelPoint(*btn_pt), "确认选择奖励")
                 actor._sleep(800)
@@ -5384,6 +5445,7 @@ class StrongholdAgentController:
             "has_confirm": confirm_pt is not None,
         }
 
+    @_guarded_action
     def execute_pick_strategy(
         self,
         context: Any,
@@ -5441,7 +5503,7 @@ class StrongholdAgentController:
         if not is_page and fallback_pt is None:
             return {"picked": None, "reason": "not_strategy_page"}
         mc_strat = self.read_manual_control()
-        if fallback_box is not None and (mc_strat["paused"] or not mc_strat["auto_pick_strategy"]):
+        if mc_strat["paused"] or not mc_strat["auto_pick_strategy"]:
             return {"picked": None, "reason": "paused"}
 
         self._strategy_attempts += 1
@@ -5461,65 +5523,10 @@ class StrongholdAgentController:
         is_auto_strategy = cfg_strategy.lower() in ("", "auto", "default")
         explicit_strategy = "" if is_auto_strategy else cfg_strategy
 
-        preferred_ids: tuple[str, ...] = ()
-        if is_yan_ai and not yan_blocked:
-            preferred_ids = (
-                "band_closeout",
-                "band_amedic",
-                "band_pith",
-                "band_ioleta",
-                "band_amiya",
-                "band_weakness",
-                "band_sarkazb",
-                "band_cannot",
-            )
-        elif is_kjerag_ai and not kjerag_blocked:
-            # 2.8.01 谢拉格专精：优先耶拉『不融信念(band_kjerag2)』，同时保留纯经济 band_kjerag 合法评分
-            preferred_ids = (
-                "band_kjerag2",
-                "band_amiya",
-                "band_weakness",
-                "band_ioleta",
-                "band_bonus",
-                "band_amedic",
-                "band_cannot",
-            )
-        elif is_aegir_ai and not aegir_blocked:
-            preferred_ids = (
-                "band_clementia",
-                "band_amiya",
-                "band_weakness",
-                "band_ioleta",
-                "band_amedic",
-                "band_pith",
-                "band_cannot",
-            )
-        elif (eff_fac == "乌萨斯") or ("ursus" in m_name) or ("乌萨斯" in m_name):
-            # 对齐 Wave 14 大乌萨斯 V7 无废金 600 局必选率 Top 5：Touch > 陈 > 阿米娅 > 伊奥莱塔 > Pith
-            preferred_ids = (
-                "band_amedic",
-                "band_weakness",
-                "band_amiya",
-                "band_ioleta",
-                "band_pith",
-                "band_bonus",
-                "band_cannot",
-            )
-        elif (eff_fac == "萨尔贡") or ("sargon" in m_name) or ("萨尔贡" in m_name):
-            # 对齐 Wave 14 大萨尔贡 V7 无废金 600 局必选率 Top 5：娜仁图亚(100%) > 阿米娅(86%) > 陈(68%) > 伊奥莱塔(53%) > 裁度(43%)
-            preferred_ids = ("band_sargon", "band_amiya", "band_weakness", "band_ioleta", "band_siracusa", "band_amedic")
-        elif (eff_fac == "莱塔尼亚") or ("leithanien" in m_name) or ("莱塔尼亚" in m_name):
-            # 对齐 Wave 14 大莱塔尼亚 V7 无废金 600 局必选率 Top 5：陈(95%) > 复奏(86%) > 阿米娅(64%) > 伊奥莱塔(60%) > 休露丝(36%)
-            preferred_ids = ("band_weakness", "band_bonus", "band_amiya", "band_ioleta", "band_kjerag", "band_amedic")
-        elif (eff_fac == "卡西米尔") or ("kazimierz" in m_name) or ("卡西米尔" in m_name):
-            # 对齐 Wave 14 大卡西米尔 V7 无废金 600 局必选率 Top 5：阿米娅(99%) > 裁度(71%) > 玛恩纳(65%) > 娜仁图亚(47%) > 歌利亚(39%)
-            preferred_ids = ("band_amiya", "band_siracusa", "band_mlynar", "band_sargon", "band_sarkazb", "band_amedic")
-        elif (eff_fac == "伊比利亚") or ("iberia" in m_name) or ("伊比利亚" in m_name):
-            preferred_ids = ("band_amiya", "band_weakness", "band_ioleta", "band_amedic", "band_bonus", "band_cannot")
-        elif (eff_fac == "维多利亚") or ("victoria" in m_name) or ("维多利亚" in m_name):
-            preferred_ids = ("band_victoria", "band_amiya", "band_weakness", "band_ioleta", "band_amedic", "band_bonus")
-        elif (eff_fac == "叙拉古") or ("siracusa" in m_name) or ("叙拉古" in m_name):
-            preferred_ids = ("band_siracusa", "band_amiya", "band_weakness", "band_ioleta", "band_sargon", "band_amedic")
+        preferred_ids = opening_preferences(
+            model_path if brain_mode == "onnx" else "", eff_fac,
+            set(self.match_banned_core) | set(brain.avoid_covenants),
+        )
 
         def _pick_from_pool(pool: list[Any]) -> tuple[Any, float]:
             """在当前可用候选池内按「显式指定 -> 专精T0 -> 规则/ONNX大脑评分」挑出最优策略。"""
@@ -5563,7 +5570,8 @@ class StrongholdAgentController:
 
         # ── 头像网格智能按需滚动扫描 + 详情核验确认闭环（兼顾规则脚本与 ONNX 模型，支持任意滚动与未解锁自动降级）──
         if is_portrait_grid:
-            actor = NativeMaaActions(controller, self.geo, w, h, dry_run=dry_run)
+            actor = NativeMaaActions(controller, self.geo, w, h, dry_run=dry_run,
+                                     before_input=lambda: self._check_auto_input("auto_pick_strategy"))
             from agent.geometry import PixelPoint
             from agent.vision import ShopChangeDetector
 
@@ -5783,7 +5791,8 @@ class StrongholdAgentController:
             )
 
         if not dry_run:
-            actor = NativeMaaActions(controller, self.geo, w, h, dry_run=False)
+            actor = NativeMaaActions(controller, self.geo, w, h, dry_run=False,
+                                     before_input=lambda: self._check_auto_input("auto_pick_strategy"))
             from agent.geometry import PixelPoint
 
             if tap_x is not None and tap_y is not None:
@@ -5860,6 +5869,8 @@ class StrongholdAgentController:
         self._clear_controller_override_locks()
         self._last_turn_round = 0
         self._last_observed_ocr_round = 0
+        self._skip_shop_requested = False
+        self._bounty_selected_at = 0.0
         self._ban_hit_once = False
         self._strategy_attempts = 0
         self._boss_push_done_round = None
@@ -5909,6 +5920,7 @@ class StrongholdAgentController:
             return "模拟完成"
         return "未识别"
 
+    @_guarded_action
     def execute_match_flow(
         self,
         context: Any,
@@ -5929,7 +5941,7 @@ class StrongholdAgentController:
             return {"step": step, "clicked": False, "reason": "empty_frame"}
         self._save_live_preview(image, min_interval=0.0)
         h, w = image.shape[:2]
-        actor = NativeMaaActions(controller, self.geo, w, h, dry_run=dry_run)
+        actor = NativeMaaActions(controller, self.geo, w, h, dry_run=dry_run, before_input=self._check_auto_input)
 
         if step == self._flow_last_step:
             self._flow_repeat += 1
@@ -5938,6 +5950,7 @@ class StrongholdAgentController:
             self._flow_repeat = 1
 
         res_label = ""
+        hold_report = step == "settlement" and not cfg.get("auto_next", True)
         if step == "settlement" and not self._match_settled:
             res_label = self._read_settlement_result(context, image)
             self._matches_finished += 1
@@ -5946,12 +5959,16 @@ class StrongholdAgentController:
             losses = sum(1 for r in self._match_results if r == "模拟中断")
             _safe_print(
                 f"[对局结算] 第 {self._matches_finished} 局结束：{res_label} | 最后休整回合 R{self._last_turn_round} | "
-                f"策略={self.match_strategy_id or '未知'} | 本次累计 通关 {wins} / 中断 {losses} -> 清空整局记忆，返回主页准备下一局"
+                f"策略={self.match_strategy_id or '未知'} | 本次累计 通关 {wins} / 中断 {losses}"
+                + ("，保留报告并结束任务" if hold_report else "，返回主页准备下一局")
             )
             self.reset_match_state()
             self._match_settled = True
             cleanup_debug_cache(self._preview_path.parent)
             self._save_ai_memory_snapshot(phase=f"对局结算({res_label})", min_interval=0.0)
+
+        if hold_report:
+            return {"step": step, "clicked": False, "result": res_label, "reason": "report_kept"}
 
         if step == "confirm_info":
             hit, _, _ = self.detect_and_store_bans(context, image, force=True)
@@ -6903,6 +6920,7 @@ class StrongholdAgentController:
         self._save_ai_memory_snapshot(phase="画面自检", min_interval=0.0)
         return report
 
+    @_guarded_action
     def execute_rest_turn(self, context: Any, controller: Any, raw_param: Any) -> dict[str, Any]:
         cfg = self._parse_param(raw_param)
         brain_mode = self._normalize_brain_mode(cfg.get("brain") or "onnx")
@@ -6974,8 +6992,12 @@ class StrongholdAgentController:
         prev_sig: tuple[Any, ...] | None = None
         stale_count = 0
         paused_mid_turn = False
+        # 实机没有可靠的卖装备手势。其他跳过的动作在本次采购内临时屏蔽。
+        blocked_actions: set[int] = {ACT_SELL_EQUIP}
+        equip_actions = {ACT_EQUIP_DPS, ACT_EQUIP_TANK}
+        bench_sales = set(range(ACT_SELL_START, ACT_SELL_START + 10))
         upgrade_check: dict[str, Any] | None = None
-        self._skip_shop_requested = False
+        uncertain_level: int | None = None
         prev_shop_names: set[str] = set()
         last_act_was_op_buy = False
         allow_promo_overtime = False
@@ -6985,6 +7007,19 @@ class StrongholdAgentController:
 
         def _capture_frame():
             return controller.post_screencap().wait().get()
+
+        def _still_in_rest() -> bool:
+            if dry_run:
+                return True
+            self._check_auto_input()
+            fresh = _capture_frame()
+            if fresh is None or getattr(fresh, "size", 0) == 0:
+                return False
+            check = self.vision.read_state(context, fresh, read_shop=False, k=ui_scale)
+            return bool(check.is_rest_phase and not check.is_ready and not (
+                last_state and last_state.round_num and check.round_num
+                and check.round_num != last_state.round_num
+            ))
 
         for step_idx in range(max_steps + 3):
             if step_idx >= max_steps and not allow_promo_overtime:
@@ -7007,10 +7042,8 @@ class StrongholdAgentController:
                 _safe_print("  [人工接管] 检测到暂停信号，立即中断本回合自动操作让出触控！")
                 paused_mid_turn = True
                 break
-            if self._skip_shop_requested:
-                _safe_print("  [手动纠正] 响应「本回合停买留钱」，结束采购并保留当前资金！")
-                break
-
+            # 旧帧只可用于正常结束采购；截屏失败、已就绪或切入战斗时立即失效。
+            last_state = None
             # 每次决策前使用画面稳定检测拿清晰帧（dry_run 下单次快速取帧）
             if dry_run:
                 image = _capture_frame()
@@ -7035,6 +7068,7 @@ class StrongholdAgentController:
                     dry_run=dry_run,
                     ui_scale=ui_scale,
                     prefer_hotkeys=prefer_hotkeys,
+                    before_input=self._check_auto_input,
                 )
 
             st = self.vision.read_state(context, image, read_shop=True, k=ui_scale)
@@ -7043,7 +7077,7 @@ class StrongholdAgentController:
             if not st.is_rest_phase or st.is_ready:
                 break
             # 若处于休整期但商店被收起或开场「获得+X」动画遮挡导致读不到卡面，先等开场自动展开动画播完再决定是否点击，杜绝连点把商店关掉！
-            if not dry_run and (not st.shop_expanded or (step_idx == 0 and not st.shop_cards and not st.in_promo_pick)):
+            if not dry_run and not self._skip_shop_requested and (not st.shop_expanded or (step_idx == 0 and not st.shop_cards and not st.in_promo_pick)):
                 if step_idx == 0 and not st.shop_expanded:
                     actor._sleep(450)
                     image = _capture_frame()
@@ -7064,7 +7098,7 @@ class StrongholdAgentController:
                             actor._sleep(450)
                         image = _capture_frame()
                         if image is None or getattr(image, "size", 0) == 0:
-                            break
+                            raise _AutoInputStopped("展开商店时截图失败")
                         self._save_live_preview(image, min_interval=0.0)
                         st = self.vision.read_state(context, image, read_shop=True, k=ui_scale)
                         if getattr(st, "round_num", None) is not None and int(st.round_num) > 0:
@@ -7208,21 +7242,43 @@ class StrongholdAgentController:
                     )
             entered_valid_rest = True
             last_state = st
+            if not dry_run:
+                self._check_auto_input()
+            if self._skip_shop_requested:
+                self._skip_shop_requested = False
+                # 采购可以跳过，但部署必须基于本回合最新等级、人口和地图。
+                brain.sync_live_state(st, map_id=None if "map_id" in locked_now else self.match_map_id)
+                self._reconcile_live_state_with_locks(st, brain)
+                _safe_print("  [手动纠正] 响应「本回合停买留钱」，结束采购并保留当前资金！")
+                break
 
-            # 升本动作后置校验：确认本数是否真正提升，未提升时在本回合剩余步骤内封锁升本动作避免无效连点
+            # 升本动画可能先扣费后更新本数。等待期间绝不插入买牌、刷新等新动作。
+            if uncertain_level is not None and st.level is not None and st.level > uncertain_level:
+                blocked_actions.discard(ACT_UPGRADE)
+                uncertain_level = None
             if upgrade_check is not None:
-                rec_lv = upgrade_check["level"]
-                if st.level is None or st.upgrade_pending:
-                    upgrade_check["waits"] += 1
-                    if upgrade_check["waits"] >= 2:
-                        brain.block_upgrade_this_round()
-                        _safe_print("  [升本校验失败] 本数未提升，本回合停止尝试升本")
-                        upgrade_check = None
-                elif rec_lv is not None and st.level <= rec_lv:
-                    brain.block_upgrade_this_round()
-                    _safe_print(f"  [升本校验失败] 本数未提升（仍为{st.level}本），本回合停止尝试升本")
+                old_level, old_money = upgrade_check["level"], upgrade_check["money"]
+                if st.level is not None and old_level is not None and st.level > old_level:
+                    _safe_print(f"  [升本已确认] {old_level} 本 → {st.level} 本")
                     upgrade_check = None
                 else:
+                    if old_money is not None and st.money is not None and st.money < old_money:
+                        upgrade_check["spent"] = True
+                    if st.level == old_level and old_level is not None and not st.upgrade_pending:
+                        upgrade_check["unchanged"] += 1
+                    upgrade_check["waits"] += 1
+                    if upgrade_check["waits"] < 3:
+                        actor._sleep(300)
+                        continue
+                    if upgrade_check["unchanged"] >= 2 and not upgrade_check["spent"] and not st.upgrade_pending:
+                        brain.block_upgrade_this_round()
+                        _safe_print("  [升本校验失败] 多帧本数未提升且未见扣费，停止本回合升本")
+                    else:
+                        # 扣费或 OCR 不稳定时只在本数恢复前抑制重复扣费。
+                        uncertain_level = old_level
+                        blocked_actions.add(ACT_UPGRADE)
+                        _safe_print("  [升本待复核] 本数或扣费读数不一致，暂停重复升本，等待画面更新")
+                    prev_sig = None
                     upgrade_check = None
 
             # 商店卡位识别不清/漏识时：遍历全部不确定槽位单击弹出详情栏核实真实名称（点空闲棋盘格安全关闭，跨步保持状态）
@@ -7530,14 +7586,21 @@ class StrongholdAgentController:
                 st.frozen,
                 st.upgrade_pending,
                 bool(st.in_promo_pick),
-                tuple((s, c.name) for s, c in sorted(st.shop_cards.items())),
+                tuple((s, c.name, c.bought) for s, c in sorted(st.shop_cards.items())),
+                st.free_refreshes, st.hand_full, st.remaining_deploy,
+                tuple(sorted(self._last_detected_bench_occ)),
+                tuple(sorted(self._last_detected_equip_occ)),
+                tuple(sorted(self.live_bench_slots)),
+                tuple(sorted(self.board_unit_records.items())),
+                tuple(sorted((name, tuple(items)) for name, items in self.unit_equipped_items.items())),
+                tuple(sorted(blocked_actions)),
             )
             stale_limit = 3 if st.in_promo_pick else 2
             if not dry_run and prev_sig is not None and cur_sig == prev_sig:
                 stale_count += 1
                 if stale_count >= stale_limit:
                     _safe_print(
-                        f"  [防死循环熔断] 连续 {stale_limit} 步资金与商店状态未变化，立即结束采购进入部署！"
+                        f"  [防死循环熔断] 连续 {stale_limit} 步资金、商店、阵容及装备均未变化，立即结束采购进入部署！"
                     )
                     break
             else:
@@ -7572,9 +7635,13 @@ class StrongholdAgentController:
                     break
                 continue
 
-            act, val = brain.predict_action()
+            step_mask = blocked_actions.copy()
+            if not dry_run:
+                self._check_auto_input()
+                if not self.read_manual_control()["auto_equip"]:
+                    step_mask.update(equip_actions)
+            act, val = brain.predict_live_action(step_mask)
             act_label = brain.action_name(act)
-            actions_taken.append(act_label)
             self._last_live_state = st
             self._last_posture = chosen_posture
             if "deploy_cap" not in locked_after_sync:
@@ -7604,9 +7671,23 @@ class StrongholdAgentController:
                         )
                 if act in (ACT_END_BALANCED, ACT_END_FRONTPUSH, ACT_END_TURTLE):
                     # 常规回合锁定「蓝门铁桶死守（blue_turtle）」，首领回合（R14–R15）保持「全员前压（boss_push）」
+                    actions_taken.append(act_label)
                     chosen_posture = self._posture_for_round(self._last_turn_round)
                     break
 
+            if not dry_run:
+                mc_action = self.read_manual_control()
+                if mc_action["paused"]:
+                    raise _AutoInputStopped("人工接管，取消当前决策")
+                if any(c.get("cmd") == "skip_shop_round" for c in mc_action["pending_commands"]):
+                    manual = self.execute_manual_control(context, controller, cfg)
+                    if manual.get("clicked_ready") or manual.get("paused"):
+                        paused_mid_turn = True
+                        break
+                    if self._skip_shop_requested:
+                        self._skip_shop_requested = False
+                        _safe_print("  [手动纠正] 本回合停买，取消尚未发送的操作")
+                        break
             skip_shadow_buy_step = False
             if ACT_BUY_START <= act < ACT_BUY_START + 6:
                 slot = act - ACT_BUY_START
@@ -7671,7 +7752,6 @@ class StrongholdAgentController:
                                         live_cand_p,
                                         key=lambda item: self._unit_deploy_priority(brain, item[1], focus_fac_p),
                                     )
-                                    self._consume_bench_slot(sell_p_slot)
                                 else:
                                     sell_p_slot, sell_p_name = sellable_p[-1], ""
                                 _safe_print(
@@ -7682,6 +7762,9 @@ class StrongholdAgentController:
                                     shop_expanded=True,
                                     check_hand_full_fn=(lambda: self.vision.is_hand_full(_capture_frame(), ui_scale)),
                                 )
+                                self._consume_bench_slot(sell_p_slot)
+                                if sell_p_name:
+                                    brain.remove_shadow_unit(sell_p_name)
                                 prev_sig = None
                                 stale_count = 0
                                 last_act_was_op_buy = False
@@ -7730,7 +7813,6 @@ class StrongholdAgentController:
                                         live_cand_f,
                                         key=lambda item: self._unit_deploy_priority(brain, item[1], focus_fac_f),
                                     )
-                                    self._consume_bench_slot(weak_f_slot)
                                 else:
                                     weak_f_slot, weak_f_name = sellable_f[-1], ""
                                 _safe_print(
@@ -7741,6 +7823,7 @@ class StrongholdAgentController:
                                     shop_expanded=True,
                                     check_hand_full_fn=(lambda: self.vision.is_hand_full(_capture_frame(), ui_scale)),
                                 )
+                                self._consume_bench_slot(weak_f_slot)
                                 if weak_f_name and hasattr(brain, "remove_shadow_unit"):
                                     brain.remove_shadow_unit(weak_f_name)
                                 auto_free_full_bench_sells += 1
@@ -7783,7 +7866,7 @@ class StrongholdAgentController:
                         )
                         if freed <= 0:
                             _safe_print(f"  [防呆拦截] 装备区已满 5 格，跳过盲买装备卡位#{slot}({cname})")
-                            brain.apply_shadow_action(act)
+                            blocked_actions.add(act)
                             continue
                         occ_eq_before_buy = list(self._last_detected_equip_occ)
                 frame_before_buy = image
@@ -7908,7 +7991,6 @@ class StrongholdAgentController:
                                             live_cand_fb,
                                             key=lambda item: self._unit_deploy_priority(brain, item[1], focus_fac_fb),
                                         )
-                                        self._consume_bench_slot(w_slot)
                                     else:
                                         w_slot, w_name = sellable_fb[-1], ""
                                     _safe_print(
@@ -7919,6 +8001,7 @@ class StrongholdAgentController:
                                         shop_expanded=True,
                                         check_hand_full_fn=(lambda: self.vision.is_hand_full(_capture_frame(), ui_scale)),
                                     )
+                                    self._consume_bench_slot(w_slot)
                                     if w_name and hasattr(brain, "remove_shadow_unit"):
                                         brain.remove_shadow_unit(w_name)
                                     auto_free_full_bench_sells += 1
@@ -8016,7 +8099,7 @@ class StrongholdAgentController:
                     already_pending=st.upgrade_pending,
                 )
                 if not dry_run:
-                    upgrade_check = {"level": st.level, "money": st.money, "waits": 0}
+                    upgrade_check = {"level": st.level, "money": st.money, "waits": 0, "spent": False, "unchanged": 0}
             elif act == ACT_REFRESH:
                 actor.refresh_shop(shop_expanded=st.shop_expanded)
                 self._shop_inspect_cache.clear()
@@ -8038,7 +8121,7 @@ class StrongholdAgentController:
                     occ_now = self._locked_bench_slots()
                     if not occ_now:
                         _safe_print("  [跳过无效卖牌] 已锁定整备区为空，跳过空拖卖人")
-                        brain.apply_shadow_action(act)
+                        blocked_actions.update(bench_sales)
                         continue
                 elif not dry_run and st.shop_expanded:
                     occ_now = self._scan_bench_slots_safe(image, shop_expanded=True, k=ui_scale)
@@ -8051,7 +8134,7 @@ class StrongholdAgentController:
                             )
                         else:
                             _safe_print("  [跳过无效卖牌] 视觉扫描整备区为空，跳过空拖卖人")
-                            brain.apply_shadow_action(act)
+                            blocked_actions.update(bench_sales)
                             continue
                     else:
                         occ_set = set(occ_now)
@@ -8064,7 +8147,7 @@ class StrongholdAgentController:
                     sellable_occ = self._sellable_bench_slots(occ_now)
                     if not sellable_occ:
                         _safe_print("  [跳过无效卖牌] 待部署区当前仅剩召唤物（不可售出），跳过空拖卖牌")
-                        brain.apply_shadow_action(act)
+                        blocked_actions.update(bench_sales)
                         continue
                     occ_now = sellable_occ
 
@@ -8076,40 +8159,16 @@ class StrongholdAgentController:
                             break
                 if matched_pos is not None:
                     real_slot = self.live_bench_slots[matched_pos][0]
-                    if target_sell_name == "伊桑" and occ_now and real_slot not in occ_now and not bench_locked:
-                        _safe_print(
-                            f"  [伊桑安全跳过] 追踪槽位#{real_slot}当前视觉未检出占位，跳过盲卖防止误卖主力"
-                        )
-                        _sh_idx = act - ACT_SELL_START
-                        if 0 <= _sh_idx < len(brain.env.bench) and brain.env.bench[_sh_idx].spec.name == "伊桑":
-                            brain.env.bench.pop(_sh_idx)
-                        if hasattr(brain, "_pending_ethan_flip_cov"):
-                            brain._pending_ethan_flip_cov = None
-                        if hasattr(brain, "_ethan_flips_this_round"):
-                            brain._ethan_flips_this_round = int(brain._ethan_flips_this_round) + 1
+                    if occ_now and real_slot not in occ_now and not bench_locked:
+                        _safe_print(f"  [跳过无效卖牌] 未确认「{target_sell_name}」的实际位置，保留原卡")
+                        blocked_actions.add(act)
                         continue
-                    self._consume_bench_slot(real_slot)
                     sell_idx = real_slot
-                elif target_sell_name == "伊桑":
-                    _safe_print("  [伊桑安全跳过] 未在整备区追踪槽位中确认「伊桑」位置，跳过盲卖防止误卖主力")
-                    _sh_idx = act - ACT_SELL_START
-                    if 0 <= _sh_idx < len(brain.env.bench) and brain.env.bench[_sh_idx].spec.name == "伊桑":
-                        brain.env.bench.pop(_sh_idx)
-                    if hasattr(brain, "_pending_ethan_flip_cov"):
-                        brain._pending_ethan_flip_cov = None
-                    if hasattr(brain, "_ethan_flips_this_round"):
-                        brain._ethan_flips_this_round = int(brain._ethan_flips_this_round) + 1
+                elif target_sell_name == "伊桑" or (target_sell_name and self.live_bench_slots):
+                    prefix = "[伊桑安全跳过]" if target_sell_name == "伊桑" else "[跳过无效卖牌]"
+                    _safe_print(f"  {prefix} 未确认「{target_sell_name}」位置，避免误卖其他干员")
+                    blocked_actions.add(act)
                     continue
-                elif [x for x in self.live_bench_slots if not self._is_summon_bench_slot(x[0])]:
-                    # 无精确同名时，优先卖出追踪列表中优先级最低的过渡干员，绝不盲卖最新买的高阶核心与召唤物！
-                    focus_fac_now = self._infer_model_focus_faction(model_path)
-                    sellable_live = [x for x in self.live_bench_slots if not self._is_summon_bench_slot(x[0])]
-                    weak_slot, _weak_nm = min(
-                        sellable_live,
-                        key=lambda item: self._unit_deploy_priority(brain, item[1], focus_fac_now),
-                    )
-                    self._consume_bench_slot(weak_slot)
-                    sell_idx = weak_slot
                 elif occ_now:
                     # 匿名兜底卖槽前：若场上有召唤者干员且允许点击查名，抽检目标槽确认非召唤物再卖！
                     chosen_anon = occ_now[-1]
@@ -8149,7 +8208,7 @@ class StrongholdAgentController:
                             break
                         if found_non_summon is None:
                             _safe_print("  [跳过无效卖牌] 待部署区待卖匿名槽经查均为召唤物（不可出售），跳过空拖卖牌")
-                            brain.apply_shadow_action(act)
+                            blocked_actions.update(bench_sales)
                             continue
                         chosen_anon = found_non_summon
                     sell_idx = chosen_anon  # 优先卖最左侧较早购入的低费凑数干员
@@ -8161,6 +8220,7 @@ class StrongholdAgentController:
                     shop_expanded=st.shop_expanded,
                     check_hand_full_fn=(None if dry_run else (lambda: self.vision.is_hand_full(_capture_frame(), ui_scale))),
                 )
+                self._consume_bench_slot(sell_idx)
                 if target_sell_name == "伊桑":
                     _safe_print(f"  [伊桑即买即卖] 已售出整备位#{sell_idx}「伊桑」，下步自动重扫随机抽到的体系干员！")
             elif act in (ACT_EQUIP_DPS, ACT_EQUIP_TANK):
@@ -8168,7 +8228,7 @@ class StrongholdAgentController:
                 mc_eq = self.read_manual_control()
                 if not mc_eq["auto_equip"] and not dry_run:
                     _safe_print("  [手动纠正] 已关闭自动穿装备，跳过本步穿装留给主人手穿")
-                    brain.apply_shadow_action(act)
+                    blocked_actions.add(act)
                     continue
                 equip_locked_step = "equip_bag" in locked_after_sync
                 eq_slot_to_use: int | None = None
@@ -8182,6 +8242,7 @@ class StrongholdAgentController:
                             to_tank=(act == ACT_EQUIP_TANK),
                         )
                     else:
+                        blocked_actions.update(equip_actions)
                         _safe_print("  [跳过无效穿装] 已锁定装备区为空，跳过空拖")
                         actor._sleep(actor.timings.action_interval_ms)
                         continue
@@ -8206,6 +8267,9 @@ class StrongholdAgentController:
                         eq_slot_to_use = valid_eq[0]  # 从右往左优先穿高阶装备
                     else:
                         _safe_print("  [跳过无效穿装] 第 4 行装备区未检测到有效装备，跳过空拖")
+                if eq_slot_to_use is None:
+                    blocked_actions.update(equip_actions)
+                    continue
                 skip_shadow_equip_step = False
                 if eq_slot_to_use is not None:
                     eq_name_step: str | None = None
@@ -8234,7 +8298,7 @@ class StrongholdAgentController:
                         if eq_cached is not None and eq_cached.kind == "operator":
                             _safe_print(f"  [装备区误判] 装备格#{eq_slot_to_use} 详情为干员「{eq_cached.name or '未知'}」，跳过该格")
                             self._dump_equip_calib(image, st.shop_expanded)
-                            brain.apply_shadow_action(act)
+                            blocked_actions.add(act)
                             continue
                         if eq_cached is not None and eq_cached.name:
                             eq_name_step = eq_cached.name
@@ -8285,6 +8349,8 @@ class StrongholdAgentController:
                             f"  [实机穿装] {eq_name_step or f'装备格#{eq_slot_to_use}'} -> 棋盘{tgt_cell} ({tgt_unit_nm})"
                             + (f" [同构体转职→{step_cov}]" if is_real_iso else "")
                         )
+                        if not dry_run and not self.read_manual_control()["auto_equip"]:
+                            continue
                         actor.equip_to_board_cell(eq_slot_to_use, tgt_cell[0], tgt_cell[1], shop_expanded=st.shop_expanded)
                         if not dry_run:
                             prev_tgt_meta = dict(self.board_unit_meta.get(tgt_cell) or {})
@@ -8308,23 +8374,31 @@ class StrongholdAgentController:
                         _safe_print(
                             f"  [跳过无效穿装] 场上暂无可穿装备空位（全员已满 2 件或空场），保留装备格#{eq_slot_to_use}"
                         )
+                        blocked_actions.update(equip_actions)
                         actor._sleep(actor.timings.action_interval_ms)
                         continue
             elif act == ACT_SELL_EQUIP:
-                if hasattr(actor, "dismiss_detail_safe"):
-                    actor.dismiss_detail_safe(self.occupied_board_cells, self.geo, shop_expanded=bool(st.shop_expanded))
-                else:
-                    actor.dismiss_detail()
+                _safe_print("  [跳过卖装备] 目前没有可确认的卖装备操作，保留原装备")
+                continue
 
-            if not (act in (ACT_EQUIP_DPS, ACT_EQUIP_TANK) and skip_shadow_equip_step) and not skip_shadow_buy_step:
-                brain.apply_shadow_action(act)
+            if not skip_shadow_buy_step:
+                if (dry_run or act != ACT_UPGRADE) and not (act in equip_actions and skip_shadow_equip_step):
+                    brain.apply_shadow_action(act)
+                actions_taken.append(act_label)
+                if not dry_run:
+                    _safe_print(f"  [已发送] {act_label}")
+                if ACT_BUY_START <= act < ACT_BUY_START + 6:
+                    # 新买入可能填回原来的空整备格和装备格。
+                    blocked_actions.difference_update(bench_sales | equip_actions)
+                elif act == ACT_REFRESH:
+                    blocked_actions.difference_update(range(ACT_BUY_START, ACT_BUY_START + 6))
             if (
                 (ACT_BUY_START <= act < ACT_BUY_START + 6)
                 or (ACT_SELL_START <= act < ACT_SELL_START + 10)
                 or act in (ACT_EQUIP_DPS, ACT_EQUIP_TANK, ACT_SELL_EQUIP)
             ):
                 self._last_planned_units = brain.plan_board_deployment(chosen_posture, locked_board=self.board_unit_records)
-                self._save_ai_memory_snapshot(phase=f"已执行:{act_label}", ui_scale=ui_scale, min_interval=0.0)
+                self._save_ai_memory_snapshot(phase=f"{'未确认' if skip_shadow_buy_step else '模拟' if dry_run else '已发送'}:{act_label}", ui_scale=ui_scale, min_interval=0.0)
             prev_shop_names = cur_shop_names_step
             last_act_was_op_buy = bool(
                 (not skip_shadow_buy_step)
@@ -8345,6 +8419,7 @@ class StrongholdAgentController:
             and last_state is not None
             and last_state.is_rest_phase
             and not last_state.is_ready
+            and _still_in_rest()
         ):
             st = last_state
             locked_deploy = set(getattr(brain, "_override_locked_fields", ()) or ()) | set(self._override_locked_fields)
@@ -8687,6 +8762,8 @@ class StrongholdAgentController:
                             chk_sum_img = _capture_frame()
                             if chk_sum_img is not None and getattr(chk_sum_img, "size", 0) > 0:
                                 chk_sum_st = self.vision.read_state(context, chk_sum_img, read_shop=True, k=ui_scale)
+                                if not chk_sum_st.is_rest_phase or chk_sum_st.is_ready:
+                                    raise _AutoInputStopped("部署复核时已离开休整期")
                                 if chk_sum_st.remaining_deploy is not None and chk_sum_st.remaining_deploy < rem_deploy_now:
                                     summon_spawn_confirmed = True
                                     _safe_print(
@@ -8785,6 +8862,8 @@ class StrongholdAgentController:
                             chk_rem_img = _capture_frame()
                             if chk_rem_img is not None and getattr(chk_rem_img, "size", 0) > 0:
                                 chk_rem_st = self.vision.read_state(context, chk_rem_img, read_shop=True, k=ui_scale)
+                                if not chk_rem_st.is_rest_phase or chk_rem_st.is_ready:
+                                    raise _AutoInputStopped("部署复核时已离开休整期")
                                 if chk_rem_st.remaining_deploy == 0:
                                     rem_deploy_now = 0
                                     _safe_print(
@@ -8953,6 +9032,8 @@ class StrongholdAgentController:
                                 and (int(chk_sw_img.max()) - int(chk_sw_img.min())) >= 8
                             ):
                                 chk_sw_st = self.vision.read_state(context, chk_sw_img, read_shop=True, k=ui_scale)
+                                if not chk_sw_st.is_rest_phase or chk_sw_st.is_ready:
+                                    raise _AutoInputStopped("部署复核时已离开休整期")
                                 if chk_sw_st.remaining_deploy == 0:
                                     # 点击原售出格确认：真有人则补卖 1 次；确为空格则说明是幽灵格直接熔断防 6 连撞墙！
                                     can_chk_cell = bool(
@@ -9219,6 +9300,8 @@ class StrongholdAgentController:
             self._save_ai_memory_snapshot(phase="准备就绪前", ui_scale=ui_scale, min_interval=0.0)
 
             def _click_ready_and_confirm() -> None:
+                if not _still_in_rest():
+                    raise _AutoInputStopped("画面已变化，取消准备")
                 actor.click_ready()
                 if dry_run or not hasattr(self.vision, "read_ready_confirm_dialog"):
                     return
@@ -9282,6 +9365,20 @@ class StrongholdAgentController:
         }
 
 
+def register_guarded_click(registry: Any, core: StrongholdAgentController) -> None:
+    from maa.custom_action import CustomAction
+
+    @registry.custom_action("Stronghold_GuardedClick")
+    class GuardedClickAction(CustomAction):
+        def run(self, context, argv):
+            ok = run_custom_action_safely(
+                "Stronghold_GuardedClick",
+                lambda: core.execute_guarded_click(context, context.tasker.controller,
+                                                   argv.custom_action_param, argv.box),
+            )
+            return CustomAction.RunResult(success=ok)
+
+
 def _register_maa_agent() -> None:
     """向 MaaFramework AgentServer 注册自定义识别与自定义动作。"""
     from maa.agent.agent_server import AgentServer
@@ -9289,6 +9386,8 @@ def _register_maa_agent() -> None:
     from maa.custom_recognition import CustomRecognition
 
     core = StrongholdAgentController()
+
+    register_guarded_click(AgentServer, core)
 
     @AgentServer.custom_recognition("Stronghold_CheckManualControl")
     class CheckManualControlReco(CustomRecognition):

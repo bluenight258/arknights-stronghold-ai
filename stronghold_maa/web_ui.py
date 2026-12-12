@@ -327,6 +327,7 @@ for _p in (str(_ROOT), str(_RL_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+from agent.runtime import control_lock, debug_dir as runtime_debug_dir, live_task_running, write_control
 from agent.geometry import StrongholdGeometry  # noqa: E402
 from agent.main import StrongholdAgentController, cleanup_debug_cache  # noqa: E402
 from agent.onnx_brain import (  # noqa: E402
@@ -334,6 +335,7 @@ from agent.onnx_brain import (  # noqa: E402
     EXTRA_ACTIVE_STRATEGIES,
     resolve_data_dir,
 )
+from agent.strategy_preferences import FIRST_CHOICE, LABELS, RULE_PREFERENCES, model_labels
 from agent.preset_store import (  # noqa: E402
     MAX_PRESETS,
     PresetStoreReader,
@@ -358,139 +360,139 @@ MODEL_DISPLAY_CATALOG: dict[str, tuple[str, str, int, tuple[str, ...]]] = {
         "全阵营自主择阵·V8(2.8.01)",
         "V8 96-Token 单人20难精调@0800（2119维/56动作 · 负血重罚+R14主通关 · 200局真单人20难R14通关35.0% · 样本外81%进R14/29%通关反超十专精接力 · R15隐秘11.5% · 废金0.47）",
         -1,
-        ("二重奏(复奏)", "利滚利(坎诺特)", "统御号令(伊奥莱塔)", "众志合一(阿米娅)", "外勤医疗(Touch)"),
+        model_labels("generalist_v7_2801.onnx"),
     ),
     "ursus_v7_2801.onnx": (
         "大乌萨斯·V7(2.8.01)",
         "V7 2.8.01 逐格精修（1227维/56动作 · 乌萨斯六核）",
         0,
-        ("外勤医疗(Touch)", "以己之长(陈)", "众志合一(阿米娅)", "统御号令(伊奥莱塔)", "优等生(Pith)"),
+        model_labels("ursus_v7_2801.onnx"),
     ),
     "sargon_v7_2801.onnx": (
         "大萨尔贡·V7(2.8.01)",
         "V7 2.8.01 逐格精修（1227维/56动作 · 萨尔贡六核）",
         1,
-        ("沙洲梦魇(娜仁图亚)", "众志合一(阿米娅)", "以己之长(陈)", "统御号令(伊奥莱塔)", "量体裁衣(裁度)"),
+        model_labels("sargon_v7_2801.onnx"),
     ),
     "kazimierz_v7_2801.onnx": (
         "大卡西米尔·V7(2.8.01)",
         "V7 2.8.01 逐格精修（1227维/56动作 · 卡西米尔六核）",
         2,
-        ("众志合一(阿米娅)", "量体裁衣(裁度)", "业务指标(玛恩纳)", "沙洲梦魇(娜仁图亚)", "坚不可摧(歌利亚)"),
+        model_labels("kazimierz_v7_2801.onnx"),
     ),
     "kjerag_v7_2801.onnx": (
         "大谢拉格·V7(2.8.01)",
         "V7 2.8.01 逐格精修（1227维/56动作 · 不融信念谢拉格）",
         3,
-        ("不融信念(耶拉)", "众志合一(阿米娅)", "以己之长(陈)", "统御号令(伊奥莱塔)", "外勤医疗(Touch)"),
+        model_labels("kjerag_v7_2801.onnx"),
     ),
     "leithanien_v7_2801.onnx": (
         "大莱塔尼亚·V7(2.8.01)",
         "V7 2.8.01 逐格精修（1227维/56动作 · 莱塔尼亚六核）",
         4,
-        ("以己之长(陈)", "二重奏(复奏)", "众志合一(阿米娅)", "统御号令(伊奥莱塔)", "雪域礼赠(休露丝)"),
+        model_labels("leithanien_v7_2801.onnx"),
     ),
     "yan_v7_2801.onnx": (
         "大炎·V7(2.8.01)",
         "V7 2.8.01 逐格精修（1227维/56动作 · 打包速递炎六核）",
         5,
-        ("打包速递(拜松)", "得闲饮茶(老鲤)", "众志合一(阿米娅)", "外勤医疗(Touch)", "统御号令(伊奥莱塔)"),
+        model_labels("yan_v7_2801.onnx"),
     ),
     "iberia_v7_2801.onnx": (
         "大伊比利亚·V7(2.8.01)",
         "V7 2.8.01 逐格精修（1227维/56动作 · 伊比利亚六核）",
         6,
-        ("众志合一(阿米娅)", "外勤医疗(Touch)", "以己之长(陈)", "统御号令(伊奥莱塔)", "优等生(Pith)"),
+        model_labels("iberia_v7_2801.onnx"),
     ),
     "aegir_v7_2801.onnx": (
         "大阿戈尔·V7(2.8.01)",
         "V7 2.8.01 逐格精修（1227维/56动作 · 崇高牺牲阿戈尔）",
         7,
-        ("崇高牺牲(克莱门莎)", "众志合一(阿米娅)", "外勤医疗(Touch)", "统御号令(伊奥莱塔)", "以己之长(陈)"),
+        model_labels("aegir_v7_2801.onnx"),
     ),
     "victoria_v7_2801.onnx": (
         "大维多利亚·V7(2.8.01)",
         "V7 2.8.01 逐格精修（1227维/56动作 · 维多利亚六核）",
         8,
-        ("自发制造(洛洛)", "全力熔铸(奥达)", "外勤医疗(Touch)", "众志合一(阿米娅)", "优等生(Pith)"),
+        model_labels("victoria_v7_2801.onnx"),
     ),
     "siracusa_v7_2801.onnx": (
         "大叙拉古·V7(2.8.01)",
         "V7 2.8.01 逐格精修（1227维/56动作 · 叙拉古六核）",
         9,
-        ("量体裁衣(裁度)", "众志合一(阿米娅)", "业务指标(玛恩纳)", "以己之长(陈)", "统御号令(伊奥莱塔)"),
+        model_labels("siracusa_v7_2801.onnx"),
     ),
     "victoria_v7_grid.onnx": (
         "大维多利亚·V8单人20难",
         "V8 96-Token 无锁血精修（单人20难200局 79.0% R14通关 · 盲测 78.0% · R15隐秘 58.0% · 92%六核）",
         10,
-        ("自发制造(洛洛)", "全力熔铸(奥达)", "外勤医疗(Touch)", "众志合一(阿米娅)", "优等生(Pith)"),
+        model_labels("victoria_v7_grid.onnx"),
     ),
     "siracusa_v7_grid.onnx": (
         "大叙拉古·V8单人20难",
         "V8 96-Token 无锁血精修（单人20难200局 63.5% R14通关 · 盲测 61.0% · R15隐秘 28.0% · 98%六核）",
         11,
-        ("量体裁衣(裁度)", "众志合一(阿米娅)", "以己之长(陈)", "统御号令(伊奥莱塔)", "外勤医疗(Touch)"),
+        model_labels("siracusa_v7_grid.onnx"),
     ),
     "yan_v7_grid.onnx": (
         "大炎·V8单人20难",
         "V8 96-Token 无锁血精修（单人20难200局 50.5% R14通关 · 盲测 52.0% · R15隐秘 17.0% · 97%六核）",
         12,
-        ("打包速递(拜松)", "以己之长(陈)", "众志合一(阿米娅)", "统御号令(伊奥莱塔)", "坚不可摧(歌利亚)"),
+        model_labels("yan_v7_grid.onnx"),
     ),
     "sargon_v7_grid.onnx": (
         "大萨尔贡·V8单人20难",
         "V8 96-Token 2.8.01（单人20难200局 48.5% R14通关 · 盲测 55.0% · R15隐秘 14.5% · 97%六核）",
         13,
-        ("沙洲梦魇(娜仁图亚)", "众志合一(阿米娅)", "以己之长(陈)", "统御号令(伊奥莱塔)", "量体裁衣(裁度)"),
+        model_labels("sargon_v7_grid.onnx"),
     ),
     "kjerag_v7_grid.onnx": (
         "大谢拉格·V8单人20难",
         "V8 96-Token 无锁血精修（单人20难200局 47.0% R14通关 · 盲测 53.0% · R15隐秘 16.5% · 97%六核）",
         14,
-        ("众志合一(阿米娅)", "以己之长(陈)", "统御号令(伊奥莱塔)", "二重奏(复奏)", "外勤医疗(Touch)"),
+        model_labels("kjerag_v7_grid.onnx"),
     ),
     "ursus_v7_grid.onnx": (
         "大乌萨斯·V8单人20难",
         "V8 96-Token 无锁血精修（单人20难200局 42.5% R14通关 · 盲测 41.0% · 97%真六核 · 稳血高容错）",
         15,
-        ("外勤医疗(Touch)", "以己之长(陈)", "众志合一(阿米娅)", "统御号令(伊奥莱塔)", "优等生(Pith)"),
+        model_labels("ursus_v7_grid.onnx"),
     ),
     "iberia_v7_grid.onnx": (
         "大伊比利亚·V8单人20难",
         "V8 96-Token 2.8.01（单人20难200局 36.5% R14通关 · 盲测 37.0% · 92%六核）",
         16,
-        ("外勤医疗(Touch)", "统御号令(伊奥莱塔)", "以己之长(陈)", "优等生(Pith)", "众志合一(阿米娅)"),
+        model_labels("iberia_v7_grid.onnx"),
     ),
     "leithanien_v7_grid.onnx": (
         "大莱塔尼亚·V8单人20难",
         "V8 96-Token 2.8.01（单人20难200局 33.0% R14通关 · 盲测 35.0% · R15隐秘 10.0% · 95%六核）",
         17,
-        ("以己之长(陈)", "二重奏(复奏)", "众志合一(阿米娅)", "统御号令(伊奥莱塔)", "雪域礼赠(休露丝)"),
+        model_labels("leithanien_v7_grid.onnx"),
     ),
     "aegir_v7_grid.onnx": (
         "大阿戈尔·V8单人20难",
         "V8 96-Token 2.8.01（单人20难200局 19.0% R14通关 · 盲测 22.0% · 92%六核）",
         18,
-        ("众志合一(阿米娅)", "以己之长(陈)", "外勤医疗(Touch)", "崇高牺牲(克莱门莎)", "统御号令(伊奥莱塔)"),
+        model_labels("aegir_v7_grid.onnx"),
     ),
     "kazimierz_v7_grid.onnx": (
         "大卡西米尔·V7逐格",
         "Wave 16 2.8.01 精修（V7 1227维旧代保留 · 78%六核 · 147.2卡层）",
         19,
-        ("业务指标(玛恩纳)", "众志合一(阿米娅)", "外勤医疗(Touch)", "以己之长(陈)", "二重奏(复奏)"),
+        model_labels("kazimierz_v7_grid.onnx"),
     ),
     "ursus_dream6.onnx": (
         "大乌萨斯·V6巅峰",
         "V6.5 历史峰值标杆（79%通关 · 95%六乌萨斯 · 5.69本 · 真115层）",
         30,
-        ("众志合一(阿米娅)", "外勤医疗(Touch)", "统御号令(伊奥莱塔)", "以己之长(陈)", "利滚利(坎诺特)"),
+        model_labels("ursus_dream6.onnx"),
     ),
     "best.onnx": (
         "全阵营通用兜底",
         "V7/V6 全阵营稳态保底模型（十阵营专精全被 Ban 时自动接管）",
         40,
-        ("众志合一(阿米娅)", "统御号令(伊奥莱塔)", "外勤医疗(Touch)", "以己之长(陈)", "二重奏(复奏)"),
+        model_labels("best.onnx"),
     ),
 }
 
@@ -524,7 +526,7 @@ COOP_MODEL_DISPLAY_CATALOG: dict[str, dict[str, Any]] = {
             "ethan": "-",
             "sha8": "b3b8080c",
         },
-        "preferred_strategies": ("自发制造(洛洛)", "全力熔铸(奥达)", "外勤医疗(Touch)", "众志合一(阿米娅)", "优等生(Pith)"),
+        "preferred_strategies": model_labels("victoria_v7_sb.onnx"),
     },
     "kazimierz_v7_sb.onnx": {
         "display_name": "大卡西米尔·联机叠层Boss",
@@ -554,7 +556,7 @@ COOP_MODEL_DISPLAY_CATALOG: dict[str, dict[str, Any]] = {
             "ethan": "-",
             "sha8": "aec1df47",
         },
-        "preferred_strategies": ("众志合一(阿米娅)", "量体裁衣(裁度)", "业务指标(玛恩纳)", "沙洲梦魇(娜仁图亚)", "坚不可摧(歌利亚)"),
+        "preferred_strategies": model_labels("kazimierz_v7_sb.onnx"),
     },
     "siracusa_v7_sb.onnx": {
         "display_name": "大叙拉古·联机叠层Boss",
@@ -584,7 +586,7 @@ COOP_MODEL_DISPLAY_CATALOG: dict[str, dict[str, Any]] = {
             "ethan": "-",
             "sha8": "4b66e802",
         },
-        "preferred_strategies": ("量体裁衣(裁度)", "众志合一(阿米娅)", "业务指标(玛恩纳)", "以己之长(陈)", "统御号令(伊奥莱塔)"),
+        "preferred_strategies": model_labels("siracusa_v7_sb.onnx"),
     },
     "leithanien_v7_sb.onnx": {
         "display_name": "大莱塔尼亚·联机叠层Boss",
@@ -614,7 +616,7 @@ COOP_MODEL_DISPLAY_CATALOG: dict[str, dict[str, Any]] = {
             "ethan": "-",
             "sha8": "71f0e2ab",
         },
-        "preferred_strategies": ("以己之长(陈)", "二重奏(复奏)", "众志合一(阿米娅)", "统御号令(伊奥莱塔)", "雪域礼赠(休露丝)"),
+        "preferred_strategies": model_labels("leithanien_v7_sb.onnx"),
     },
     "kjerag_v7_sb.onnx": {
         "display_name": "大谢拉格·联机叠层Boss",
@@ -644,7 +646,7 @@ COOP_MODEL_DISPLAY_CATALOG: dict[str, dict[str, Any]] = {
             "ethan": "-",
             "sha8": "029082c8",
         },
-        "preferred_strategies": ("不融信念(耶拉)", "众志合一(阿米娅)", "以己之长(陈)", "统御号令(伊奥莱塔)", "外勤医疗(Touch)"),
+        "preferred_strategies": model_labels("kjerag_v7_sb.onnx"),
     },
     "iberia_v7_sb.onnx": {
         "display_name": "大伊比利亚·联机叠层Boss",
@@ -674,7 +676,7 @@ COOP_MODEL_DISPLAY_CATALOG: dict[str, dict[str, Any]] = {
             "ethan": "-",
             "sha8": "f271b9bf",
         },
-        "preferred_strategies": ("众志合一(阿米娅)", "外勤医疗(Touch)", "以己之长(陈)", "统御号令(伊奥莱塔)", "优等生(Pith)"),
+        "preferred_strategies": model_labels("iberia_v7_sb.onnx"),
     },
     "yan_v7_sb.onnx": {
         "display_name": "大炎·联机叠层Boss",
@@ -704,7 +706,7 @@ COOP_MODEL_DISPLAY_CATALOG: dict[str, dict[str, Any]] = {
             "ethan": "-",
             "sha8": "2cc0bcdb",
         },
-        "preferred_strategies": ("打包速递(拜松)", "得闲饮茶(老鲤)", "众志合一(阿米娅)", "外勤医疗(Touch)", "统御号令(伊奥莱塔)"),
+        "preferred_strategies": model_labels("yan_v7_sb.onnx"),
     },
     "ursus_v7_sb.onnx": {
         "display_name": "大乌萨斯·联机叠层Boss",
@@ -734,7 +736,7 @@ COOP_MODEL_DISPLAY_CATALOG: dict[str, dict[str, Any]] = {
             "ethan": "-",
             "sha8": "4f62e3da",
         },
-        "preferred_strategies": ("外勤医疗(Touch)", "以己之长(陈)", "众志合一(阿米娅)", "统御号令(伊奥莱塔)", "优等生(Pith)"),
+        "preferred_strategies": model_labels("ursus_v7_sb.onnx"),
     },
     "sargon_v7_sb.onnx": {
         "display_name": "大萨尔贡·联机叠层Boss",
@@ -764,7 +766,7 @@ COOP_MODEL_DISPLAY_CATALOG: dict[str, dict[str, Any]] = {
             "ethan": "-",
             "sha8": "da52bb73",
         },
-        "preferred_strategies": ("沙洲梦魇(娜仁图亚)", "众志合一(阿米娅)", "以己之长(陈)", "统御号令(伊奥莱塔)", "量体裁衣(裁度)"),
+        "preferred_strategies": model_labels("sargon_v7_sb.onnx"),
     },
     "aegir_v7_sb.onnx": {
         "display_name": "大阿戈尔·联机叠层Boss",
@@ -794,7 +796,7 @@ COOP_MODEL_DISPLAY_CATALOG: dict[str, dict[str, Any]] = {
             "ethan": "-",
             "sha8": "ec1ce964",
         },
-        "preferred_strategies": ("崇高牺牲(克莱门莎)", "众志合一(阿米娅)", "外勤医疗(Touch)", "统御号令(伊奥莱塔)", "以己之长(陈)"),
+        "preferred_strategies": model_labels("aegir_v7_sb.onnx"),
     },
 }
 
@@ -806,10 +808,11 @@ class StrongholdWebController:
         self.root_dir = root_dir or _ROOT
         self.data_dir = resolve_data_dir()
         self.ui_dir = self.root_dir / "ui"
-        self.debug_img = self.root_dir / "debug" / "last_self_check.png"
-        self.ai_state_file = self.root_dir / "debug" / "ai_memory_state.json"
-        self.override_file = self.root_dir / "debug" / "memory_override.json"
-        self.control_file = self.root_dir / "debug" / "manual_control.json"
+        self.debug_dir = runtime_debug_dir(self.root_dir)
+        self.debug_img = self.debug_dir / "last_self_check.png"
+        self.ai_state_file = self.debug_dir / "ai_memory_state.json"
+        self.override_file = self.debug_dir / "memory_override.json"
+        self.control_file = self.debug_dir / "manual_control.json"
         self.presets_file = self.root_dir / "presets" / "custom_presets.json"
         self.roi_file = self.root_dir / "presets" / "roi_overrides.json"
         self.model_path = self.root_dir / "models" / "best.onnx"
@@ -838,6 +841,7 @@ class StrongholdWebController:
         self._cache_scan_ts: float = 0.0
         self._job_guard = _WindowsJobGuard()
         self._proc: subprocess.Popen[str] | None = None
+        self._log_reader: threading.Thread | None = None
         self._sync_proc: subprocess.Popen[str] | None = None
         self._syncing: bool = False
         self._model_inspect_cache: dict[tuple[str, int, int], dict[str, Any]] = {}
@@ -845,6 +849,7 @@ class StrongholdWebController:
         self._current_cfg: dict[str, Any] = {}
         self._logs: list[dict[str, Any]] = []
         self._log_seq: int = 0
+        self._log_session = f"{os.getpid()}-{time.time_ns()}"
         self._live_metrics: dict[str, Any] = {
             "round": "-",
             "money": "-",
@@ -855,13 +860,13 @@ class StrongholdWebController:
         }
         self._meta_cache = self._load_static_meta()
         self._ensure_manual_control_file()
-        init_clean = cleanup_debug_cache(self.root_dir / "debug")
+        init_clean = cleanup_debug_cache(self.debug_dir)
         if init_clean["freed_mb"] >= 0.5:
             self.append_log(
                 "system",
                 f"🧹 启动自动清理过期缓存：已释放 {init_clean['freed_mb']} MB（移除 {init_clean['removed_files']} 个旧日志/截图）",
             )
-        if reset_memory_on_init:
+        if reset_memory_on_init and not live_task_running(self.debug_dir):
             self.reset_session_memory(reason="程序启动自动重置", log_if_empty=False)
         self._get_debug_cache_mb(force=True)
         self.append_log("system", "🐱 PRTS 卫戍协议 V7 控制台已就绪！默认全十阵营开放，支持启动自动重置旧记忆与可视化 AI 记忆纠错。")
@@ -879,8 +884,9 @@ class StrongholdWebController:
         }
 
     def _ensure_manual_control_file(self) -> None:
-        if not self.control_file.is_file():
-            self._write_manual_control(self._default_manual_control())
+        with control_lock(self.control_file):
+            if not self.control_file.is_file():
+                self._write_manual_control(self._default_manual_control())
 
     def get_manual_control(self) -> dict[str, Any]:
         state = self._default_manual_control()
@@ -900,35 +906,17 @@ class StrongholdWebController:
                     cmds = raw.get("pending_commands")
                     if isinstance(cmds, list):
                         state["pending_commands"] = [c for c in cmds if isinstance(c, dict)]
-        except Exception:
-            pass
+                else:
+                    state["paused"] = True
+        except (OSError, ValueError):
+            state["paused"] = True
         return state
 
     def _write_manual_control(self, state: dict[str, Any]) -> None:
-        self.control_file.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.control_file.with_name(
-            f"{self.control_file.stem}.tmp.{os.getpid()}.{threading.get_ident()}.json"
-        )
-        try:
-            tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
-            for attempt in range(3):
-                try:
-                    os.replace(str(tmp), str(self.control_file))
-                    break
-                except PermissionError:
-                    if attempt < 2:
-                        time.sleep(0.02)
-                    else:
-                        raise
-        finally:
-            if tmp.is_file():
-                try:
-                    tmp.unlink(missing_ok=True)
-                except Exception:
-                    pass
+        write_control(self.control_file, state)
 
     def update_manual_control(self, patch: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
-        with self._lock:
+        with self._lock, control_lock(self.control_file):
             st = self.get_manual_control()
             for key in (
                 "paused",
@@ -940,6 +928,11 @@ class StrongholdWebController:
             ):
                 if key in patch:
                     st[key] = bool(patch[key])
+            if patch.get("paused"):
+                # 新的暂停优先于队列里更早的确认开打，保留其他人工纠正指令。
+                st["pending_commands"] = [
+                    item for item in st["pending_commands"] if item.get("cmd") != "click_ready"
+                ]
             if "equip_priority_ops" in patch:
                 raw_pri = patch["equip_priority_ops"]
                 if isinstance(raw_pri, str):
@@ -995,11 +988,13 @@ class StrongholdWebController:
         elif cmd_name == "sync_board":
             entry["clear_board"] = bool(payload.get("clear_board", True))
 
-        with self._lock:
+        with self._lock, control_lock(self.control_file):
             st = self.get_manual_control()
             cmds = list(st.get("pending_commands") or [])
             cmds.append(entry)
-            st["pending_commands"] = cmds[-12:]
+            if len(cmds) > 12:
+                return False, "手动指令队列已满，请稍后重试", st
+            st["pending_commands"] = cmds
             self._write_manual_control(st)
 
         labels = {
@@ -1209,6 +1204,9 @@ class StrongholdWebController:
 
         return {
             "strategies": strategies,
+            "rule_preferences": {
+                fac: [LABELS[sid] for sid in ids] for fac, ids in RULE_PREFERENCES.items()
+            },
             "maps": maps,
             "map_cameras": map_cameras,
             "core_covenants": core_covenants,
@@ -1303,6 +1301,7 @@ class StrongholdWebController:
             "display_name": disp,
             "desc": desc,
             "preferred_strategies": list(pref_strats),
+            "first_choice": LABELS.get(FIRST_CHOICE.get(StrongholdAgentController._infer_model_focus_faction(mp.name))),
             "name": mp.name,
             "size_mb": size_mb,
             "obs_dim": obs_dim,
@@ -1461,7 +1460,7 @@ class StrongholdWebController:
                 self._logs = self._logs[-600:]
             self._parse_metrics_from_line(text)
             try:
-                log_path = self.root_dir / "debug" / "agent_live.log"
+                log_path = self.debug_dir / "agent_live.log"
                 log_path.parent.mkdir(parents=True, exist_ok=True)
                 stamp = now_dt.strftime("%Y-%m-%d %H:%M:%S")
                 with log_path.open("a", encoding="utf-8") as lf:
@@ -1483,7 +1482,9 @@ class StrongholdWebController:
             self._live_metrics["round"] = m_step.group(2)
             self._live_metrics["money"] = m_step.group(3)
             self._live_metrics["level"] = m_step.group(4)
-            self._live_metrics["last_action"] = m_step.group(5).strip()
+            self._live_metrics["last_action"] = "拟执行 " + m_step.group(5).strip()
+        if "[已发送]" in line or "[已中断]" in line or "[跳过" in line or "未生效]" in line:
+            self._live_metrics["last_action"] = line.strip()
         if "[StrongholdMAA 自检报告]" in line:
             try:
                 raw_json = line.split("[StrongholdMAA 自检报告]", 1)[1].strip()
@@ -1727,7 +1728,7 @@ class StrongholdWebController:
         with self._lock:
             if not force and (now - self._cache_scan_ts) < 5.0:
                 return self._cache_mb
-        dbg = self.root_dir / "debug"
+        dbg = self.debug_dir
         total = 0
         if dbg.is_dir():
             for p in dbg.rglob("*"):
@@ -1746,7 +1747,7 @@ class StrongholdWebController:
         """清理调试日志、诊断截图与编译缓存（保留 manual_control.json），并刷新体积统计。"""
         with self._lock:
             stats = cleanup_debug_cache(
-                self.root_dir / "debug",
+                self.debug_dir,
                 clear_all=clear_all,
                 remove_pycache=clear_all,
                 workspace_dir=self.root_dir.parent,
@@ -1764,9 +1765,14 @@ class StrongholdWebController:
         with self._lock:
             alive = self._proc is not None and self._proc.poll() is None
             if not alive and self._status != "idle":
-                self._status = "idle"
-                self._proc = None
+                if self._log_reader is not None and self._log_reader.is_alive():
+                    self._status = "stopping"
+                else:
+                    self._status = "idle"
+                    self._proc = None
             syncing = self._syncing or (self._sync_proc is not None and self._sync_proc.poll() is None)
+            if since_seq > self._log_seq:
+                since_seq = 0
             logs = [x for x in self._logs if x["seq"] > since_seq]
             metrics = dict(self._live_metrics)
             cfg = dict(self._current_cfg)
@@ -1796,6 +1802,7 @@ class StrongholdWebController:
             "screenshot_ts": shot_ts,
             "screenshot_time": shot_time,
             "last_seq": last_seq,
+            "log_session": self._log_session,
             "logs": logs,
         }
 
@@ -1836,16 +1843,17 @@ class StrongholdWebController:
             }
             is_running = self._proc is not None and self._proc.poll() is None
             try:
-                mc = self.get_manual_control()
-                if is_running:
-                    cmds = list(mc.get("pending_commands") or [])
-                    cmds.append({"cmd": "sync_board", "ts": time.time()})
-                    mc["pending_commands"] = cmds[-20:]
-                else:
-                    mc["pending_commands"] = []
-                self._write_manual_control(mc)
-            except Exception:
-                pass
+                with control_lock(self.control_file):
+                    mc = self.get_manual_control()
+                    if is_running:
+                        cmds = list(mc.get("pending_commands") or [])
+                        cmds.append({"cmd": "sync_board", "ts": time.time()})
+                        mc["pending_commands"] = cmds[-20:]
+                    else:
+                        mc["pending_commands"] = []
+                    self._write_manual_control(mc)
+            except OSError as exc:
+                failed.append(f"同步控制队列失败：{exc}")
             self._get_debug_cache_mb(force=True)
 
         if removed:
@@ -1875,6 +1883,11 @@ class StrongholdWebController:
         with self._lock:
             if self._proc is not None and self._proc.poll() is None:
                 return False, "已有实机任务正在运行，请先点击「紧急停止」再启动新任务。"
+
+            if self._log_reader is not None and self._log_reader.is_alive():
+                return False, "上一任务正在收尾，请稍后再试。"
+            if live_task_running(self.debug_dir):
+                return False, "另一个实机任务正在运行，已保留其对局和暂停状态。"
 
             mode = str(payload.get("mode") or "check")
             if mode not in ("check", "dry", "single", "auto"):
@@ -1967,12 +1980,20 @@ class StrongholdWebController:
 
             if reset_memory:
                 self.reset_session_memory(reason="启动任务自动重置", log_if_empty=False)
-            cleanup_debug_cache(self.root_dir / "debug")
+            cleanup_debug_cache(self.debug_dir)
             self._get_debug_cache_mb(force=True)
             env = os.environ.copy()
             env["PYTHONUTF8"] = "1"
             env["PYTHONUNBUFFERED"] = "1"
             creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            # 子进程开始读指令前完成初始化，避免覆盖启动后立刻送达的暂停。
+            try:
+                with control_lock(self.control_file):
+                    mc_reset = self.get_manual_control()
+                    mc_reset.update(paused=False, pending_commands=[])
+                    self._write_manual_control(mc_reset)
+            except OSError as exc:
+                return False, f"初始化手动控制失败：{exc}"
             self._proc = subprocess.Popen(
                 cmd,
                 cwd=str(self.root_dir),
@@ -2004,22 +2025,22 @@ class StrongholdWebController:
             }
             self._live_metrics["steps"] = 0
             self._live_metrics["last_action"] = f"已启动 ({mode})"
-            # 每次新启动清空残留暂停与旧热指令，但保留主人的自动穿装/摆完暂停/装备优先偏好
-            mc_reset = self.get_manual_control()
-            mc_reset["paused"] = False
-            mc_reset["pending_commands"] = []
-            self._write_manual_control(mc_reset)
             proc = self._proc
 
-        if brain == "rule":
-            model_label = f"纯规则专家引擎({'专精·' + focus_faction if focus_faction else '通才自动选阵'})"
-        else:
-            model_label = self._model_display_label(model_sel)
-        self.append_log(
-            "info",
-            f"🚀 启动实机任务：mode={mode} | device={device} | AI={model_label}({model_sel}) | 避开阵营={avoid_list or '无'}",
-        )
-        threading.Thread(target=self._pump_process_output, args=(proc,), daemon=True).start()
+            if brain == "rule":
+                model_label = f"纯规则专家引擎({'专精·' + focus_faction if focus_faction else '通才自动选阵'})"
+            else:
+                model_label = self._model_display_label(model_sel)
+            self.append_log(
+                "info",
+                f"🚀 启动实机任务：mode={mode} | device={device} | AI={model_label}({model_sel}) | 避开阵营={avoid_list or '无'}",
+            )
+            if proc.poll() is not None:
+                # 已退出的短任务同步排空日志，避免后台线程晚于下一次启动/目录回收。
+                self._pump_process_output(proc)
+            else:
+                self._log_reader = threading.Thread(target=self._pump_process_output, args=(proc,), daemon=True)
+                self._log_reader.start()
         return True, "任务已启动"
 
     @staticmethod
@@ -2032,6 +2053,18 @@ class StrongholdWebController:
             and "width:" in s
         ) or s.startswith("after convert, x_point:") or s.startswith("nemu_connect ") or s == "connect not same day"
 
+    @staticmethod
+    def _process_log_level(line: str) -> str:
+        if any(k in line for k in ("❌", "失败", "Traceback", "异常")) or re.search(
+            r"\[(?:ERR|ERROR|FTL|FATAL)\]|\berror\b|\w+Error:", line, re.I
+        ):
+            return "error"
+        if any(k in line for k in ("⚠️", "[WRN]", "防呆", "熔断", "🛑", "跳过", "未生效", "待复核", "已中断")):
+            return "warn"
+        if any(k in line for k in ("✅", "自检报告", "[升本已确认]", "[对局结算]")):
+            return "ok"
+        return "info"
+
     def _pump_process_output(self, proc: subprocess.Popen[str]) -> None:
         assert proc.stdout is not None
         try:
@@ -2039,52 +2072,55 @@ class StrongholdWebController:
                 line = raw.rstrip("\r\n")
                 if not line or self._is_noisy_mumu_ipc_line(line):
                     continue
-                lvl = "info"
-                if any(k in line for k in ("❌", "失败", "Error", "Traceback", "异常")):
-                    lvl = "error"
-                elif any(k in line for k in ("⚠️", "防呆", "熔断", "停止", "🛑")):
-                    lvl = "warn"
-                elif any(k in line for k in ("✅", "Step", "自检报告")):
-                    lvl = "ok"
-                self.append_log(lvl, line)
+                self.append_log(self._process_log_level(line), line)
         finally:
             code = proc.wait()
             with self._lock:
-                cleanup_debug_cache(self.root_dir / "debug")
+                cleanup_debug_cache(self.debug_dir)
                 self._get_debug_cache_mb(force=True)
+                self.append_log("system", f"⏹️ 实机任务已退出（退出码={code}）。")
                 if self._proc is proc:
                     self._proc = None
+                    self._log_reader = None
                     self._status = "idle"
-            self.append_log("system", f"⏹️ 实机任务已退出（退出码={code}）。")
 
     def stop_task(self) -> tuple[bool, str]:
         with self._lock:
             proc = self._proc
-            if proc is None or proc.poll() is not None:
+            if proc is None:
                 self._status = "idle"
-                self._proc = None
                 return True, "当前没有运行中的任务。"
+            reader = self._log_reader
             self._status = "stopping"
         self.append_log("warn", "🛑 正在紧急停止实机任务...")
         try:
-            if os.name == "nt":
-                subprocess.run(
-                    ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                    timeout=5.0,
-                )
-            else:
+            # Popen 持有原进程句柄，避免根据可复用的 PID 终止无关进程。
+            if proc.poll() is None:
                 proc.terminate()
-            try:
-                proc.wait(timeout=3.0)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+                try:
+                    proc.wait(timeout=3.0)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=3.0)
         except Exception as exc:
-            self.append_log("error", f"停止进程异常：{exc}")
-        return True, "已发送紧急停止指令"
+            if proc.poll() is None:
+                with self._lock:
+                    if self._proc is proc:
+                        self._status = "running"
+                msg = f"停止进程失败，任务仍在运行，请重试：{exc}"
+                self.append_log("error", msg)
+                return False, msg
+        # 读线程在写退出日志时也需要 _lock，必须在锁外等待。
+        if reader is not None and reader is not threading.current_thread():
+            reader.join(timeout=3.0)
+            if reader.is_alive():
+                return True, "实机进程已停止，正在收尾日志。"
+        with self._lock:
+            if self._proc is proc:
+                self._status = "idle"
+                self._proc = None
+                self._log_reader = None
+        return True, "实机任务已停止"
 
     def sync_model_from_5090(self) -> tuple[bool, str]:
         with self._lock:
@@ -3961,6 +3997,13 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                 self._send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
             except _BadHttpRequest as exc:
                 self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
+            except OSError as exc:
+                if path not in ("/api/manual/settings", "/api/manual/command"):
+                    raise
+                msg = f"手动控制未保存，请重试：{exc}"
+                ctrl.append_log("error", msg)
+                self._send_json({"ok": False, "message": msg, "manual": ctrl.get_manual_control()},
+                                HTTPStatus.SERVICE_UNAVAILABLE)
 
     server = _StrongholdHTTPServer((host, port), Handler)
     server.controller = ctrl  # type: ignore[attr-defined]
@@ -3974,7 +4017,7 @@ def main() -> int:
     parser.add_argument("--no-browser", action="store_true", help="启动后不自动打开浏览器")
     args = parser.parse_args()
 
-    ctrl = StrongholdWebController(reset_memory_on_init=True)
+    ctrl = StrongholdWebController()  # 只在启动任务时按前端选项清空记忆
     server = create_server(args.host, args.port, controller=ctrl)
     atexit.register(lambda: server.controller.stop_task())  # type: ignore[attr-defined]
     url = f"http://{args.host}:{args.port}/"

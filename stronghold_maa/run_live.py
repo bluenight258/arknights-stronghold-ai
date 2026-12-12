@@ -21,9 +21,7 @@ from __future__ import annotations
 
 import argparse
 import atexit
-import os
-import signal
-import subprocess
+from functools import wraps
 import sys
 from pathlib import Path
 from typing import Any
@@ -32,76 +30,34 @@ _ROOT = Path(__file__).resolve().parent
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from agent.main import StrongholdAgentController, _is_pid_alive, cleanup_debug_cache, run_custom_action_safely
+from agent.runtime import LockBusy, debug_dir, file_lock
+from agent.main import StrongholdAgentController, cleanup_debug_cache, register_guarded_click, run_custom_action_safely
 from agent.onnx_brain import DEFAULT_AVOID_COVENANTS
 
 _TOOLKIT_INITED = False
 _CLEANUP_EXIT_REGISTERED = False
 
 
-def _is_same_python_process(pid: int) -> bool:
-    """确认目标 PID 确实是存活中的 Python 进程，严禁在 Windows PID 复用后误杀浏览器/游戏等无关进程！"""
-    if not _is_pid_alive(pid):
-        return False
-    if os.name == "nt":
+def _single_instance(fn):
+    """持有内核文件锁直至任务退出。绝不按旧 PID 终止其他进程。"""
+    @wraps(fn)
+    def guarded(*args, **kwargs):
+        lock = file_lock(debug_dir(_ROOT) / "run_live.lock", timeout=0)
         try:
-            r = subprocess.run(
-                ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                timeout=3.0,
-            )
-            out = (r.stdout or "").lower()
-            return "python" in out
-        except Exception:
-            return False
-    try:
-        cmdline = Path(f"/proc/{pid}/cmdline").read_text(encoding="utf-8", errors="replace").lower()
-        return "python" in cmdline and "run_live" in cmdline
-    except Exception:
-        return False
+            with lock:
+                return fn(*args, **kwargs)
+        except LockBusy:
+            print("❌ 已有实机任务运行或无法取得独占锁，请先停止原任务。", flush=True)
+            return 5
+    return guarded
 
 
-def _ensure_single_instance() -> None:
-    """单实例锁：启动新实机任务前自动结束上一次残留的 run_live.py，彻底杜绝多进程互相抢触控手指与 PID 复用误杀！"""
-    pid_file = _ROOT / "debug" / "run_live.pid"
-    pid_file.parent.mkdir(parents=True, exist_ok=True)
-    my_pid = os.getpid()
-    if pid_file.is_file():
-        try:
-            old_pid = int(pid_file.read_text(encoding="utf-8").strip())
-            if old_pid > 0 and old_pid != my_pid and _is_same_python_process(old_pid):
-                if os.name == "nt":
-                    res = subprocess.run(
-                        ["taskkill", "/F", "/T", "/PID", str(old_pid)],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                        timeout=4.0,
-                    )
-                    if res.returncode == 0:
-                        print(f"[单实例保护] 已清理残留的旧实机进程 PID={old_pid}", flush=True)
-                else:
-                    os.kill(old_pid, signal.SIGTERM)
-                    print(f"[单实例保护] 已清理残留的旧实机进程 PID={old_pid}", flush=True)
-        except Exception:
-            pass
-    try:
-        pid_file.write_text(str(my_pid), encoding="utf-8")
-    except Exception:
-        pass
-
-    def _cleanup() -> None:
-        try:
-            if pid_file.is_file() and pid_file.read_text(encoding="utf-8").strip() == str(my_pid):
-                pid_file.unlink(missing_ok=True)
-        except Exception:
-            pass
-
-    atexit.register(_cleanup)
+def _select_target(preference, windows, devices):
+    if preference in ("auto", "adb") and devices:
+        return "adb", devices[0]
+    if preference in ("auto", "win32") and windows:
+        return "win32", windows[0]
+    return "", None
 
 
 def _discover_targets(*, init_toolkit: bool = True) -> tuple[list[Any], list[Any]]:
@@ -109,10 +65,10 @@ def _discover_targets(*, init_toolkit: bool = True) -> tuple[list[Any], list[Any
     from maa.toolkit import Toolkit
 
     if init_toolkit and not _TOOLKIT_INITED:
-        Toolkit.init_option(str(_ROOT))
+        Toolkit.init_option(str(debug_dir(_ROOT).parent))
         _TOOLKIT_INITED = True
         # Toolkit.init_option 刚把旧 maafw.log 轮转为 maafw.bak.*.log，立刻清理超限历史轮转日志防止堆积上百 MB
-        cleanup_debug_cache(_ROOT / "debug")
+        cleanup_debug_cache(debug_dir(_ROOT))
     windows = []
     try:
         all_wins = Toolkit.find_desktop_windows()
@@ -129,8 +85,6 @@ def _discover_targets(*, init_toolkit: bool = True) -> tuple[list[Any], list[Any
             is_ark_title = ("明日方舟" in title) or ("Arknights" in title)
             if is_unity and is_ark_title:
                 windows.insert(0, w)
-            elif is_unity or is_ark_title:
-                windows.append(w)
     except Exception:
         pass
 
@@ -173,6 +127,7 @@ def _register_local_resource(core: StrongholdAgentController):
     from maa.resource import Resource
 
     res = Resource()
+    register_guarded_click(res, core)
 
     @res.custom_recognition("Stronghold_CheckManualControl")
     class CheckManualControlReco(CustomRecognition):
@@ -289,6 +244,31 @@ def _register_local_resource(core: StrongholdAgentController):
     return res
 
 
+def _auto_flow_override(auto_next: bool, common: dict[str, Any]) -> dict[str, Any]:
+    # 确认准备弹窗在 OCR 与实际点击之间也可能被用户接管。
+    nodes = {
+        name: {"action": "Custom", "custom_action": "Stronghold_GuardedClick",
+               "custom_action_param": {"step": "ready"}}
+        for name in ("Stronghold_ClickConfirmBtn", "Stronghold_ClickConfirmIconFallback")
+    }
+    if auto_next:
+        nodes["Stronghold_AutoStrategyConfirm"] = {"custom_action_param": {**common, "dry_run": False}}
+        return nodes
+    # 保留断线重连和本局选策。结算节点记账后终止管线，不点击返回主页。
+    for name in ("Stronghold_FlowEnterQuickSim", "Stronghold_FlowStartSimulation",
+                 "Stronghold_FlowConfirmInfo", "Stronghold_FlowConfirmSquad",
+                 "Stronghold_FlowConfirmInfoOcr"):
+        nodes[name] = {"enabled": False}
+    nodes["Stronghold_AutoStrategyConfirm"] = {"custom_action_param": {**common, "dry_run": False}}
+    for name in ("Stronghold_FlowReturnHome", "Stronghold_FlowReturnHomeOcr", "Stronghold_SettlementReport"):
+        nodes[name] = {
+            "enabled": True, "next": [], "post_delay": 0,
+            "custom_action_param": {"step": "settlement", "auto_next": False},
+        }
+    return nodes
+
+
+@_single_instance
 def run_task(
     mode: str,
     *,
@@ -307,7 +287,6 @@ def run_task(
     from maa.tasker import Tasker
 
     global _CLEANUP_EXIT_REGISTERED
-    _ensure_single_instance()
     res_clean = cleanup_debug_cache()
     if res_clean["freed_mb"] >= 1.0:
         print(f"[自动清理] 已回收过期调试日志/截图 {res_clean['freed_mb']:.2f} MB", flush=True)
@@ -341,22 +320,9 @@ def run_task(
     for idx, d in enumerate(adb_devices):
         print(f"  [ADB   #{idx}] 名称={getattr(d, 'name', '')} | 地址={getattr(d, 'address', '')}")
 
-    target_kind = ""
-    target_obj = None
-    ark_wins = [w for w in windows if "明日方舟" in (getattr(w, "window_name", "") or "")]
-    best_win = ark_wins[0] if ark_wins else (windows[0] if windows else None)
-    if prefer_device == "adb" and adb_devices:
-        target_kind, target_obj = "adb", adb_devices[0]
-    elif prefer_device == "win32" and best_win is not None:
-        target_kind, target_obj = "win32", best_win
-    elif adb_devices:
-        # 优先连接原生 ADB / MuMu 12 nemu_ipc 共享内存通道，画质最纯零壳偏移
-        target_kind, target_obj = "adb", adb_devices[0]
-    elif best_win is not None:
-        target_kind, target_obj = "win32", best_win
-    else:
-        print("\n⚠️ 当前未检测到正在运行的《明日方舟》PC 窗口或 MuMu/安卓模拟器！")
-        print("   请先打开游戏并进入「卫戍协议」界面，然后再重新运行本程序即可一键接管。")
+    target_kind, target_obj = _select_target(prefer_device, windows, adb_devices)
+    if target_obj is None:
+        print(f"❌ 未检测到指定通道的游戏设备（{prefer_device}），请检查设备或切换通道。")
         return 2
 
     print(f"\n[连接中] 正在通过 {target_kind.upper()} 原生通道连接游戏...")
@@ -422,29 +388,15 @@ def run_task(
                 "custom_action_param": {**common_param, "dry_run": False, "auto_ready": True}
             },
         }
-        flow_nodes = (
-            "Stronghold_FlowReturnHome",
-            "Stronghold_FlowReturnHomeOcr",
-            "Stronghold_FlowReconnect",
-            "Stronghold_FlowEnterQuickSim",
-            "Stronghold_FlowStartSimulation",
-            "Stronghold_FlowConfirmInfo",
-            "Stronghold_FlowConfirmSquad",
-            "Stronghold_FlowConfirmInfoOcr",
-            "Stronghold_AutoStrategyConfirm",
-        )
-        if auto_next:
-            override["Stronghold_AutoStrategyConfirm"] = {
-                "custom_action_param": {**common_param, "dry_run": False}
-            }
-        else:
-            for fn in flow_nodes:
-                override[fn] = {"enabled": False}
+        override.update(_auto_flow_override(auto_next, common_param))
 
     print(f"🚀 已启动任务 [{entry}]（按 Ctrl+C 可随时安全停止）...\n")
     try:
         job = tasker.post_task(entry, override)
         job.wait()
+        if not job.succeeded:
+            print("❌ 实机任务未正常完成，请查看框架日志。", flush=True)
+            return 6
         print("\n✅ 任务执行结束！")
         return 0
     except KeyboardInterrupt:

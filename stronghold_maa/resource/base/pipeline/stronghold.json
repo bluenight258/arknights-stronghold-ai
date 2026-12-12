@@ -19,6 +19,7 @@
       "Stronghold_FlowConfirmInfo",
       "Stronghold_FlowConfirmSquad",
       "Stronghold_FlowReturnHomeOcr",
+      "Stronghold_SettlementReport",
       "Stronghold_FlowConfirmInfoOcr",
       "Stronghold_WaitRestPhase"
     ]
@@ -76,8 +77,9 @@
     "recognition": "OCR",
     "expected": "悬赏决策",
     "roi": [120, 15, 360, 90],
-    "action": "Click",
-    "target": [560, 300, 160, 120],
+    "action": "Custom",
+    "custom_action": "Stronghold_GuardedClick",
+    "custom_action_param": {"step": "bounty"},
     "post_delay": 600,
     "next": [
       "Stronghold_ConfirmBountyBtn",
@@ -90,7 +92,9 @@
     "recognition": "OCR",
     "expected": "^(确认|确认选择|确定|选定|选择)$",
     "roi": [200, 460, 880, 240],
-    "action": "Click",
+    "action": "Custom",
+    "custom_action": "Stronghold_GuardedClick",
+    "custom_action_param": {"step": "bounty_confirm"},
     "post_delay": 1000,
     "next": [
       "Stronghold_AutoPlay"
@@ -101,8 +105,9 @@
     "recognition": "OCR",
     "expected": "悬赏决策",
     "roi": [120, 15, 360, 90],
-    "action": "Click",
-    "target": [560, 300, 160, 120],
+    "action": "Custom",
+    "custom_action": "Stronghold_GuardedClick",
+    "custom_action_param": {"step": "bounty_second"},
     "post_delay": 1200,
     "next": [
       "Stronghold_AutoPlay"
@@ -214,6 +219,17 @@
     "next": [
       "Stronghold_AutoPlay"
     ]
+  },
+  "Stronghold_SettlementReport": {
+    "doc": "单局模式仅登记 S.W.E.E.P. 报告，保持结算画面并结束任务",
+    "enabled": false,
+    "recognition": "OCR",
+    "expected": "S[. ]*W[. ]*E[. ]*E[. ]*P[. ]*报告",
+    "roi": [920, 0, 360, 210],
+    "action": "Custom",
+    "custom_action": "Stronghold_MatchFlow",
+    "custom_action_param": {"step": "settlement", "auto_next": false},
+    "next": []
   },
   "Stronghold_FlowReconnect": {
     "doc": "主页检测到『断线重连』按钮时优先点击重连回到对局",

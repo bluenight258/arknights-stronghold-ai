@@ -2006,6 +2006,33 @@ class OnnxStrongholdBrain:
             self.env.last_placement = TacticalPlacer.summarize_placements(self.env.map_data, placed_units)
         return True
 
+    def predict_live_action(self, blocked: set[int]) -> tuple[int, float]:
+        """实机本步不可用动作，规则老师、转型和 ONNX 都从同一掩码读。"""
+        if not blocked:
+            return self.predict_action()
+        env = self.env
+        previous = env.__dict__.get("action_mask")
+        original = env.action_mask
+
+        def live_mask():
+            mask = original().copy()
+            for action in blocked:
+                if 0 <= action < len(mask):
+                    mask[action] = False
+            if not mask.any():
+                mask[ACT_END_TURTLE] = True
+            return mask
+
+        # 仅在选择动作时覆盖，不能泄漏到训练、env.step 或下一次决策。
+        env.action_mask = live_mask
+        try:
+            return self.predict_action()
+        finally:
+            if previous is None:
+                del env.action_mask
+            else:
+                env.action_mask = previous
+
     def predict_action(self) -> tuple[int, float]:
         """返回 (最优合法动作 ID, 策略置信度/价值参考)；本回合被封锁升本时临时屏蔽升本动作。"""
         if self.upgrade_blocked_round == self.env.round_num:
@@ -2811,6 +2838,23 @@ class OnnxStrongholdBrain:
         return base_placed
 
     def plan_board_deployment(
+        self,
+        posture: str = "blue_turtle",
+        locked_board: dict[tuple[int, int], str] | None = None,
+        *,
+        enable_lookahead: bool | None = None,
+        lookahead_trials: int | None = None,
+    ) -> tuple[PlacedUnit, ...]:
+        """预览排阵不能改变待执行的卖牌索引，也不能提前把待部署的单位记为上场。"""
+        board, bench = self.env.board, self.env.bench
+        try:
+            return self._plan_board_deployment(
+                posture, locked_board, enable_lookahead=enable_lookahead, lookahead_trials=lookahead_trials,
+            )
+        finally:
+            self.env.board, self.env.bench = board, bench
+
+    def _plan_board_deployment(
         self,
         posture: str = "blue_turtle",
         locked_board: dict[tuple[int, int], str] | None = None,

@@ -4257,6 +4257,7 @@
     let avoidSet = new Set();
     let metaAvoidInitialized = false;
     let lastSeq = 0;
+    let logSession = null;
     let lastShotTs = 0;
     let latestAvailableShotTs = 0;
     let loadingShotTs = 0;
@@ -4274,6 +4275,7 @@
     let coopModels = [];
     let coopTierFilter = "all";
     let allStrategies = [];
+    let rulePrefMap = {};
     let allMaps = [];
     let mapById = new Map();
     let mapCameras = {};
@@ -5327,12 +5329,13 @@
       const oldStrat = selStrat.value;
       const prefList = Array.isArray(prefNames) ? prefNames : [];
       const isPref = (s) => prefList.some(p => p.includes(s.name) || s.name.includes(p));
-      const sorted = [...allStrategies].sort((a, b) => (isPref(a) ? 0 : 1) - (isPref(b) ? 0 : 1));
+      const rank = s => isPref(s) ? prefList.findIndex(p => p.includes(s.name) || s.name.includes(p)) : prefList.length;
+      const sorted = [...allStrategies].sort((a, b) => rank(a) - rank(b));
       selStrat.innerHTML = '<option value="">自动识图选策</option>';
       sorted.forEach(s => {
         const opt = document.createElement("option");
         opt.value = s.id;
-        opt.textContent = `${isPref(s) ? "★ " : ""}${s.name}`;
+        opt.textContent = `${isPref(s) ? "⭐ " : ""}${s.name}`;
         selStrat.appendChild(opt);
       });
       if (oldStrat) selStrat.value = oldStrat;
@@ -5696,19 +5699,7 @@
       if (!box) return;
       if (brain === "rule") {
         renderCoopInlineCard(null);
-        const rulePrefMap = {
-          "萨尔贡": ["沙洲梦魇(娜仁图亚)", "外勤医疗(Touch)", "优等生(Pith)", "统御号令(伊奥莱塔)", "众志合一(阿米娅)"],
-          "维多利亚": ["自发制造(洛洛)", "全力熔铸(奥达)", "外勤医疗(Touch)", "优等生(Pith)", "统御号令(伊奥莱塔)"],
-          "谢拉格": ["不融信念(耶拉)", "众志合一(阿米娅)", "以己之长(陈)", "统御号令(伊奥莱塔)", "外勤医疗(Touch)"],
-          "阿戈尔": ["崇高牺牲(克莱门莎)", "众志合一(阿米娅)", "外勤医疗(Touch)", "统御号令(伊奥莱塔)", "以己之长(陈)"],
-          "炎": ["打包速递(拜松)", "得闲饮茶(老鲤)", "众志合一(阿米娅)", "外勤医疗(Touch)", "统御号令(伊奥莱塔)"],
-          "卡西米尔": ["业务指标(玛恩纳)", "众志合一(阿米娅)", "量体裁衣(裁度)", "外勤医疗(Touch)", "统御号令(伊奥莱塔)"],
-          "乌萨斯": ["外勤医疗(Touch)", "以己之长(陈)", "众志合一(阿米娅)", "统御号令(伊奥莱塔)", "优等生(Pith)"],
-          "莱塔尼亚": ["以己之长(陈)", "二重奏(复奏)", "众志合一(阿米娅)", "统御号令(伊奥莱塔)", "雪域礼赠(休露丝)"],
-          "叙拉古": ["量体裁衣(裁度)", "众志合一(阿米娅)", "业务指标(玛恩纳)", "以己之长(陈)", "统御号令(伊奥莱塔)"],
-          "伊比利亚": ["众志合一(阿米娅)", "外勤医疗(Touch)", "以己之长(陈)", "统御号令(伊奥莱塔)", "优等生(Pith)"],
-        };
-        const rulePref = rulePrefMap[ruleFocus] || ["外勤医疗(Touch)", "统御号令(伊奥莱塔)", "坚不可摧(歌利亚)", "众志合一(阿米娅)", "以己之长(陈)", "优等生(Pith)"];
+        const rulePref = rulePrefMap[ruleFocus] || rulePrefMap[""] || [];
         renderStrategyOptions(rulePref);
         const modeLabel = ruleFocus ? `专精阵营 · ${ruleFocus}` : "通才全自动（按 Ban 表动态择优）";
         box.innerHTML = `<div>当前大脑：<b>纯规则专家引擎 (StrongholdRulePolicy)</b></div>
@@ -5772,13 +5763,14 @@
       const coopMetricLine = (isCoop && met.r15_eval)
         ? `<div class="tnum">联机实测：<b>R15过Boss ${escHtml(met.r15_eval)}</b>（vs老师 ${escHtml(met.vs_teacher || "-")} · 专精均层 ${escHtml(met.focus_layers || "-")} · 6核 ${escHtml(met.six_core || "-")} · 原死率 ${escHtml(met.would_die || "-")}）</div>`
         : "";
+      const firstHtml = m.first_choice ? "<div>出现时优先选择 <b>" + escHtml(m.first_choice) + "</b></div>" : "";
       const prefHtml = (m.preferred_strategies && m.preferred_strategies.length)
         ? `<div>推荐策略：<b>${escHtml(m.preferred_strategies.join(" / "))}</b></div>`
         : "";
       box.innerHTML = `<div>当前 AI：<b>${escHtml(m.display_name)}</b>${coopTag}</div>
         <div style="color:var(--ink-dim)">${escHtml(m.desc || m.name)}</div>
         <div class="tnum">文件：<b translate="no">${escHtml(m.id || m.name)}</b>（${escHtml(m.size_mb)}&nbsp;MB） · <b>${escHtml(m.obs_dim)}维 / ${escHtml(m.num_actions)}动作</b></div>
-        ${coopMetricLine}${prefHtml}
+        ${coopMetricLine}${firstHtml}${prefHtml}
         <div class="tnum">更新时间：<b>${escHtml(m.updated_at)}</b></div>
         <div style="margin-top:4px;color:var(--ok)">● 伊桑动态阵营即买即卖已默认启用 · 2/3 选策页自动识图选策</div>`;
       renderCoopModels();
@@ -7102,6 +7094,7 @@
       const data = await res.json();
 
       allStrategies = Array.isArray(data.strategies) ? data.strategies : [];
+      rulePrefMap = data.rule_preferences || {};
       allMaps = Array.isArray(data.maps) ? data.maps : [];
       mapById = new Map(allMaps.map(m => [m.id, m]));
       mapCameras = data.map_cameras || {};
@@ -7390,7 +7383,7 @@
       try {
         const res = await fetch("/api/stop", { method: "POST" });
         const data = await res.json();
-        showToast(data.message || "已发送停止指令");
+        showToast(data.message || (data.ok ? "任务已停止" : "停止失败，请重试"));
         pollStatus();
       } catch (e) {
         showToast("停止请求失败，请检查本地控制台服务");
@@ -8699,12 +8692,27 @@
     async function pollStatus() {
       if (pollingInFlight) return;
       pollingInFlight = true;
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 8000);
       try {
-        const res = await fetch(`/api/status?since=${lastSeq}`);
+        const res = await fetch('/api/status?since=' + lastSeq, { signal: controller.signal, cache: "no-store" });
+        if (!res.ok) throw new Error(String(res.status));
         const d = await res.json();
+        const restarted = (logSession && d.log_session && d.log_session !== logSession)
+          || (Number.isFinite(d.last_seq) && d.last_seq < lastSeq);
+        logSession = d.log_session || null;
+        if (restarted) {
+          lastSeq = 0;
+          // 新服务可能已写入超过旧序号的日志，必须从头补取一次。
+          if (d.last_seq && (!d.logs?.length || d.logs[0].seq > 1)) {
+            const replay = await fetch("/api/status?since=0", { signal: controller.signal, cache: "no-store" });
+            if (!replay.ok) throw new Error(String(replay.status));
+            Object.assign(d, await replay.json());
+            logSession = d.log_session || null;
+          }
+        }
         const freshLogs = (d.logs || []).filter(item => (item.seq || 0) > lastSeq);
-        if (d.last_seq && d.last_seq > lastSeq) lastSeq = d.last_seq;
-        else if (freshLogs.length) lastSeq = freshLogs[freshLogs.length - 1].seq;
+        lastSeq = d.last_seq ?? freshLogs.at(-1)?.seq ?? lastSeq;
         appendLogs(freshLogs);
 
         lastTaskStatus = String(d.status || "idle");
@@ -8786,6 +8794,7 @@
         }
       } catch (e) {
       } finally {
+        clearTimeout(timeout);
         pollingInFlight = false;
       }
     }

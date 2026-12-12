@@ -211,8 +211,9 @@ def test_t1_f1_05_meta_models_parsed_without_torch(live_server: dict[str, Any]) 
     assert any(m.get("exists") for m in models), f"未发现任何存在的模型文件: {models}"
     for item in models:
         if item.get("exists"):
-            assert item["obs_dim"] in (335, 879, 1227), f"异常 obs_dim: {item}"
-            assert item["num_actions"] in (28, 56), f"异常 num_actions: {item}"
+            assert (item["obs_dim"], item["num_actions"]) in {
+                (335, 28), (879, 28), (1227, 56), (2119, 56)
+            }, f"模型输入输出维度不匹配: {item}"
 
 
 # ══════════════════════════════════════════════════════════════════════════════

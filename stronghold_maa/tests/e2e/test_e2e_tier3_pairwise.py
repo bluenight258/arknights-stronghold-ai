@@ -244,7 +244,7 @@ def test_t3_03_f3_x_f5_no_default_avoid_with_out_of_pool_and_new_ops(isolated_ro
 
 
 def test_t3_04_f4_x_f5_kjerag2_on_m12_with_v7_placement() -> None:
-    """T3-04 (F4×F5): band_kjerag2 策略 + m12 无高台地图 + V7 1227/56 真实 ONNX 摆位与动作预测。"""
+    """T3-04 (F4×F5): band_kjerag2 策略 + m12 无高台地图 + 新旧两代逐格模型真实 ONNX 摆位与动作预测。"""
     ensure_maa_import_paths()
     from agent.onnx_brain import EXTRA_ACTIVE_STRATEGIES, OnnxStrongholdBrain
     from env import UnitInst
@@ -256,7 +256,11 @@ def test_t3_04_f4_x_f5_kjerag2_on_m12_with_v7_placement() -> None:
         data_dir=RL_DATA_DIR,
     )
     assert brain.session is not None and brain.is_v7_tile_model is True
-    assert brain.model_obs_dim == 1227 and brain.model_num_actions == 56
+    # 原文件名保留 v7_grid，但当前发布的谢拉格权重已经升级为 V8。
+    obs_dim = int(brain.session.get_inputs()[0].shape[-1])
+    assert obs_dim in (1227, 2119)
+    assert brain.model_obs_dim == obs_dim and brain.model_num_actions == 56
+    assert brain.is_v8_model == (obs_dim == 2119)
 
     brain.set_strategy("band_kjerag2")
     brain.set_map("m12")
@@ -279,7 +283,7 @@ def test_t3_04_f4_x_f5_kjerag2_on_m12_with_v7_placement() -> None:
         assert tile is not None and not tile.is_high
 
     obs = brain.env.get_obs()
-    assert obs.shape == (1227,)
+    assert obs.shape == (obs_dim,)
     act, _conf = brain.predict_action()
     assert 0 <= int(act) < 56
 
@@ -611,6 +615,8 @@ def test_t3_10_f2_x_f9_auto_next_false_and_override_do_not_clobber_each_other(
     assert qt_browser.click("#modeGrid .mode-opt[data-mode='dry']")
     assert qt_browser.set_value("#selBrain", "rule")
     assert qt_browser.set_value("#chkAutoNext", False)
+    # 保留手工覆盖由独立的重置开关控制，与自动连开无关。
+    assert qt_browser.set_value("#chkResetMemoryOnStart", False)
     assert qt_browser.click("#btnStart")
 
     cli = live_server["client"]
@@ -623,6 +629,7 @@ def test_t3_10_f2_x_f9_auto_next_false_and_override_do_not_clobber_each_other(
             break
         qt_browser.pump_events(80)
     assert st["config"]["auto_next"] is False
+    assert st["config"]["reset_memory"] is False
     assert st["config"]["brain"] == "rule"
     assert st["ai_memory"]["ocr"]["round"] == 6
     assert st["ai_memory"]["ocr"]["money"] == 15

@@ -149,6 +149,10 @@ def safe_rmtree_preserving_junction_targets(root: Path) -> None:
 @contextmanager
 def preserve_stronghold_debug_dir(debug_dir: Path) -> Iterator[None]:
     """在执行可能写入 debug_dir 的操作前备份（排除 maafw.log/__pycache__/.pytest_cache），并在 finally 无条件还原。"""
+    if os.environ.get("STRONGHOLD_TEST_RUNTIME") and debug_dir.resolve() == (MAA_ROOT / "debug").resolve():
+        # 已重定向到独立目录，不能用测试开始时的备份覆盖正在运行的实机。
+        yield
+        return
     ignored_dirs = {"__pycache__", ".pytest_cache"}
     backup_files: dict[Path, bytes] = {}
     existed_before: set[Path] = set()
@@ -206,9 +210,15 @@ def _create_dir_junction_or_copy(src: Path, dst: Path) -> None:
             _winapi.CreateJunction(str(src), str(dst))
             if dst.exists():
                 return
-        except Exception:
-            pass
-    shutil.copytree(src, dst)
+        except OSError:
+            # CreateJunction 在无权限时可能先创建空目录再失败。
+            # 只移除这次尝试产生的空目录，禁止向已有联接复制。
+            if dst.exists():
+                if _is_junction_path(dst) or dst.is_symlink():
+                    raise
+                dst.rmdir()
+    ignore = shutil.ignore_patterns("*_backup_*", "staging_*") if src == MODELS_DIR else None
+    shutil.copytree(src, dst, ignore=ignore)
 
 
 def create_isolated_root(
@@ -241,8 +251,8 @@ def create_isolated_root(
             shutil.copy2(src_f, root / fname)
 
     # 联接只读子树
-    for dname in ("agent", "resource", "scripts", "config"):
-        src_d = MAA_ROOT / dname
+    for dname in ("agent", "resource", "scripts", "config", "data"):
+        src_d = RL_DATA_DIR if dname == "data" else MAA_ROOT / dname
         if src_d.is_dir():
             _create_dir_junction_or_copy(src_d, root / dname)
 
@@ -304,6 +314,9 @@ def run_cli_subprocess(
     env = os.environ.copy()
     env["PYTHONUTF8"] = "1"
     env.setdefault("QT_QPA_PLATFORM", "offscreen")
+    if cwd and cwd.resolve() != MAA_ROOT.resolve() and (cwd / "desktop_app.py").is_file():
+        # 桌面端使用本用例自己的隔离目录，保证重启前后读到同一份手动覆盖。
+        env.pop("STRONGHOLD_TEST_RUNTIME", None)
 
     pp_parts: list[str] = []
     if block_torch and tmp_blocker_dir is not None:

@@ -139,7 +139,8 @@ def main(argv: list[str] | None = None) -> int:
 
     from web_ui import StrongholdWebController, create_server
 
-    ctrl = StrongholdWebController(root_dir=_ROOT, reset_memory_on_init=not bool(args.headless))
+    # 重开窗口或端口被占用时保留用户纠正，重置只由启动任务时的勾选项触发。
+    ctrl = StrongholdWebController(root_dir=_ROOT)
     try:
         server = create_server(args.host, args.port, controller=ctrl)
     except OSError as exc:

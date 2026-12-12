@@ -61,8 +61,10 @@ class NativeMaaActions:
         ui_scale: float = 1.0,
         prefer_hotkeys: bool = True,
         timings: ActionTimings | None = None,
+        before_input: Callable[[], None] | None = None,
     ):
         self.ctrl = controller
+        self.before_input = before_input
         self.geo = geometry
         self.w = width
         self.h = height
@@ -73,6 +75,10 @@ class NativeMaaActions:
         self.timings = timings or ActionTimings()
         self.history: list[RecordedGesture] = []
 
+    def _check_input(self) -> None:
+        if not self.dry_run and self.before_input is not None:
+            self.before_input()
+
     def _sleep(self, ms: int) -> None:
         self.history.append(RecordedGesture("wait", f"等待 {ms}ms", (ms,)))
         if not self.dry_run and ms > 0:
@@ -82,6 +88,7 @@ class NativeMaaActions:
         self.history.append(RecordedGesture("click", f"点击 {label} ({pt.x}, {pt.y})", (pt.x, pt.y)))
         if self.dry_run or self.ctrl is None:
             return
+        self._check_input()
         job = self.ctrl.post_click(pt.x, pt.y)
         if job is not None and hasattr(job, "wait"):
             job.wait()
@@ -96,6 +103,7 @@ class NativeMaaActions:
         )
         if self.dry_run or self.ctrl is None:
             return
+        self._check_input()
         job = self.ctrl.post_swipe(p0.x, p0.y, p1.x, p1.y, duration_ms)
         if job is not None and hasattr(job, "wait"):
             job.wait()
@@ -126,6 +134,7 @@ class NativeMaaActions:
         )
         if self.dry_run or self.ctrl is None:
             return
+        self._check_input()
         has_fine_touch = (
             hasattr(self.ctrl, "post_touch_down")
             and hasattr(self.ctrl, "post_touch_move")
@@ -153,6 +162,7 @@ class NativeMaaActions:
                 t = i / n_steps
                 cx = int(round(p0.x + (p1.x - p0.x) * t))
                 cy = int(round(p0.y + (p1.y - p0.y) * t))
+                self._check_input()
                 _wait(self.ctrl.post_touch_move(cx, cy))
                 if step_sleep > 0:
                     time.sleep(step_sleep)
@@ -240,6 +250,7 @@ class NativeMaaActions:
         if self.ctrl is None or not self._hotkeys_supported:
             return False
 
+        self._check_input()
         try:
             if hasattr(self.ctrl, "post_key_down") and hasattr(self.ctrl, "post_key_up"):
                 self.history.append(RecordedGesture("key", f"按键[{key_name}] {label}", (vk_code, self.timings.key_hold_ms)))
