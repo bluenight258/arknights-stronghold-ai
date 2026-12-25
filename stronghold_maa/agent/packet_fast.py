@@ -26,7 +26,8 @@ import threading
 import time
 from typing import Any, Callable
 
-from .actions import AutoInputStopped, InputChannelError
+from .actions import AutoInputStopped, InputChannelError, NativeMaaActions
+from .drag_shop import wait_for_drawer
 from . import classic_shop
 from .board_swap import select_next_board_reposition_move
 from .alphaark_policy import AlphaArkPriceMismatch
@@ -585,8 +586,8 @@ class PacketMatchState:
                 self._apply_equip_list(p["equip_bag"], incremental=bool(p.get("incremental", False)))
 
         elif kind == "shop_sync":
-            if "shop_expanded" not in p:
-                self.shop_expanded = True
+            # Restocking (including 人事部记录) changes slots, not the local
+            # drawer. An explicit shop_expanded flag was already applied above.
             if isinstance(p.get("shop_cards"), list):
                 self._apply_shop_list(p["shop_cards"], replace=bool(p.get("replace", True)))
 
@@ -820,6 +821,7 @@ class PacketFastController:
         self._held_shop_actions: dict[int, tuple[int, int | None]] = {}
         self._viewport_synced_round: int | None = None
         self._receipt_context: Any = None
+        self._shop_input_blocked = False
         self._last_probe_cancel_btn: tuple[int, int] | None = None
         self._win32_bench_frame: tuple[float, Any] | None = None
         # AlphaArk 终局站位每回合对每个已尝试过的棋盘只规划一次，防止外层暂停/等待循环
@@ -1968,7 +1970,7 @@ class PacketFastController:
             eq_slots = sorted(self.state.equip_bag.keys())
             if eq_slots and geo is not None:
                 pt = geo.equip_slot_point(eq_slots[0], w, h, shop_expanded=bool(st.shop_expanded))
-                drop = geo.sell_drop_zone(w, h)
+                drop = geo.sell_drop_zone(w, h, self._actor_scale())
                 self.actor.drag_with_hold(pt, drop, label=f"售出装备#{eq_slots[0]}")
                 return PendingReceipt(self.state, "sell_equip", slot=eq_slots[0])
             return None
@@ -2279,7 +2281,7 @@ class PacketFastController:
         max_deploys: int = 8,
         stop_event: threading.Event | None = None,
         on_status: Callable[[str], None] | None = None,
-    ) -> tuple[LiveScreenState, bool]:
+    ) -> tuple[LiveScreenState, bool | None]:
         """ONNX / 规则引擎采购结束后，基于 plan_board_deployment 执行整备区干员部署；若目标格被可挪动干员占据则先让格到空位。"""
         if dry_run or self.actor is None or self.brain is None or not hasattr(self.brain, "plan_board_deployment"):
             return st, True
@@ -2380,7 +2382,8 @@ class PacketFastController:
                 )
                 yield_label = f"让格挪位 {blk_name} {cell}->{buf_cell} {buf_dir}（为 {pu_name} 部署腾位）"
                 prev_seq_y = self.state.last_seq
-                self._sync_live_shop_expanded(st)
+                if not self._prepare_live_action_view(st, on_status=on_status, stop_event=stop_event):
+                    return st, None
                 self._execute_packet_board_reposition_gesture(
                     cell,
                     buf_cell,
@@ -2405,7 +2408,8 @@ class PacketFastController:
 
             prev_seq = self.state.last_seq
             facing = str(getattr(pu, "facing", "right") or "right")
-            self._sync_live_shop_expanded(st)
+            if not self._prepare_live_action_view(st, on_status=on_status, stop_event=stop_event):
+                return st, None
             receipt = self._deploy_packet_bench(cand_slot, col, row, facing, st, pu_name)
             self.trace.actions_executed += 1
             actions_log.append(f"部署 {pu_name}->({col},{row}) {facing}")
@@ -2434,9 +2438,16 @@ class PacketFastController:
             receipt.grip = (grip.x, grip.y)
         return receipt
 
+    def _requires_live_camera(self) -> bool:
+        # OCR inspection is optional. A real touch still needs a readable HUD.
+        return self._receipt_context is not None or (
+            isinstance(self.actor, NativeMaaActions) and not self.actor.dry_run
+        )
+
     def _probe_live_frame_ui(self) -> tuple[bool | None, bool | None]:
         """单次零 OCR 毫秒级截屏采样，同时返回 `(商店抽屉是否展开, 左侧详情面板是否打开)`。"""
         self._last_probe_cancel_btn = None
+        self._shop_input_blocked = False
         self._win32_bench_frame = None
         actor = self.actor
         owner = self.owner
@@ -2460,6 +2471,12 @@ class PacketFastController:
             detail_open: bool | None = None
             if hasattr(vis, "has_detail_panel"):
                 detail_open = bool(vis.has_detail_panel(img))
+            if self._requires_live_camera():
+                self._shop_input_blocked = bool(
+                    detail_open or img.shape[:2] != (actor.h, actor.w)
+                    or not vis.has_ready_button_fast(img, k_val)
+                    or (not self.state.in_promo_pick and vis._has_free_pick_prices(img))
+                )
             if detail_open and hasattr(vis, "find_facing_cancel_button_fast"):
                 c_pt = vis.find_facing_cancel_button_fast(img)
                 if c_pt is not None:
@@ -2499,7 +2516,21 @@ class PacketFastController:
     def _probe_live_shop_expanded(self) -> bool | None:
         """通过实机控制器做一次零 OCR 毫秒级像素采样，判断商店抽屉当前是否真的展开。"""
         shop_exp, _detail_open = self._probe_live_frame_ui()
-        return shop_exp
+        return None if self._shop_input_blocked else shop_exp
+
+    def _wait_for_live_drawer(self, expanded: bool, stop_event: threading.Event | None) -> bool:
+        def sample():
+            if self._retry_interrupted(stop_event):
+                return None
+            return self._probe_live_shop_expanded()
+
+        def wait():
+            if stop_event is not None:
+                stop_event.wait(.09)
+            else:
+                time.sleep(.09)
+
+        return wait_for_drawer(sample, wait, expanded=expanded)
 
     def _dismiss_live_detail_if_open(
         self,
@@ -2559,72 +2590,103 @@ class PacketFastController:
         st: LiveScreenState,
         *,
         on_status: Callable[[str], None] | None = None,
-        reason: str = "",
+        stop_event: threading.Event | None = None,
     ) -> bool:
-        """
-        当装备格正下方整备席被高个干员立绘遮挡（展开态 `bench_slot = eq_slot + 4` 重叠）或穿装重试时，
-        先收起商店将整备席下移 107px@720p，露出完全无遮挡、无切镜跳变的收起态装备栏。
-        """
+        """Close once per open drawer. Never choose a drag origin from the requested state."""
+        if self._retry_interrupted(stop_event):
+            return False
         expanded = self._probe_live_shop_expanded()
         if expanded is None:
-            return False
+            # An offline actor without a frame provider has no drawer to operate.
+            return not self._requires_live_camera()
+        st.shop_expanded = self.state.shop_expanded = expanded
         if not expanded:
-            st.shop_expanded = False
-            self.state.shop_expanded = False
+            return True
+        if self._retry_interrupted(stop_event):
             return False
-        if on_status is not None:
-            tag = f"（{reason}）" if reason else ""
-            on_status(f"[抓包收起商店] 先收起商店露出无遮挡装备栏{tag}...")
-        if self.actor is not None:
-            try:
-                if hasattr(self.actor, "ensure_shop_closed"):
-                    self.actor.ensure_shop_closed(True)
-                    time.sleep(0.12)
-                else:
-                    geo = getattr(self.owner, "geo", None) if self.owner is not None else getattr(self.actor, "geo", None)
-                    if geo is not None and hasattr(geo, "open_or_close_shop_btn") and hasattr(self.actor, "click"):
-                        self.actor.click(
-                            geo.open_or_close_shop_btn(st.width, st.height, float(getattr(self.actor, "k", 1.0) or 1.0)),
-                            "收起商店",
-                        )
-                        time.sleep(0.45)
-            except (AutoInputStopped, InputChannelError):
-                raise
-            except Exception:
-                pass
-        st.shop_expanded = False
-        self.state.shop_expanded = False
+        if on_status:
+            on_status("[抓包收起商店] 拖动前收起商店，确认镜头稳定后再操作")
+        if hasattr(self.actor, "ensure_shop_closed"):
+            self.actor.ensure_shop_closed(True)
+        else:
+            geo = getattr(self.owner, "geo", None) or getattr(self.actor, "geo", None)
+            if not hasattr(self.actor, "click") or not hasattr(geo, "open_or_close_shop_btn"):
+                return not self._requires_live_camera()
+            self.actor.click(geo.open_or_close_shop_btn(st.width, st.height, self._actor_scale()), "收起商店")
+            time.sleep(.42)
+
+        if not self._wait_for_live_drawer(False, stop_event):
+            if on_status:
+                on_status("[抓包商店] 未确认收起，先重新识别，本次未拖动")
+            return False
+        st.shop_expanded = self.state.shop_expanded = False
+        self._win32_bench_frame = None
         return True
 
-    def _prepare_live_equip_view(
-        self,
-        st: LiveScreenState,
-        eq_slot: int | None,
-        *,
-        force_collapse: bool = False,
+    def _prepare_live_action_view(
+        self, st: LiveScreenState, *,
         on_status: Callable[[str], None] | None = None,
-    ) -> None:
-        """穿戴装备前先清理详情镜头偏移；若下方对应整备格（eq_slot + 4）有干员遮挡或强制收起，则先收起商店。"""
-        self._dismiss_live_detail_if_open(st, on_status=on_status)
-        geo = getattr(self.owner, "geo", None) if self.owner is not None else getattr(self.actor, "geo", None)
-        mirrored = bool(
-            geo is not None
-            and hasattr(geo, "board_mirrored")
-            and geo.board_mirrored(int(st.width), int(st.height))
-        )
-        occluded_slot: int | None = None
-        if eq_slot is not None and 0 <= int(eq_slot) <= 4:
-            occluded_slot = (5 - int(eq_slot)) if mirrored else (int(eq_slot) + 4)
-        occluded_bench = occluded_slot is not None and occluded_slot in self.state.bench_units
-        if force_collapse or occluded_bench:
-            reason = (
-                "穿装重试避让整备遮挡"
-                if force_collapse
-                else f"整备#{occluded_slot}立绘重叠装备格#{int(eq_slot)}"
+        stop_event: threading.Event | None = None,
+        retry: bool = False,
+        shop: bool = False,
+    ) -> bool:
+        """Choose the actual camera before acting. Discard plans invalidated during a toggle."""
+        if self._retry_interrupted(stop_event):
+            return False
+        if self.state.in_promo_pick != bool(getattr(st, "in_promo_pick", False)):
+            return False
+        if shop and self.state.in_promo_pick:
+            # Only card selection needs the open drawer. A model-authorized
+            # sale to free a bench slot still uses the normal drag camera.
+            return self._ensure_live_shop_open_if_needed(
+                st, on_status=on_status, stop_event=stop_event,
+            ) is not None
+
+        def snapshot():
+            s = self.state
+            # The slot count changes card coordinates even if every name is
+            # unchanged. Keep the local drawer state out of this comparison.
+            return (
+                s.match_epoch, s.round_num, s.is_rest_phase, s.is_battle, s.is_ready,
+                s.in_promo_pick, s.money, s.level, s.shop_capacity, s.shop_cards,
+                s.refresh_cost, s.free_refreshes, s.upgrade_cost, s.frozen,
+                s.roster_known, s.hand_full, s.deploy_cap, s.remaining_deploy,
+                s.bench_units, s.board_units, s.equip_bag, s.summon_board_cells,
             )
-            self._ensure_live_shop_closed_if_needed(st, on_status=on_status, reason=reason)
+
+        # A retry already has an outstanding receipt. Its caller polls for late
+        # acknowledgements immediately after the drawer settles and before re-sending.
+        poll = self._requires_live_camera() and not retry
+        before = deepcopy(snapshot()) if poll else None
+
+        def current():
+            if self._retry_interrupted(stop_event):
+                return False
+            if not poll:
+                return True
+            for event in self.source.poll_events(timeout=0.0):
+                if event.seq > self.state.last_seq:
+                    self._consume_events([event])
+            if self._check_source_unreadable() is not None:
+                return False
+            if (snapshot() != before or self.state.round_num != getattr(st, "round_num", self.state.round_num)
+                    or not (self.state.is_rest_phase or self.state.in_promo_pick)
+                    or self.state.is_battle or self.state.is_ready):
+                if on_status:
+                    on_status("[抓包商店] 回合、候选或阵容已变，放弃原操作并重新决策")
+                return False
+            return True
+
+        if not current():
+            return False
+        if shop:
+            if self._ensure_live_shop_open_if_needed(st, on_status=on_status, stop_event=stop_event) is None:
+                return False
         else:
-            self._sync_live_shop_expanded(st)
+            self._dismiss_live_detail_if_open(st, on_status=on_status)
+            if not self._ensure_live_shop_closed_if_needed(st, on_status=on_status, stop_event=stop_event):
+                return False
+        return current()
 
     def _prepare_live_offer(
         self, st: LiveScreenState, *, stop_event: threading.Event | None,
@@ -2734,25 +2796,18 @@ class PacketFastController:
         self._dismiss_live_detail_if_open(st, on_status=on_status)
         expanded = self._probe_live_shop_expanded()
         if expanded is None:
-            return False
+            return None if self._requires_live_camera() else False
         if not expanded:
+            if self._retry_interrupted(stop_event):
+                return None
             self._open_live_shop(on_status=on_status)
-            opened = self._probe_live_shop_expanded()
-            if self._receipt_context is not None:
-                # A delayed drawer can swallow the next refresh. Wait for two
-                # positive samples after opening instead of tapping it again.
-                for _ in range(5):
-                    if self._retry_interrupted(stop_event):
-                        return None
-                    time.sleep(.09)
-                    latest = self._probe_live_shop_expanded()
-                    if opened and latest:
-                        break
-                    opened = latest
-                else:
+            if self._requires_live_camera():
+                if not self._wait_for_live_drawer(True, stop_event):
                     if on_status:
                         on_status("[抓包商店] 展开动画尚未稳定，重新识别后再操作")
                     return None
+            else:
+                self._probe_live_shop_expanded()
         st.shop_expanded = self.state.shop_expanded = True
         self._refresh_shop_targets(st)
         if on_status is not None and previous_scale != self._actor_scale():
@@ -3232,12 +3287,6 @@ class PacketFastController:
                         pass
             elif on_status is not None:
                 on_status(f"[抓包复核] {action_label} 商店已重新展开，检查迟到的回执")
-            if live_state is not None and not is_shop_action:
-                if is_equip_action:
-                    self._prepare_live_equip_view(live_state, None, force_collapse=True, on_status=on_status)
-                else:
-                    self._dismiss_live_detail_if_open(live_state, on_status=on_status)
-                    self._sync_live_shop_expanded(live_state)
             # 先再刷一次抓包流，避免回执只是晚到 0.2s 导致误重复点击
             if self._wait_for_ack_or_delta(prev_seq, receipt, stop_event=stop_event, timeout=0.0):
                 return True, False
@@ -3260,11 +3309,20 @@ class PacketFastController:
                     return True, False
                 if reviewed is False:
                     break
-                # Both endpoint checks and the final frame of the name check were expanded.
-                # The retry closure reads this flag to choose drag coordinates.
-                if live_state is not None:
-                    live_state.shop_expanded = True
             if retry_fn is not None:
+                # OCR verifies positions with the drawer open. Re-establish the drag
+                # camera and check late receipts again before repeating a gesture.
+                if (live_state is not None and not is_shop_action and
+                        (is_equip_action or receipt.kind in ("layout", "bench", "sell", "equip", "sell_equip"))):
+                    prepared = self._prepare_live_action_view(
+                        live_state, on_status=on_status, stop_event=stop_event, retry=True,
+                    )
+                    if self._wait_for_ack_or_delta(prev_seq, receipt, stop_event=stop_event, timeout=0.0):
+                        return True, False
+                    if self._retry_interrupted(stop_event):
+                        return False, False
+                    if not prepared or not receipt.can_retry(self.state):
+                        break
                 retry_fn()
                 self.trace.actions_executed += 1
                 if on_status is not None:
@@ -3391,7 +3449,7 @@ class PacketFastController:
         pause_on_timeout: bool,
         stop_event: threading.Event | None,
         on_status: Callable[[str], None] | None,
-    ) -> tuple[LiveScreenState, bool, bool]:
+    ) -> tuple[LiveScreenState, bool | None, bool]:
         """
         AlphaArk 采购结束后的纯抓包终局摆位调优：
         调用 `brain.layout(seat)` 计算最优站位与朝向，使用棋盘拖拽+定朝向执行换位/转向，
@@ -3570,8 +3628,8 @@ class PacketFastController:
                 )
 
             prev_seq = self.state.last_seq
-            self._dismiss_live_detail_if_open(st, on_status=on_status)
-            self._sync_live_shop_expanded(st)
+            if not self._prepare_live_action_view(st, on_status=on_status, stop_event=stop_event):
+                return st, None, False
             if on_status is not None:
                 on_status(f"[抓包动作] R{st.round_num} {move_label}")
             _do_reposition()
@@ -3616,7 +3674,7 @@ class PacketFastController:
         pause_on_timeout: bool = True,
         stop_event: threading.Event | None = None,
         on_status: Callable[[str], None] | None = None,
-    ) -> tuple[LiveScreenState, bool, bool]:
+    ) -> tuple[LiveScreenState, bool | None, bool]:
         """
         ONNX / 规则引擎首领回合（R14–R15）纯抓包全员前压换位：
         复用 `select_next_board_reposition_move` 中转空位破环，优先使用协议回执确认。
@@ -3789,8 +3847,8 @@ class PacketFastController:
                 )
 
             prev_seq = self.state.last_seq
-            self._dismiss_live_detail_if_open(st, on_status=on_status)
-            self._sync_live_shop_expanded(st)
+            if not self._prepare_live_action_view(st, on_status=on_status, stop_event=stop_event):
+                return st, None, False
             if on_status is not None:
                 on_status(f"[抓包动作] R{st.round_num} {move_label}")
             _do_boss_reposition()
@@ -4126,24 +4184,12 @@ class PacketFastController:
                 else:
                     is_shop_action = c_kind in ("buy", "offer", "refresh", "level", "upgrade", "freeze")
                     is_equip_action = c_kind == "equip"
-                    if not dry_run:
-                        if is_shop_action:
-                            opened = self._ensure_live_shop_open_if_needed(
-                                st, on_status=on_status, stop_event=stop_event,
-                            )
-                            if opened is None:
-                                observe_aborted = True
-                                break
-                        elif is_equip_action:
-                            raw_c = getattr(choice, "raw", {}) or {}
-                            eq_ident_c = self._resolve_alphaark_seat_identity(seat, raw_c.get("item")) or {}
-                            eq_slot_hint = getattr(choice, "slot", None)
-                            if eq_slot_hint is None:
-                                eq_slot_hint = eq_ident_c.get("slot") if eq_ident_c.get("slot") is not None else raw_c.get("slot")
-                            self._prepare_live_equip_view(st, eq_slot_hint, on_status=on_status)
-                        elif c_kind in ("field", "deploy", "sell", "bench"):
-                            self._dismiss_live_detail_if_open(st, on_status=on_status)
-                            self._sync_live_shop_expanded(st)
+                    if not dry_run and (is_shop_action or c_kind in ("equip", "field", "deploy", "sell", "bench")):
+                        if not self._prepare_live_action_view(
+                            st, on_status=on_status, stop_event=stop_event, shop=is_shop_action,
+                        ):
+                            observe_aborted = True
+                            break
                     if on_status is not None and not dry_run:
                         on_status(f"[抓包动作] R{st.round_num} {action_label}")
                     executed, receipt = self._execute_alphaark_choice(choice, st, seat, dry_run=dry_run)
@@ -4177,20 +4223,11 @@ class PacketFastController:
                         or int(act) in (ACT_UPGRADE, ACT_REFRESH, ACT_FREEZE)
                     )
                     is_equip_action = int(act) in (ACT_EQUIP_DPS, ACT_EQUIP_TANK, ACT_SELL_EQUIP)
-                    if not dry_run:
-                        if is_shop_action:
-                            opened = self._ensure_live_shop_open_if_needed(
-                                st, on_status=on_status, stop_event=stop_event,
-                            )
-                            if opened is None:
-                                observe_aborted = True
-                                break
-                        elif is_equip_action:
-                            eq_slots_o = sorted(self.state.equip_bag.keys())
-                            self._prepare_live_equip_view(st, eq_slots_o[0] if eq_slots_o else None, on_status=on_status)
-                        else:
-                            self._dismiss_live_detail_if_open(st, on_status=on_status)
-                            self._sync_live_shop_expanded(st)
+                    if not dry_run and not self._prepare_live_action_view(
+                        st, on_status=on_status, stop_event=stop_event, shop=is_shop_action,
+                    ):
+                        observe_aborted = True
+                        break
                     if on_status is not None and not dry_run:
                         on_status(f"[抓包动作] R{st.round_num} {action_label}")
                     receipt = self._execute_onnx_action(int(act), st, dry_run=dry_run)
@@ -4314,7 +4351,9 @@ class PacketFastController:
                 stop_event=stop_event,
                 on_status=on_status,
             )
-            if not repo_ok:
+            if repo_ok is None:
+                observe_aborted = True
+            elif not repo_ok:
                 is_unsupported = self.trace.degraded_reason == _UNSUPPORTED_VERSION_REASON_CODE
                 return {
                     "ok": False if is_unsupported else bool(repo_paused),
@@ -4331,6 +4370,7 @@ class PacketFastController:
         if (
             not ready_only
             and not self.trace.degraded_reason
+            and not observe_aborted
             and not dry_run
             and self.brain is not None
             and not getattr(self.brain, "is_alphaark", False)
@@ -4338,7 +4378,9 @@ class PacketFastController:
             st, deploy_ok = self._deploy_onnx_board_packet_fast(
                 st, actions_log, dry_run=dry_run, stop_event=stop_event, on_status=on_status,
             )
-            if not deploy_ok:
+            if deploy_ok is None:
+                observe_aborted = True
+            elif not deploy_ok:
                 return {
                     "ok": False,
                     "degraded": True,
@@ -4348,7 +4390,7 @@ class PacketFastController:
                     "packet_status": asdict(self.source.status()),
                     "trace": asdict(self.trace),
                 }
-            if int(st.round_num or 0) in (14, 15):
+            if not observe_aborted and int(st.round_num or 0) in (14, 15):
                 st, boss_ok, boss_paused = self._reposition_onnx_board_packet_fast(
                     st,
                     actions_log,
@@ -4358,7 +4400,9 @@ class PacketFastController:
                     stop_event=stop_event,
                     on_status=on_status,
                 )
-                if not boss_ok:
+                if boss_ok is None:
+                    observe_aborted = True
+                elif not boss_ok:
                     return {
                         "ok": bool(boss_paused),
                         "paused": bool(boss_paused),
@@ -5056,7 +5100,7 @@ class BackgroundPacketBridge:
 
             eff_actor = actor
             if eff_actor is None and controller is not None and self.owner is not None:
-                from .actions import ActionTimings, COOP_ACTION_TIMINGS, NativeMaaActions
+                from .actions import ActionTimings, COOP_ACTION_TIMINGS
                 from .coop_support import PLAY_MODE_COOP, normalize_play_mode
 
                 w, h = self.pf.state.width, self.pf.state.height

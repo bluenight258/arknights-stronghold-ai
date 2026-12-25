@@ -3940,7 +3940,8 @@ def test_alphaark_observe_succeeds_after_equip_collapses_shop_and_aborted_observ
         "recall:5,2->b9:exp=False",
         "open_shop",
         "buy:5:exp=True",
-        "repo:3,1->2,1:down:exp=True",
+        "close_shop",
+        "repo:3,1->2,1:down:exp=False",
         "ready",
     ], f"收起穿装->撤回->自动展开买卡->终局换位->就绪链路应全程畅通，实际={ops}"
 

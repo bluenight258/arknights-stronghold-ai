@@ -4726,18 +4726,25 @@ class StrongholdVision:
         in_shop_only: bool = True,
         controls_only: bool = False,
         with_refresh_cost: bool = False,
+        preserve_camera: bool = False,
     ) -> LiveScreenState:
         """controls_only 跳过经济和商品详情，保留商店条晋升判断。叠加 read_shop=False 时仅核验阶段。"""
         img = _normalize_bgr_uint8(image)
         if img is None:
             return LiveScreenState(width=0, height=0, theme=theme or "terminal")
         h, w = img.shape[:2]
-        vx, vy, vw, vh = self.geo.update_viewport_from_image(img, k=k)
+        # A closed drawer or transient drag frame cannot calibrate the expanded
+        # boss layout. Keep the mirror and hand offset from the last stable view.
+        if preserve_camera:
+            vx, vy, vw, vh = self.geo.resolve_viewport(w, h)
+        else:
+            vx, vy, vw, vh = self.geo.update_viewport_from_image(img, k=k)
         classic_k = classic_shop.panel_scale(img, self.geo) if theme in (None, "terminal") else None
         if classic_k and classic_k != k:
             k = classic_k
             # Re-evaluate the bench in the same coordinate system as the shop.
-            vx, vy, vw, vh = self.geo.update_viewport_from_image(img, k=k)
+            if not preserve_camera:
+                vx, vy, vw, vh = self.geo.update_viewport_from_image(img, k=k)
         eff_theme = theme or ("terminal" if classic_k else self.detect_shop_theme(img))
         st = LiveScreenState(width=w, height=h, theme=eff_theme, classic_ui_scale=classic_k)
 

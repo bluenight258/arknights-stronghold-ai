@@ -11,11 +11,13 @@ from agent.onnx_brain import ACT_BUY_START, ACT_END_TURTLE, ACT_EQUIP_DPS
 from agent.vision import DetailPanelReading, ShopSlotReading
 from env import EquipInst, UnitInst
 from recruitment import TARGET_ITEMS, first_covenant
-from test_live_guards import CFG, game, screen
+from test_live_guards import CFG, game, screen, simulate_drag_drawer
 
 
 @pytest.fixture(autouse=True)
-def _no_wait(monkeypatch):
+def _offline_drag_view(monkeypatch, game):
+    ctrl, _, device = game
+    simulate_drag_drawer(ctrl, device)
     monkeypatch.setattr("agent.main.time.sleep", lambda _: None)
 
 
@@ -511,11 +513,12 @@ def test_full_bag_prebuy_using_recruitment_aborts_stale_purchase_and_rescans(gam
     ctrl.execute_rest_turn(object(), device, {**CFG, "auto_ready": False, "max_actions_per_round": 2})
 
     purchase_cls.assert_not_called()
-    assert not device.clicks
+    toggle = ctrl.geo.open_or_close_shop_btn(1280, 720)
     assert len(device.swipes) >= 1
+    assert device.clicks == [(toggle.x, toggle.y)] * (2 * len(device.swipes))
     # 第一笔拖动为腾位消耗格#4的「人事部记录」至(2,2)，并且 Step 02 重新读取了屏幕
-    expected_origin = ctrl.geo.equip_slot_point(4, 1280, 720, shop_expanded=True)
-    expected_target = ctrl.geo.deploy_drag_target(2, 2, 1280, 720, shop_expanded=True)
+    expected_origin = ctrl.geo.equip_slot_point(4, 1280, 720, shop_expanded=False)
+    expected_target = ctrl.geo.deploy_drag_target(2, 2, 1280, 720, shop_expanded=False)
     assert device.swipes[0][:4] == (expected_origin.x, expected_origin.y, expected_target.x, expected_target.y)
     assert 4 not in ctrl._inspected_equip_cache
     assert brain.predict_action.call_count == 2

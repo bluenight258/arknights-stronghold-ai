@@ -33,6 +33,7 @@ if str(_PROJECT_DIR) not in sys.path:
 
 from agent.actions import AutoInputStopped as _AutoInputStopped
 from agent.actions import COOP_ACTION_TIMINGS, InputChannelError, NativeMaaActions
+from agent.drag_shop import OcrDragShop
 from agent.board_swap import select_next_board_reposition_move
 from agent.runtime import (
     DEFAULT_FORCE_CONTINUE, control_lock, control_preferences, debug_dir as runtime_debug_dir,
@@ -14279,6 +14280,8 @@ class StrongholdAgentController:
                 actor.k = ui_scale = state.classic_ui_scale
                 if alpha is not None:
                     alpha.k = ui_scale
+            if context is not None and not dry_run:
+                actor.drag_view = OcrDragShop(self, context, state)
             return state, frame
 
         def _handoff_pending() -> bool:

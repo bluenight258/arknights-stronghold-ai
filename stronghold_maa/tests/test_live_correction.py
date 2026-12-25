@@ -10,7 +10,7 @@ from agent.geometry import PixelPoint
 from agent.main import _AutoInputStopped
 from agent.onnx_brain import ACT_EQUIP_DPS, ACT_END_TURTLE
 from agent.vision import DetailPanelReading, OcrBox
-from test_live_guards import CFG, _board_image, _landing_scene, game, screen
+from test_live_guards import CFG, _board_image, _landing_scene, game, screen, simulate_drag_drawer
 
 
 AUTO = {**CFG, "auto_recover": True}
@@ -261,6 +261,7 @@ def test_no_blind_drag_from_unidentified_slot(game, issue):
 @pytest.mark.parametrize("result", ["kept", "shield", "consumed", "unknown"])
 def test_equip_action_does_not_spend_shadow_item_without_receipt(game, result):
     ctrl, device, _ = _equip_case(game)
+    simulate_drag_drawer(ctrl, device)
     _, brain, _ = game
     ctrl._last_turn_round = 4
     ctrl._auto_equip_remaining = Mock(return_value=0)
@@ -278,6 +279,10 @@ def test_equip_action_does_not_spend_shadow_item_without_receipt(game, result):
     ctrl._consume_equipped_slot = Mock()
     ctrl.execute_rest_turn(object(), device, {**CFG, "auto_ready": False, "max_actions_per_round": 2})
     assert len(device.swipes) == int(result != "unknown")
+    if device.swipes:
+        origin = ctrl.geo.equip_slot_point(3, 1280, 720, shop_expanded=False)
+        assert device.swipes[0][:2] == (origin.x, origin.y)
+        assert len(device.clicks) == 2
     assert ctrl._consume_equipped_slot.call_count == int(result == "consumed")
     assert ctrl._record_cell_equipped.call_count == int(result == "consumed")
     assert ctrl._sync_shadow_equip_to_board.call_count == int(result == "consumed")
