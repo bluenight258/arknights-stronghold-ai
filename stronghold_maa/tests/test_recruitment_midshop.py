@@ -11,11 +11,13 @@ from agent.onnx_brain import ACT_BUY_START, ACT_END_TURTLE
 from agent.vision import DetailPanelReading, EquipSlotReading, ShopSlotReading
 from env import EquipInst, UnitInst
 from recruitment import TARGET_ITEMS
-from test_live_guards import CFG, game, screen
+from test_live_guards import CFG, game, screen, simulate_drag_drawer
 
 
 @pytest.fixture(autouse=True)
-def _no_wait(monkeypatch):
+def _offline_drag_view(monkeypatch, game):
+    ctrl, _, device = game
+    simulate_drag_drawer(ctrl, device)
     monkeypatch.setattr("agent.main.time.sleep", lambda _: None)
 
 
@@ -195,8 +197,8 @@ def test_midshop_bought_recruitment_used_immediately_and_rescans_new_shop(game, 
     # 定向检索在采购中已立即拖给专注阵营干员(2,2)，没有顺带穿格#3的坚守盾牌
     assert calls_args[0] == (4, item_name)
     assert len(device.swipes) == 1
-    expected_origin = ctrl.geo.equip_slot_point(4, 1280, 720, shop_expanded=True)
-    expected_target = ctrl.geo.deploy_drag_target(2, 2, 1280, 720, shop_expanded=True)
+    expected_origin = ctrl.geo.equip_slot_point(4, 1280, 720, shop_expanded=False)
+    expected_target = ctrl.geo.deploy_drag_target(2, 2, 1280, 720, shop_expanded=False)
     assert device.swipes[0][:4] == (expected_origin.x, expected_origin.y, expected_target.x, expected_target.y)
     assert 4 not in ctrl._inspected_equip_cache
     assert ctrl._inspected_equip_cache[3].name == "坚守盾牌"
@@ -256,8 +258,8 @@ def test_midshop_merged_elite_communicator_used_immediately_on_unique_slot(game,
 
     assert commits == [("简易通讯机", 2)]
     assert len(device.swipes) == 1
-    expected_origin = ctrl.geo.equip_slot_point(2, 1280, 720, shop_expanded=True)
-    expected_target = ctrl.geo.deploy_drag_target(2, 2, 1280, 720, shop_expanded=True)
+    expected_origin = ctrl.geo.equip_slot_point(2, 1280, 720, shop_expanded=False)
+    expected_target = ctrl.geo.deploy_drag_target(2, 2, 1280, 720, shop_expanded=False)
     assert device.swipes[0][:4] == (expected_origin.x, expected_origin.y, expected_target.x, expected_target.y)
     assert 2 not in ctrl._inspected_equip_cache
     assert brain.env.equip_bag == []

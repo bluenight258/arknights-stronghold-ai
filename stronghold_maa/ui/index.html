@@ -205,6 +205,11 @@
             <small id="repeatHint" title="自动选策优先沿用上局实选。手选、锁定与联机自定义顺位优先。">优先沿用上局策略</small>
             <input type="checkbox" role="switch" id="chkAutoNext" name="auto_next" data-field="auto_next" checked aria-label="自动连打" aria-describedby="repeatHint" onchange="syncControls()" />
           </label>
+          <label class="repeat-row badge-farm-row" for="chkFarmBadges" title="开启时同时打开自动连打和识图选策。每局复查角标，彩标换下一项，金标和无标继续刷。">
+            <span><i data-icon="medal"></i>自动刷角标</span>
+            <small id="badgeFarmHint">彩标跳过，金标继续</small>
+            <input type="checkbox" role="switch" id="chkFarmBadges" name="farm_badges" data-field="farm_badges" aria-label="自动刷角标" aria-describedby="badgeFarmHint" onchange="onFarmBadgesChange()" />
+          </label>
           <div class="action-bar">
             <button id="btnStart" data-endpoint="/api/start" class="btn btn-primary" onclick="startTask()" disabled><i data-icon="play"></i><span id="startLabel">开始自检</span></button>
             <button id="btnStop" class="btn btn-danger" onclick="stopTask()" disabled><i data-icon="stop"></i>停止</button>

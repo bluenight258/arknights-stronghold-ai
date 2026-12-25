@@ -3940,7 +3940,8 @@ def test_alphaark_observe_succeeds_after_equip_collapses_shop_and_aborted_observ
         "recall:5,2->b9:exp=False",
         "open_shop",
         "buy:5:exp=True",
-        "repo:3,1->2,1:down:exp=True",
+        "close_shop",
+        "repo:3,1->2,1:down:exp=False",
         "ready",
     ], f"收起穿装->撤回->自动展开买卡->终局换位->就绪链路应全程畅通，实际={ops}"
 
@@ -6262,6 +6263,930 @@ def test_stop_request_edge_unopened_close_direct_close_rc_and_elevate_cancel(tmp
     assert st_u.state == "permission_denied_admin_required" and st_u.fallback_recommended is True
     assert "UAC" in st_u.last_error
     src_u.close()
+
+
+def test_decision_state_machine_and_mode_auto_sync(tmp_path: Path) -> None:
+    """校验 PacketMatchState 决策池状态机（激活/中途306保活/332更新/331静默/code=3清空/300跨局保mode_id与my_seat）及 mode_id 自动同步。"""
+    owner = _make_controller(tmp_path)
+    logs: list[str] = []
+    src = _ScriptedPacketSource([])
+    pfc = PacketFastController(src, owner=owner, on_status=logs.append)
+
+    # 1) s2c:300 联机开局：reset_for_new_match 后同帧 mode_id / my_seat 不得被清空，并自动切换 owner.set_play_mode("coop")
+    ev_300_coop = PacketEvent(
+        seq=1,
+        ts=10.0,
+        kind="ban_sync",
+        payload={
+            "source_msg": 300,
+            "mode_id": "mode_multi_abyss",
+            "my_seat": 3,
+            "map_id": "m01",
+            "banned_core": ["乌萨斯"],
+        },
+    )
+    pfc._consume_events([ev_300_coop])
+    assert pfc.state.mode_id == "mode_multi_abyss"
+    assert pfc.state.my_seat == 3
+    assert pfc.state.is_coop_mode is True
+    assert owner._play_mode == "coop"
+    assert sum("抓包模式同步" in m and "联机模式" in m for m in logs) == 1
+
+    # 同局同 mode_id 重复到达与投影时去重不刷屏
+    pfc._consume_events(
+        [
+            PacketEvent(
+                seq=2,
+                ts=10.2,
+                kind="round_sync",
+                payload={"round_num": 2, "mode_id": "mode_multi_abyss", "my_seat": 3, "is_rest_phase": True},
+            )
+        ]
+    )
+    pfc.project_to_controller(phase="联机同步", save_snapshot=False, refresh_advisor=False)
+    assert sum("抓包模式同步" in m for m in logs) == 1
+
+    # 2) s2c:302 code=2 激活联机 6选1，初始轮到 Seat 2（非本机）
+    opts_6 = [
+        "enemyeffect_1",
+        "enemyeffect_2",
+        "enemyeffect_3_2",
+        "enemyeffect_3_2_e",
+        "enemyeffect_3_3",
+        "enemyeffect_3_3_e",
+    ]
+    pfc._consume_events(
+        [
+            PacketEvent(
+                seq=3,
+                ts=11.0,
+                kind="round_sync",
+                payload={
+                    "round_num": 3,
+                    "source_msg": 302,
+                    "code": 2,
+                    "is_decision_phase": True,
+                    "is_rest_phase": False,
+                    "decision_event_id": "bounty_r3",
+                    "decision_options": opts_6,
+                    "decision_picked": {},
+                    "decision_order": [2, 4, 3, 1],
+                    "decision_turn_seq": 0,
+                    "decision_current_seat": 2,
+                    "decision_turn_deadline_s": 1700000016,
+                    "decision_phase_deadline_s": 1700000064,
+                },
+            )
+        ]
+    )
+    assert pfc.state.decision_active is True
+    assert pfc.state.is_my_decision_turn is False
+    assert len(pfc.state.decision_available_options) == 6
+    seq_after_open = pfc.state.decision_seq
+
+    # 中途到达 s2c:306（携带 is_decision_phase=True 但无 decision_options）不得清空已激活决策池
+    pfc._consume_events(
+        [
+            PacketEvent(
+                seq=4,
+                ts=11.2,
+                kind="round_sync",
+                payload={"round_num": 3, "source_msg": 306, "is_decision_phase": True, "is_rest_phase": False, "money": 8},
+            )
+        ]
+    )
+    assert pfc.state.decision_active is True
+    assert len(pfc.state.decision_options) == 6
+    assert pfc.state.decision_seq == seq_after_open
+
+    # c2s:331 静默记录不破坏状态机；s2c:332 推进轮次并记录已选
+    pfc._consume_events([PacketEvent(seq=5, ts=11.4, kind="decision_submit", payload={"opt_idx": 1, "source_msg": 331})])
+    assert pfc.state.decision_active is True
+    pfc._consume_events(
+        [
+            PacketEvent(
+                seq=6,
+                ts=11.5,
+                kind="decision_pick",
+                payload={
+                    "seat": 2,
+                    "opt_idx": 0,
+                    "turn_seq": 1,
+                    "decision_current_seat": 4,
+                    "decision_completed": False,
+                    "source_msg": 332,
+                },
+            ),
+            PacketEvent(
+                seq=7,
+                ts=11.6,
+                kind="decision_pick",
+                payload={
+                    "seat": 4,
+                    "opt_idx": 4,
+                    "turn_seq": 2,
+                    "decision_current_seat": 3,
+                    "decision_completed": False,
+                    "source_msg": 332,
+                },
+            ),
+        ]
+    )
+    assert pfc.state.is_my_decision_turn is True
+    assert [idx for idx, _ in pfc.state.decision_available_options] == [1, 2, 3, 5]
+
+    # s2c:302 code=3 清空决策池
+    pfc._consume_events(
+        [
+            PacketEvent(
+                seq=8,
+                ts=12.0,
+                kind="round_sync",
+                payload={"round_num": 3, "source_msg": 302, "code": 3, "is_decision_phase": False, "is_rest_phase": True},
+            )
+        ]
+    )
+    assert pfc.state.decision_active is False
+    assert pfc.state.decision_options == []
+
+    # 新局 s2c:300 切为单人模式，自动同步为 solo 且同帧保留 mode_id / my_seat
+    pfc._consume_events(
+        [
+            PacketEvent(
+                seq=9,
+                ts=20.0,
+                kind="ban_sync",
+                payload={"source_msg": 300, "mode_id": "mode_single_normal", "my_seat": 1, "map_id": "m02"},
+            )
+        ]
+    )
+    assert pfc.state.mode_id == "mode_single_normal"
+    assert pfc.state.my_seat == 1
+    assert pfc.state.is_coop_mode is False
+    assert owner._play_mode == "solo"
+    assert sum("抓包模式同步" in m and "单人模式" in m for m in logs) == 1
+
+
+def test_solo_3choice_packet_fast_geometry_fallback_and_s2c_332_ack(tmp_path: Path) -> None:
+    """单人 3选1 抓包直读：AlphaArk 官方 ID 排序 + OCR 未命中目标时回退正序坐标 + s2c:332 回执验真 + dry_run 零点击。"""
+    import numpy as np
+    from agent.alphaark_policy import AlphaArkBrain
+
+    class _CardStubRunner:
+        def __init__(self, ranked_idx: int) -> None:
+            self.ranked_idx = ranked_idx
+            self.card_queries: list[dict[str, Any]] = []
+
+        def request(self, op: str, payload: Any = None) -> dict[str, Any]:
+            if op == "status":
+                return {"ok": True, "engine": "stub"}
+            if op == "catalog":
+                return {"operators": ["慕斯", "折桠"], "items": ["维式重锤", "坚守盾牌"]}
+            if op == "card":
+                self.card_queries.append(dict(payload or {}))
+                n = len((payload or {}).get("cards") or ())
+                order = [self.ranked_idx] + [i for i in range(n) if i != self.ranked_idx]
+                return {"ranked": [{"kind": "card", "idx": i, "logit": float(10 - r)} for r, i in enumerate(order)]}
+            raise AssertionError(f"unexpected op {op}")
+
+    class _ClickActor(_DummyActor):
+        def __init__(self) -> None:
+            super().__init__()
+            self.clicks: list[tuple[int, int, str]] = []
+
+        def click(self, pt: Any, label: str = "") -> None:
+            self.clicks.append((int(pt.x), int(pt.y), label))
+
+    class _FakeJob:
+        succeeded = True
+
+        def __init__(self, frame: Any) -> None:
+            self._frame = frame
+
+        def wait(self) -> "_FakeJob":
+            return self
+
+        def get(self) -> Any:
+            return self._frame
+
+    class _FakeCtrl:
+        def __init__(self, frame: Any) -> None:
+            self._frame = frame
+
+        def post_screencap(self) -> _FakeJob:
+            return _FakeJob(self._frame)
+
+    frame = np.full((720, 1280, 3), 64, dtype=np.uint8)
+    owner = _make_controller(tmp_path)
+    runner = _CardStubRunner(ranked_idx=2)
+    brain = AlphaArkBrain(data_dir=owner.data_dir, runner=runner)
+    actor = _ClickActor()
+
+    ev_open = PacketEvent(
+        seq=1,
+        ts=1.0,
+        kind="round_sync",
+        payload={
+            "round_num": 4,
+            "money": 9,
+            "level": 3,
+            "hp": 22,
+            "map_id": "m01",
+            "mode_id": "mode_single_normal",
+            "my_seat": 1,
+            "is_decision_phase": True,
+            "is_rest_phase": False,
+            "decision_event_id": "bounty_solo_r4",
+            "decision_options": ["enemyeffect_1", "enemyeffect_2", "enemyeffect_3_2"],
+            "decision_picked": {},
+            "decision_order": [1],
+            "decision_turn_seq": 0,
+            "decision_current_seat": 1,
+            "units": [{"col": 2, "row": 1, "name": "慕斯", "elite": True, "facing": "right"}],
+        },
+    )
+    ev_ack = PacketEvent(
+        seq=2,
+        ts=1.2,
+        kind="decision_pick",
+        payload={
+            "seat": 1,
+            "opt_idx": 2,
+            "turn_seq": 1,
+            "decision_current_seat": None,
+            "decision_completed": True,
+            "source_msg": 332,
+        },
+    )
+    # dry_run 读入选项，实操开头和首次点击后均未收到回执，确认点击后才收到。
+    src = _ScriptedPacketSource([[ev_open], [], [], [ev_ack]])
+    pfc = PacketFastController(src, owner=owner, brain=brain, actor=actor, poll_interval_sec=0.01)
+
+    # 模拟 OCR 未命中目标卡但扫出了确认按钮，验证单人正序几何回退 solo_reward_card_point(2, 1280, 720)
+    owner.vision.locate_decision_card_by_meta = lambda *a, **kw: {  # type: ignore[method-assign]
+        "matched": None,
+        "all_matches": [],
+        "confirm_point": (640, 620),
+        "ocr_box_count": 3,
+    }
+
+    # 先验证 dry_run=True 零点击返回正确排序
+    dry_res = pfc.execute_reward_decision_packet_fast(None, _FakeCtrl(frame), {"dry_run": True})
+    assert dry_res["ok"] is True
+    assert dry_res["dry_run"] is True
+    assert dry_res["opt_idx"] == 2
+    assert actor.clicks == []
+    # 确认发给 AlphaArk 的状态携带真实棋盘（非空棋盘退化）
+    assert len(runner.card_queries[-1]["board"]) == 1
+    assert runner.card_queries[-1]["board"][0]["name"] == "慕斯"
+
+    # 实机执行：点击 solo_reward_card_point(2, 1280, 720) -> 点击确认 -> 等待 s2c:332 回执验真
+    res = pfc.execute_reward_decision_packet_fast(
+        None,
+        _FakeCtrl(frame),
+        {"dry_run": False, "decision_click_wait_sec": 0.01, "decision_ack_timeout_sec": 0.5},
+    )
+    assert res["ok"] is True
+    assert res["ack_confirmed"] is True
+    assert res["opt_idx"] == 2
+    assert res["layout"] == "solo_3"
+    expected_pt = owner.vision.solo_reward_card_point(2, 1280, 720)
+    assert actor.clicks[0][:2] == expected_pt
+    assert actor.clicks[1][:2] == (640, 620)
+    assert pfc.state.decision_active is False
+    assert owner._last_reward_info is not None
+    assert owner._last_reward_info["opt_idx"] == 2
+
+
+def test_coop_6choice_full_flow_bridge_nonblocking_ack_and_sample_dump(tmp_path: Path) -> None:
+    """联机 6选1 完整流：非本机等待 -> 队友抢 2 张 -> 轮到本机 -> AlphaArk 剩余 4 张排序 -> 首选未定位顺延次优 -> 后台并发消费 s2c:332 + 样本落盘。"""
+    import numpy as np
+    from agent.alphaark_policy import AlphaArkBrain
+    from agent.packet_fast import BackgroundPacketBridge
+
+    class _CoopCardRunner:
+        def request(self, op: str, payload: Any = None) -> dict[str, Any]:
+            if op == "status":
+                return {"ok": True, "engine": "stub"}
+            if op == "catalog":
+                return {"operators": ["慕斯"], "items": ["维式重锤"]}
+            if op == "card":
+                cards = list((payload or {}).get("cards") or ())
+                assert len(cards) == 4  # 6 张去掉队友已抢 2 张，仅剩 4 张送入模型
+                # 排序：位置 1（对应原 opt_idx=2）排第一，位置 3（对应原 opt_idx=5）排第二
+                order = [1, 3, 0, 2]
+                return {"ranked": [{"kind": "card", "idx": i, "logit": float(5 - r)} for r, i in enumerate(order)]}
+            raise AssertionError(f"unexpected op {op}")
+
+    class _DynamicSource(PacketSource):
+        source_kind = "replay_jsonl"
+
+        def __init__(self) -> None:
+            self._q: list[PacketEvent] = []
+            self._qlock = threading.Lock()
+            self._seen = 0
+
+        def push(self, *evs: PacketEvent) -> None:
+            with self._qlock:
+                self._q.extend(evs)
+
+        def poll_events(self, timeout: float = 0.0) -> list[PacketEvent]:
+            del timeout
+            with self._qlock:
+                if not self._q:
+                    return []
+                out = list(self._q)
+                self._q.clear()
+                self._seen += len(out)
+                return out
+
+        def is_eof(self) -> bool:
+            return False
+
+        def status(self) -> PacketIngestStatus:
+            return PacketIngestStatus(
+                state="active_plaintext",
+                source_kind=self.source_kind,
+                packets_seen=self._seen,
+                plaintext_events=self._seen,
+            )
+
+    class _FakeJob:
+        succeeded = True
+
+        def __init__(self, val: Any = None) -> None:
+            self._val = val
+
+        def wait(self) -> "_FakeJob":
+            return self
+
+        def get(self) -> Any:
+            return self._val
+
+    src = _DynamicSource()
+    owner = _make_controller(tmp_path)
+    brain = AlphaArkBrain(data_dir=owner.data_dir, runner=_CoopCardRunner())
+    status_logs: list[str] = []
+    bridge = BackgroundPacketBridge(
+        src,
+        owner=owner,
+        brain=brain,
+        poll_interval_sec=0.015,
+        on_status=status_logs.append,
+    )
+    owner._packet_bridge = bridge
+
+    frame = np.full((720, 1280, 3), 90, dtype=np.uint8)
+    clicks: list[tuple[int, int]] = []
+
+    class _CoopCtrl:
+        def post_screencap(self) -> _FakeJob:
+            return _FakeJob(frame)
+
+        def post_click(self, x: int, y: int) -> _FakeJob:
+            clicks.append((int(x), int(y)))
+            # 第二次点击（确认键）后由后台线程异步注入 s2c:332 回执，验证不锁死后台 _poll_loop
+            if len(clicks) == 2:
+                def _emit_ack() -> None:
+                    time.sleep(0.05)
+                    src.push(
+                        PacketEvent(
+                            seq=10,
+                            ts=20.0,
+                            kind="decision_pick",
+                            payload={
+                                "seat": 3,
+                                "opt_idx": 5,
+                                "turn_seq": 3,
+                                "decision_current_seat": 1,
+                                "decision_completed": False,
+                                "source_msg": 332,
+                            },
+                        )
+                    )
+
+                threading.Thread(target=_emit_ack, daemon=True).start()
+            return _FakeJob(True)
+
+    # 阻断 OCR 穿透断言
+    ocr_spies: list[str] = []
+    owner.vision.read_state = lambda *a, **kw: ocr_spies.append("read_state")  # type: ignore[method-assign]
+    owner.vision.read_reward_decision_screen = lambda *a, **kw: ocr_spies.append("read_reward")  # type: ignore[method-assign]
+
+    # 首选 opt_idx=2 极端未定位，仅次优 opt_idx=5 在画面命中 -> 自动顺延次优可定位卡
+    def _fake_locate(_ctx: Any, _img: Any, target_cards: list[dict[str, Any]], *, coop_mode: bool = False) -> dict[str, Any]:
+        assert coop_mode is True
+        assert [c["opt_idx"] for c in target_cards] == [2, 5, 1, 3]
+        hit5 = {
+            "opt_idx": 5,
+            "name": target_cards[1]["name"],
+            "tap_point": (820, 410),
+            "confidence": 0.96,
+            "match_mode": "exact",
+            "rank_index": 1,
+        }
+        return {"matched": hit5, "all_matches": [hit5], "confirm_point": (640, 640), "ocr_box_count": 8}
+
+    owner.vision.locate_decision_card_by_meta = _fake_locate  # type: ignore[method-assign]
+
+    bridge.start()
+    try:
+        opts_6 = [
+            "enemyeffect_1",
+            "enemyeffect_2",
+            "enemyeffect_3_2",
+            "enemyeffect_3_2_e",
+            "enemyeffect_3_3",
+            "enemyeffect_3_3_e",
+        ]
+        src.push(
+            PacketEvent(
+                seq=1,
+                ts=1.0,
+                kind="round_sync",
+                payload={
+                    "round_num": 5,
+                    "money": 10,
+                    "level": 3,
+                    "hp": 25,
+                    "map_id": "m01",
+                    "mode_id": "mode_multi_abyss",
+                    "my_seat": 3,
+                    "is_decision_phase": True,
+                    "is_rest_phase": False,
+                    "decision_event_id": "bounty_coop_r5",
+                    "decision_options": opts_6,
+                    "decision_picked": {},
+                    "decision_order": [2, 4, 3, 1],
+                    "decision_turn_seq": 0,
+                    "decision_current_seat": 2,
+                },
+            )
+        )
+        time.sleep(0.08)
+
+        # 非本机轮次：check_rest_phase 阻断 OCR 穿透，is_rest_turn_ready 返回 False，detect_reward_decision 返回 False
+        rest_hit, rest_detail = owner.check_rest_phase(None, frame)
+        assert rest_hit is False
+        assert rest_detail["source"] == "packet_fast_decision_active"
+        assert bridge.is_rest_turn_ready()[0] is False
+        det_wait, _ = owner.detect_reward_decision(None, frame)
+        assert det_wait is False
+        assert ocr_spies == []
+
+        # 队友 Seat 2 抢 opt 0，Seat 4 抢 opt 4 -> 轮到本机 Seat 3
+        src.push(
+            PacketEvent(
+                seq=2,
+                ts=2.0,
+                kind="decision_pick",
+                payload={"seat": 2, "opt_idx": 0, "turn_seq": 1, "decision_current_seat": 4, "source_msg": 332},
+            ),
+            PacketEvent(
+                seq=3,
+                ts=2.5,
+                kind="decision_pick",
+                payload={"seat": 4, "opt_idx": 4, "turn_seq": 2, "decision_current_seat": 3, "source_msg": 332},
+            ),
+        )
+        time.sleep(0.08)
+
+        det_ok, det_info = owner.detect_reward_decision(None, frame)
+        assert det_ok is True
+        assert det_info["source"] == "packet_fast"
+        assert det_info["option_count"] == 4
+        assert ocr_spies == []
+
+        res = owner.execute_pick_reward(
+            None,
+            _CoopCtrl(),
+            {"dry_run": False, "decision_click_wait_sec": 0.01, "decision_ack_timeout_sec": 1.2},
+        )
+        assert res["ok"] is True
+        assert res["ack_confirmed"] is True
+        assert res["opt_idx"] == 5
+        assert res["layout"] == "coop_6"
+        assert clicks == [(820, 410), (640, 640)]
+        assert any("联机选卡顺延" in m for m in status_logs)
+        assert owner._last_reward_info is not None and owner._last_reward_info["opt_idx"] == 5
+
+        # 核验联机 6选1 调试样本落盘（含 frame.png + decision_meta.json），且不重复保存
+        sample_root = tmp_path / "debug" / "coop_decision_samples"
+        sample_dirs = [p for p in sample_root.iterdir() if p.is_dir()]
+        assert len(sample_dirs) == 1
+        assert (sample_dirs[0] / "frame.png").is_file()
+        meta_json = json.loads((sample_dirs[0] / "decision_meta.json").read_text(encoding="utf-8"))
+        assert meta_json["decision_event_id"] == "bounty_coop_r5"
+        assert len(meta_json["decision_options"]) == 6
+    finally:
+        bridge.close()
+
+
+def test_solo_reward_uses_force_switch_at_inference_failure(tmp_path: Path) -> None:
+    from agent.alphaark_runtime import AlphaArkError
+
+    owner = _make_controller(tmp_path / "solo_force")
+    owner._write_manual_control({**owner.read_manual_control(), "force_continue": False})
+
+    class SlowBrain:
+        is_alphaark = True
+
+        def rank_reward_cards_from_proto(self, *args, **kwargs):
+            # The operator enabled forced continuation while waiting for the model.
+            owner._write_manual_control({**owner.read_manual_control(), "force_continue": True})
+            raise AlphaArkError("unsupported decision")
+
+    ev = PacketEvent(seq=1, ts=1.0, kind="round_sync", payload={
+        "round_num": 6, "map_id": "m01", "mode_id": "mode_single_normal", "my_seat": 1,
+        "is_decision_phase": True, "is_rest_phase": False, "decision_event_id": "skill_change_1",
+        "decision_options": ["aceffect_band_7", "band_bonus", "aceffect_band_13"],
+        "decision_picked": {}, "decision_order": [1], "decision_current_seat": 1,
+    })
+    pf = PacketFastController(_ScriptedPacketSource([[ev]]), owner=owner, brain=SlowBrain())
+    res = pf.execute_reward_decision_packet_fast(None, None, {"dry_run": True})
+    assert owner.read_manual_control()["force_continue"] is True
+    assert res["ok"] and res["fallback_used"] and not res.get("paused")
+    assert pf.trace.actions_executed == 0 and not owner.read_manual_control()["paused"]
+
+
+def test_skill_change_solo_pause_vs_coop_antitimeout_fallback(tmp_path: Path) -> None:
+    """单人 SKILL_CHANGE 严守安全暂停 vs 联机 SKILL_CHANGE 16 秒防超时自动走策略偏好兜底；并验证纯 OCR 路径一致策略。"""
+    import numpy as np
+    from agent.alphaark_policy import AlphaArkBrain
+    from agent.vision import RewardDecisionReading, RewardOptionReading
+
+    class _MinRunner:
+        def request(self, op: str, payload: Any = None) -> dict[str, Any]:
+            if op == "status":
+                return {"ok": True, "engine": "stub"}
+            if op == "catalog":
+                return {"operators": ["慕斯"], "items": ["维式重锤"]}
+            raise AssertionError(f"SKILL_CHANGE 不应透传 op={op}")
+
+    class _ClickActor(_DummyActor):
+        def __init__(self) -> None:
+            super().__init__()
+            self.clicks: list[tuple[int, int, str]] = []
+
+        def click(self, pt: Any, label: str = "") -> None:
+            self.clicks.append((int(pt.x), int(pt.y), label))
+
+    class _FakeJob:
+        succeeded = True
+
+        def __init__(self, val: Any) -> None:
+            self._val = val
+
+        def wait(self) -> "_FakeJob":
+            return self
+
+        def get(self) -> Any:
+            return self._val
+
+    frame = np.full((720, 1280, 3), 80, dtype=np.uint8)
+
+    class _FrameCtrl:
+        def post_screencap(self) -> _FakeJob:
+            return _FakeJob(frame)
+
+        def post_click(self, x: int, y: int) -> _FakeJob:
+            return _FakeJob(True)
+
+    # 1) 单人 SKILL_CHANGE + force_continue=False -> 严守安全暂停，零点击
+    owner_solo = _make_controller(tmp_path / "solo")
+    owner_solo._write_manual_control({**owner_solo.read_manual_control(), "force_continue": False})
+    brain_solo = AlphaArkBrain(data_dir=owner_solo.data_dir, runner=_MinRunner())
+    actor_solo = _ClickActor()
+    ev_skill_solo = PacketEvent(
+        seq=1,
+        ts=1.0,
+        kind="round_sync",
+        payload={
+            "round_num": 6,
+            "map_id": "m01",
+            "mode_id": "mode_single_normal",
+            "my_seat": 1,
+            "is_decision_phase": True,
+            "is_rest_phase": False,
+            "decision_event_id": "skill_change_1",
+            "decision_options": ["aceffect_band_7", "band_bonus", "aceffect_band_13"],
+            "decision_picked": {},
+            "decision_order": [1],
+            "decision_turn_seq": 0,
+            "decision_current_seat": 1,
+        },
+    )
+    pfc_solo = PacketFastController(_ScriptedPacketSource([[ev_skill_solo]]), owner=owner_solo, brain=brain_solo, actor=actor_solo)
+    res_solo = pfc_solo.execute_reward_decision_packet_fast(None, _FrameCtrl(), {"dry_run": False})
+    assert res_solo["picked"] is None
+    assert res_solo["paused"] is True
+    assert res_solo["reason"] == "unsupported_decision_paused"
+    assert actor_solo.clicks == []
+    assert owner_solo.read_manual_control()["paused"] is True
+
+    # 2) 联机 SKILL_CHANGE + force_continue=False -> 16 秒防超时豁免兜底（命中 ALPHAARK_DEFAULT_BANDS 优先 band_bonus）
+    owner_coop = _make_controller(tmp_path / "coop")
+    owner_coop._write_manual_control({**owner_coop.read_manual_control(), "force_continue": False})
+    brain_coop = AlphaArkBrain(data_dir=owner_coop.data_dir, runner=_MinRunner())
+    actor_coop = _ClickActor()
+    coop_logs: list[str] = []
+    ev_skill_coop = PacketEvent(
+        seq=1,
+        ts=1.0,
+        kind="round_sync",
+        payload={
+            "round_num": 6,
+            "map_id": "m01",
+            "mode_id": "mode_multi_abyss",
+            "my_seat": 2,
+            "is_decision_phase": True,
+            "is_rest_phase": False,
+            "decision_event_id": "skill_change_1",
+            "decision_options": ["aceffect_band_7", "band_bonus", "aceffect_band_13"],
+            "decision_picked": {},
+            "decision_order": [2, 1, 3, 4],
+            "decision_turn_seq": 0,
+            "decision_current_seat": 2,
+        },
+    )
+    ev_skill_ack = PacketEvent(
+        seq=2,
+        ts=1.3,
+        kind="decision_pick",
+        payload={"seat": 2, "opt_idx": 1, "turn_seq": 1, "decision_current_seat": 1, "source_msg": 332},
+    )
+    owner_coop.vision.locate_decision_card_by_meta = lambda _c, _i, tcards, coop_mode=False: {  # type: ignore[method-assign]
+        "matched": {
+            "opt_idx": tcards[0]["opt_idx"],
+            "name": tcards[0]["name"],
+            "tap_point": (640, 360),
+            "confidence": 0.95,
+            "match_mode": "exact",
+            "rank_index": 0,
+        },
+        "all_matches": [],
+        "confirm_point": (640, 620),
+        "ocr_box_count": 4,
+    }
+    pfc_coop = PacketFastController(
+        _ScriptedPacketSource([[ev_skill_coop], [ev_skill_ack]]),
+        owner=owner_coop,
+        brain=brain_coop,
+        actor=actor_coop,
+        poll_interval_sec=0.01,
+        on_status=coop_logs.append,
+    )
+    res_coop = pfc_coop.execute_reward_decision_packet_fast(
+        None,
+        _FrameCtrl(),
+        {"dry_run": False, "decision_click_wait_sec": 0.01, "decision_ack_timeout_sec": 0.5},
+    )
+    assert res_coop["ok"] is True
+    assert res_coop["fallback_used"] is True
+    assert res_coop["opt_idx"] == 1  # band_bonus 排在 ALPHAARK_DEFAULT_BANDS 首位
+    assert any("联机防超时兜底" in m for m in coop_logs)
+    assert owner_coop.read_manual_control()["paused"] is False
+    assert actor_coop.clicks[0][:2] == (640, 360)
+
+    # 3) 纯 OCR 联机路径（无 bridge）：遇到 AlphaArkUnsupportedEntryError 时联机自动兜底而非暂停
+    owner_ocr = _make_controller(tmp_path / "ocr_coop")
+    owner_ocr._write_manual_control({**owner_ocr.read_manual_control(), "force_continue": False})
+    owner_ocr.set_play_mode("coop")
+    owner_ocr._get_brain = lambda *a, **kw: brain_coop  # type: ignore[method-assign]
+    first_read = RewardDecisionReading(
+        kind="tactic",
+        title="更换指令",
+        layout="coop_2x3",
+        options=[
+            RewardOptionReading(col_idx=0, label="未知新指令卡", raw_text="未知新指令卡", tap_point=(400, 350), score=1.0),
+        ],
+        confirm_point=(640, 620),
+        confirm_lit=True,
+    )
+    reads = [first_read, first_read, None]
+    owner_ocr.vision.read_reward_decision_screen = lambda *a, **kw: reads.pop(0) if reads else None  # type: ignore[method-assign]
+    ocr_res = owner_ocr.execute_pick_reward(None, _FrameCtrl(), {"model_path": "alphaark_stable", "play_mode": "coop"})
+    assert ocr_res.get("picked") == "未知新指令卡"
+    assert owner_ocr.read_manual_control()["paused"] is False
+
+
+def test_coop_zero_hit_snatch_retry_non_alphaark_and_auto_loop_decision(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """校验联机全屏 0 命中告警、超时队友抢卡补选、非 AlphaArk 启发式选奖、纯 OCR 联机节流日志以及 run_auto_loop 决策触发。"""
+    import numpy as np
+    from agent.vision import RewardDecisionReading
+
+    class _ClickActor(_DummyActor):
+        def __init__(self) -> None:
+            super().__init__()
+            self.clicks: list[tuple[int, int, str]] = []
+
+        def click(self, pt: Any, label: str = "") -> None:
+            self.clicks.append((int(pt.x), int(pt.y), label))
+
+    class _FakeJob:
+        succeeded = True
+
+        def __init__(self, val: Any) -> None:
+            self._val = val
+
+        def wait(self) -> "_FakeJob":
+            return self
+
+        def get(self) -> Any:
+            return self._val
+
+    frame = np.full((720, 1280, 3), 70, dtype=np.uint8)
+
+    class _FrameCtrl:
+        def post_screencap(self) -> _FakeJob:
+            return _FakeJob(frame)
+
+    # 1) 联机全屏 0 命中：清晰告警且不盲点
+    owner = _make_controller(tmp_path)
+    zero_logs: list[str] = []
+    actor_z = _ClickActor()
+    ev_z = PacketEvent(
+        seq=1,
+        ts=1.0,
+        kind="round_sync",
+        payload={
+            "round_num": 5,
+            "mode_id": "mode_multi_abyss",
+            "my_seat": 1,
+            "is_decision_phase": True,
+            "is_rest_phase": False,
+            "decision_event_id": "bounty_zero",
+            "decision_options": ["enemyeffect_1", "enemyeffect_2", "enemyeffect_3_2"],
+            "decision_picked": {},
+            "decision_order": [1, 2, 3, 4],
+            "decision_turn_seq": 0,
+            "decision_current_seat": 1,
+        },
+    )
+    owner.vision.locate_decision_card_by_meta = lambda *a, **kw: {  # type: ignore[method-assign]
+        "matched": None,
+        "all_matches": [],
+        "confirm_point": None,
+        "ocr_box_count": 0,
+    }
+    pfc_z = PacketFastController(_ScriptedPacketSource([[ev_z]]), owner=owner, actor=actor_z, on_status=zero_logs.append)
+    res_z = pfc_z.execute_reward_decision_packet_fast(None, _FrameCtrl(), {"dry_run": False})
+    assert res_z["ok"] is False and res_z["reason"] == "coop_locate_zero_hits"
+    assert actor_z.clicks == []
+    assert any("全屏 0 命中" in m for m in zero_logs)
+
+    # 2) 非 AlphaArk 大脑（规则/ONNX）启发式选奖 + 首次未回执且目标被抢后补选下一顺位 + s2c:332 验真
+    owner2 = _make_controller(tmp_path / "snatch")
+    rule_brain = OnnxStrongholdBrain(brain_mode="rule", model_path=None, data_dir=owner2.data_dir)
+    actor_s = _ClickActor()
+    ev_s1 = PacketEvent(
+        seq=1,
+        ts=1.0,
+        kind="round_sync",
+        payload={
+            "round_num": 6,
+            "mode_id": "mode_multi_abyss",
+            "my_seat": 2,
+            "is_decision_phase": True,
+            "is_rest_phase": False,
+            "decision_event_id": "item_coop_r6",
+            "decision_options": ["chess_item_1_01_e_a", "chess_item_1_02_e_a"],
+            "decision_picked": {},
+            "decision_order": [2, 3],
+            "decision_turn_seq": 0,
+            "decision_current_seat": 2,
+        },
+    )
+    # 模拟首轮点击后超时前收到队友抢走 opt 0（仍保留轮到 Seat 2），补选 opt 1 后收到本机回执
+    ev_snatch = PacketEvent(
+        seq=2,
+        ts=1.2,
+        kind="decision_pick",
+        payload={"seat": 3, "opt_idx": 0, "turn_seq": 0, "decision_current_seat": 2, "decision_completed": False, "source_msg": 332},
+    )
+    ev_my_ack = PacketEvent(
+        seq=3,
+        ts=1.5,
+        kind="decision_pick",
+        payload={"seat": 2, "opt_idx": 1, "turn_seq": 2, "decision_current_seat": None, "decision_completed": True, "source_msg": 332},
+    )
+    owner2.vision.locate_decision_card_by_meta = lambda _c, _i, tcards, coop_mode=False: {  # type: ignore[method-assign]
+        "matched": {
+            "opt_idx": tcards[0]["opt_idx"],
+            "name": tcards[0]["name"],
+            "tap_point": (300 + tcards[0]["opt_idx"] * 300, 380),
+            "confidence": 0.95,
+            "match_mode": "exact",
+            "rank_index": 0,
+        },
+        "all_matches": [],
+        "confirm_point": (640, 620),
+        "ocr_box_count": 4,
+    }
+
+    class _ClickTriggeredSource(PacketSource):
+        source_kind = "replay_jsonl"
+
+        def __init__(self) -> None:
+            self._queue: list[PacketEvent] = [ev_s1]
+            self._seen = 0
+
+        def push(self, ev: PacketEvent) -> None:
+            self._queue.append(ev)
+
+        def poll_events(self, timeout: float = 0.0) -> list[PacketEvent]:
+            del timeout
+            if not self._queue:
+                return []
+            out = list(self._queue)
+            self._queue.clear()
+            self._seen += len(out)
+            return out
+
+        def is_eof(self) -> bool:
+            return False
+
+        def status(self) -> PacketIngestStatus:
+            return PacketIngestStatus(state="active_plaintext", source_kind=self.source_kind, packets_seen=self._seen, plaintext_events=self._seen)
+
+    snatch_src = _ClickTriggeredSource()
+
+    class _SnatchClickActor(_ClickActor):
+        def click(self, pt: Any, label: str = "") -> None:
+            super().click(pt, label)
+            # 第 2 次点击（首次确认）后队友抢走 opt 0；第 4 次点击（补选 opt 1 后确认）收到本机回执
+            if len(self.clicks) == 2:
+                snatch_src.push(ev_snatch)
+            elif len(self.clicks) == 4:
+                snatch_src.push(ev_my_ack)
+
+    actor_s = _SnatchClickActor()
+    pfc_s = PacketFastController(snatch_src, owner=owner2, brain=rule_brain, actor=actor_s, poll_interval_sec=0.01)
+    res_s = pfc_s.execute_reward_decision_packet_fast(
+        None,
+        _FrameCtrl(),
+        {"dry_run": False, "decision_click_wait_sec": 0.01, "decision_ack_timeout_sec": 0.05},
+    )
+    assert res_s["ok"] is True
+    assert res_s["opt_idx"] == 1
+    assert any(c[:2] == (600, 380) for c in actor_s.clicks)
+
+    # 3) 纯 OCR 联机 detect_reward_decision 不再静默吞日志（输出 layout 与 skipped_reasons）
+    owner_ocr = _make_controller(tmp_path / "ocr_log")
+    owner_ocr.set_play_mode("coop")
+    owner_ocr._last_reward_wait_log_ts = 0.0
+    owner_ocr.vision.read_reward_decision_screen = lambda *a, **kw: RewardDecisionReading(  # type: ignore[method-assign]
+        kind="bounty",
+        title="悬赏决策",
+        layout="coop_misaligned",
+        options=[],
+        skipped_reasons=["cluster_gt_6"],
+    )
+    hit_ocr, _ = owner_ocr.detect_reward_decision(None, frame)
+    assert hit_ocr is False
+    out_txt = capsys.readouterr().out
+    assert "coop_misaligned" in out_txt and "cluster_gt_6" in out_txt
+
+    # 4) run_auto_loop 在 decision_active 期间排除休整执行并直接触发抓包选奖
+    ev_loop_dec = PacketEvent(
+        seq=1,
+        ts=1.0,
+        kind="round_sync",
+        payload={
+            "round_num": 3,
+            "mode_id": "mode_single_normal",
+            "my_seat": 1,
+            "is_decision_phase": True,
+            "is_rest_phase": False,
+            "decision_event_id": "bounty_loop",
+            "decision_options": ["enemyeffect_1", "enemyeffect_2", "enemyeffect_3_2"],
+            "decision_picked": {},
+            "decision_order": [1],
+            "decision_turn_seq": 0,
+            "decision_current_seat": 1,
+        },
+    )
+    ev_loop_ack = PacketEvent(
+        seq=2,
+        ts=1.1,
+        kind="decision_pick",
+        payload={"seat": 1, "opt_idx": 0, "turn_seq": 1, "decision_completed": True, "source_msg": 332},
+    )
+    actor_loop = _ClickActor()
+    pfc_loop = PacketFastController(
+        _ScriptedPacketSource([[ev_loop_dec], [], [], [ev_loop_ack]]),
+        owner=owner2,
+        brain=rule_brain,
+        actor=actor_loop,
+        poll_interval_sec=0.01,
+    )
+    loop_res = pfc_loop.run_auto_loop(
+        {"dry_run": False, "decision_click_wait_sec": 0.01, "decision_ack_timeout_sec": 0.3, "battle_wait_timeout_sec": 0.05},
+        max_rounds=1,
+    )
+    assert loop_res["ok"] is True
+    assert loop_res["turns"] == []  # 决策态未误入休整回合执行
+    assert len(actor_loop.clicks) >= 2  # 已直接完成选奖点击
 
 
 def test_passive_safety_audit_and_no_ascii_tilde_redline() -> None:

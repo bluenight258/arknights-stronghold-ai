@@ -54,7 +54,7 @@ from env import (
     UnitInst,
 )
 from item_head import ItemHead, N_FEATURES
-from test_live_guards import CFG, game, screen
+from test_live_guards import CFG, game, screen, simulate_drag_drawer
 
 
 @pytest.fixture(autouse=True)
@@ -639,6 +639,7 @@ def test_live_execute_rest_turn_buys_item_via_item_head_and_triggers_existing_im
     game: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     ctrl, _old_brain, device = game
+    simulate_drag_drawer(ctrl, device)
     img = np.zeros((720, 1280, 3), dtype=np.uint8)
     img[10:30, 10:30] = 200
     device.image = img
@@ -699,6 +700,8 @@ def test_live_execute_rest_turn_buys_item_via_item_head_and_triggers_existing_im
     assert commits == [("简易通讯机", 4)]
     # 2) 既有即时穿装立即拖到确认在场干员 (2, 2)，且仅 1 次拖拽
     assert len(device.swipes) == 1
+    origin = ctrl.geo.equip_slot_point(4, 1280, 720, shop_expanded=False)
+    assert device.swipes[0][:2] == (origin.x, origin.y)
     # 3) 调用后本步上下文彻底还原，绝不残留
     assert brain._live_item_head_enabled is None
     assert brain._live_item_head_units is None

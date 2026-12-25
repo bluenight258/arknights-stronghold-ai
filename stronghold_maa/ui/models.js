@@ -72,6 +72,7 @@ function onStrategyChange() {
     }
   }
   syncLockStrategyUI();
+  syncControls();
   saveCoopUiPrefs();
   renderSelectedModelInfo();
 }
@@ -90,6 +91,7 @@ function onLockStrategyChange() {
   preferredManualStrategy = sid;
   userExplicitCoopConfigChange = true;
   syncLockStrategyUI();
+  syncControls();
   saveCoopUiPrefs();
   renderSelectedModelInfo();
 }

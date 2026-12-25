@@ -1018,9 +1018,16 @@ def test_additional_edge_cases_big_endian_pcapng_transparent_proxy_and_302_decis
     )
     ev_dec = dec.feed_frame(ProtoFrame(ts_ms=2500, dir="s2c", msg=302, data=dec_hdr, role="battle"))
     assert len(ev_dec) == 1 and ev_dec[0][0] == "round_sync"
-    assert ev_dec[0][1]["is_question_round"] is True
+    # s2c:302 code=2 为战术/悬赏决策阶段（is_decision_phase=True, is_rest_phase=False），
+    # 不再复用表示 R15 隐藏问号回合的 is_question_round 标志
+    assert ev_dec[0][1]["is_decision_phase"] is True
+    assert ev_dec[0][1]["is_rest_phase"] is False
+    assert ev_dec[0][1]["is_question_round"] is False
+    assert ev_dec[0][1]["my_seat"] == 1
     assert ev_dec[0][1]["decision_options"] == ["enemyeffect_1_1", "enemyeffect_1_2", "enemyeffect_1_3"]
     assert ev_dec[0][1]["decision_event_id"] == "enemy_initial_5"
+    assert ev_dec[0][1]["decision_picked"] == {}
+    assert ev_dec[0][1]["decision_turn_seq"] == 0
 
     # c2s:311 与 s2c:302 code=7 终局结算
     ev_c311 = dec.feed_frame(ProtoFrame(ts_ms=3000, dir="c2s", msg=311, data=bytes([5, 0, 0, 0, 0, 0, 0, 0]), role="battle"))
@@ -2056,3 +2063,335 @@ def test_own_extra_enemies_are_round_scoped_and_do_not_stack_on_duplicate_sync()
         assert [row["id"] for row in rows if row.get("extra")] == ["enemy_1512_mcmstr"]
     assert sum(row["count"] for row in dec._wave_enemies) == 24
     assert "wave_enemies" not in feed(packet(10, [], [1]))
+
+
+def _build_302_decision_payload(
+    *,
+    receiver_seat: int,
+    round_num: int,
+    options: list[tuple[str, int]],
+    order: list[tuple[int, int]],
+    event_id: str | None = None,
+    phase_deadline_epoch_s: int = 0,
+    turn_deadline_epoch_s: int | None = 0xFFFFFFFFFFFFFFFF,
+    player_count: int = 1,
+) -> bytes:
+    """构造标准 s2c:302 code=2 决策阶段二进制帧（支持单人 3 卡与联机 6 卡）。"""
+    parts = [
+        bytes([receiver_seat, 2, round_num]),
+        struct.pack("!Q", phase_deadline_epoch_s),
+        struct.pack("!H", player_count),
+        b"\x00" * (player_count * 14),
+        struct.pack("!IH", 1, len(options)),
+    ]
+    for idx, (oid, picked_byte) in enumerate(options):
+        parts.append(_pack_u16_str(oid) + bytes([idx, picked_byte]))
+    parts.append(struct.pack("!H", len(order)))
+    for seat_b, state_b in order:
+        parts.append(bytes([seat_b, state_b]))
+    if event_id is not None:
+        parts.append(_pack_u16_str(event_id))
+        if turn_deadline_epoch_s is not None:
+            parts.append(struct.pack("!Q", turn_deadline_epoch_s))
+    return b"".join(parts)
+
+
+def _build_332_payload(
+    *,
+    seat: int,
+    opt_idx: int,
+    next_deadline_epoch_s: int,
+    turn_seq: int,
+) -> bytes:
+    """构造标准 s2c:332 决策选卡回执帧（11 字节）。"""
+    return struct.pack("!BBQB", seat, opt_idx, next_deadline_epoch_s, turn_seq)
+
+
+def test_decision_pool_solo_3card_and_coop_6card_and_331_332_lifecycle() -> None:
+    """单人 3 卡 + 联机 6 卡决策池解析、s2c:332 逐字节顺位推进、c2s:331 提交与多路径清空回归。"""
+    from agent.stronghold_proto import (
+        DecisionHeader,
+        DecisionPickReceipt,
+        DecisionPickSubmit,
+        parse_decision_pick_c2s_331,
+        parse_decision_pick_s2c_332,
+        parse_decision_pool,
+    )
+
+    # 1) DecisionHeader 向后兼容构造与默认值
+    legacy_hdr = DecisionHeader(options=("a", "b"), event_id="ev_legacy")
+    assert legacy_hdr.options == ("a", "b")
+    assert legacy_hdr.event_id == "ev_legacy"
+    assert legacy_hdr.picked_states == ()
+    assert legacy_hdr.order == ()
+    assert legacy_hdr.turn_deadline_epoch_s is None
+    assert legacy_hdr.phase_deadline_epoch_s is None
+
+    # 2) 单人 3 卡解析（phase_dl 有效，turn_dl=全FF -> None，实机未选 picked=0）
+    solo_302 = _build_302_decision_payload(
+        receiver_seat=1,
+        round_num=3,
+        options=[
+            ("enemyeffect_13_5", 0),
+            ("enemyeffect_20_6", 0),
+            ("enemyeffect_11_4", 0),
+        ],
+        order=[(1, 0xFF)],
+        event_id="enemy_initial_5_s",
+        phase_deadline_epoch_s=1798006972,
+        turn_deadline_epoch_s=0xFFFFFFFFFFFFFFFF,
+        player_count=1,
+    )
+    parsed_solo = parse_decision_pool(solo_302)
+    assert parsed_solo is not None
+    assert parsed_solo.options == ("enemyeffect_13_5", "enemyeffect_20_6", "enemyeffect_11_4")
+    assert parsed_solo.event_id == "enemy_initial_5_s"
+    assert parsed_solo.picked_states == (0, 0, 0)
+    assert parsed_solo.order == ((1, 0xFF),)
+    assert parsed_solo.turn_deadline_epoch_s is None
+    assert parsed_solo.phase_deadline_epoch_s == 1798006972
+
+    # 3) 联机 6 卡解析（phase_dl 与 turn_dl 均有效）
+    coop_302 = _build_302_decision_payload(
+        receiver_seat=1,
+        round_num=3,
+        options=[
+            ("enemyeffect_19_1", 0),
+            ("enemyeffect_19_2", 0),
+            ("enemyeffect_19_5", 0),
+            ("enemyeffect_19_6", 0),
+            ("enemyeffect_19_4", 0),
+            ("enemyeffect_19_3", 0),
+        ],
+        order=[(3, 0xFF), (2, 0xFF), (1, 0xFF), (4, 0xFF)],
+        event_id="enemy_initial_10",
+        phase_deadline_epoch_s=1798018624,
+        turn_deadline_epoch_s=1798018576,
+        player_count=4,
+    )
+    parsed_coop = parse_decision_pool(coop_302)
+    assert parsed_coop is not None
+    assert len(parsed_coop.options) == 6
+    assert parsed_coop.picked_states == (0, 0, 0, 0, 0, 0)
+    assert parsed_coop.order == ((3, 0xFF), (2, 0xFF), (1, 0xFF), (4, 0xFF))
+    assert parsed_coop.event_id == "enemy_initial_10"
+    assert parsed_coop.turn_deadline_epoch_s == 1798018576
+    assert parsed_coop.phase_deadline_epoch_s == 1798018624
+
+    # 4) s2c:332 与 c2s:331 逐字节解码与非法包拒收
+    raw_332 = bytes.fromhex("0304000000006b2b961101")
+    rec_332 = parse_decision_pick_s2c_332(raw_332)
+    assert rec_332 == DecisionPickReceipt(seat=3, opt_idx=4, next_deadline_epoch_s=1798018577, turn_seq=1)
+    rec_332_ff = parse_decision_pick_s2c_332(
+        _build_332_payload(seat=1, opt_idx=2, next_deadline_epoch_s=0xFFFFFFFFFFFFFFFF, turn_seq=1)
+    )
+    assert rec_332_ff == DecisionPickReceipt(seat=1, opt_idx=2, next_deadline_epoch_s=None, turn_seq=1)
+    assert parse_decision_pick_s2c_332(raw_332[:-1]) is None
+    assert parse_decision_pick_s2c_332(bytes([0, 0]) + b"\x00" * 9) is None
+    assert parse_decision_pick_s2c_332(bytes([5, 0]) + b"\x00" * 9) is None
+    assert parse_decision_pick_s2c_332(bytes([1, 20]) + b"\x00" * 9) is None
+
+    assert parse_decision_pick_c2s_331(b"\x02") == DecisionPickSubmit(opt_idx=2)
+    assert parse_decision_pick_c2s_331(b"") is None
+    assert parse_decision_pick_c2s_331(b"\x20") is None
+
+    # 5) 单人端到端流程：300 -> 302:2 -> c2s:331 -> s2c:332 -> 302:3 清空
+    cat = StrongholdChessCatalog()
+    dec = StrongholdBinaryDecoder(catalog=cat)
+    p300_solo = _build_300_payload(
+        mode_id="mode_single_20",
+        map_id="act3autochess_m01",
+        boss_id="boss_1",
+        hidden_boss_id="boss_2",
+        banned_map={"yanShip": [10]},
+        diy_entries=[],
+        players=[{"uid": "10001", "seat": 1, "band": "band_amiya", "nick": "Doc", "nick_num": "0001"}],
+    )
+    ev_s300 = dec.feed_frame(ProtoFrame(ts_ms=1000, dir="s2c", msg=300, data=p300_solo, role="battle"))
+    assert ev_s300[0][1]["mode_id"] == "mode_single_20"
+    assert ev_s300[0][1]["my_seat"] == 1
+
+    ev_s302 = dec.feed_frame(ProtoFrame(ts_ms=2000, dir="s2c", msg=302, data=solo_302, role="battle"))
+    assert len(ev_s302) == 1 and ev_s302[0][0] == "round_sync"
+    sp = ev_s302[0][1]
+    assert sp["is_decision_phase"] is True
+    assert sp["is_rest_phase"] is False
+    assert sp["is_question_round"] is False
+    assert sp["my_seat"] == 1
+    assert sp["mode_id"] == "mode_single_20"
+    assert sp["decision_event_id"] == "enemy_initial_5_s"
+    assert sp["decision_options"] == ["enemyeffect_13_5", "enemyeffect_20_6", "enemyeffect_11_4"]
+    assert sp["decision_picked"] == {}
+    assert sp["decision_order"] == [1]
+    assert sp["decision_turn_seq"] == 0
+    assert sp["decision_current_seat"] == 1
+    assert ev_s302[0][1]["decision_turn_deadline_s"] is None
+    assert ev_s302[0][1]["decision_phase_deadline_s"] == 1798006972
+
+    # 决策阶段期间若收到迟到 s2c:354，绝不能误将 is_rest_phase 翻为 True
+    late_354 = _build_354_payload(
+        ack_seq=99,
+        seat=1,
+        hp=18,
+        round_num=3,
+        level=2,
+        gold=6,
+        price=7,
+        offers=[(0, 2, 0, 0)],
+        chars=[(101, 0, [])],
+        items=[],
+        units=[(101, 5, 3, 1, 0)],
+        bond_ids=cat.bond_identifiers,
+    )
+    ev_late_354 = dec.feed_frame(ProtoFrame(ts_ms=2200, dir="s2c", msg=354, data=late_354, role="battle"))
+    assert len(ev_late_354) == 1 and ev_late_354[0][0] == "action_ack"
+    assert ev_late_354[0][1]["is_rest_phase"] is False
+    assert dec.decision_active is True
+    probe_state = PacketMatchState()
+    probe_state.apply_event(PacketEvent(seq=1, ts=2.0, kind=ev_s302[0][0], payload=ev_s302[0][1]))
+    probe_state.apply_event(PacketEvent(seq=2, ts=2.2, kind=ev_late_354[0][0], payload=ev_late_354[0][1]))
+    assert probe_state.decision_active is True
+    assert probe_state.is_rest_phase is False
+
+    ev_c331 = dec.feed_frame(ProtoFrame(ts_ms=2500, dir="c2s", msg=331, data=b"\x02", role="battle"))
+    assert len(ev_c331) == 1 and ev_c331[0][0] == "decision_submit"
+    assert ev_c331[0][1]["opt_idx"] == 2
+    assert ev_c331[0][1]["oid"] == "enemyeffect_11_4"
+    assert ev_c331[0][1]["source_msg"] == 331
+    assert ev_c331[0][1]["my_seat"] == 1
+    assert ev_c331[0][1]["mode_id"] == "mode_single_20"
+
+    ev_s332 = dec.feed_frame(
+        ProtoFrame(
+            ts_ms=2600,
+            dir="s2c",
+            msg=332,
+            data=_build_332_payload(seat=1, opt_idx=2, next_deadline_epoch_s=1798006972, turn_seq=1),
+            role="battle",
+        )
+    )
+    assert len(ev_s332) == 1 and ev_s332[0][0] == "decision_pick"
+    dp = ev_s332[0][1]
+    assert dp["seat"] == 1 and dp["opt_idx"] == 2 and dp["turn_seq"] == 1 and dp["source_msg"] == 332
+    assert dp["decision_picked"] == {2: 1}
+    assert dp["decision_turn_seq"] == 1
+    assert dp["decision_current_seat"] is None
+    assert dp["decision_completed"] is True
+    assert dp["decision_turn_deadline_s"] == 1798006972
+    assert dp["decision_phase_deadline_s"] == 1798006972
+    assert dp["my_seat"] == 1 and dp["mode_id"] == "mode_single_20"
+
+    # 转 code=3 休整期 -> 活跃决策池清空
+    ev_s302_rest = dec.feed_frame(
+        ProtoFrame(ts_ms=3000, dir="s2c", msg=302, data=_build_302_payload(receiver_seat=1, code=3, round_num=3), role="battle")
+    )
+    assert len(ev_s302_rest) == 1 and ev_s302_rest[0][0] == "round_sync"
+    assert ev_s302_rest[0][1]["is_decision_phase"] is False
+    assert ev_s302_rest[0][1]["is_rest_phase"] is True
+    assert ev_s302_rest[0][1]["is_question_round"] is False
+    assert ev_s302_rest[0][1]["my_seat"] == 1
+    assert ev_s302_rest[0][1]["mode_id"] == "mode_single_20"
+    assert dec.decision_active is False
+    assert dec.decision_picked == {}
+    assert dec.decision_order == []
+
+    # 6) 联机 6 卡轮选推进（order=[3,2,1,4]）+ 全FF deadline 保留原值 + 完成后转 code=3 清空
+    dec_coop = StrongholdBinaryDecoder(catalog=cat)
+    p300_coop = _build_300_payload(
+        mode_id="mode_multi_abyss",
+        map_id="act3autochess_m03",
+        boss_id="boss_10",
+        hidden_boss_id="boss_12",
+        banned_map={"yanShip": [10]},
+        diy_entries=[],
+        players=[
+            {"uid": "10001", "seat": 1, "band": "band_amiya", "nick": "P1", "nick_num": "0001"},
+            {"uid": "10002", "seat": 2, "band": "band_amiya", "nick": "P2", "nick_num": "0002"},
+            {"uid": "10003", "seat": 3, "band": "band_amiya", "nick": "P3", "nick_num": "0003"},
+            {"uid": "10004", "seat": 4, "band": "band_amiya", "nick": "P4", "nick_num": "0004"},
+        ],
+    )
+    dec_coop.feed_frame(ProtoFrame(ts_ms=1000, dir="s2c", msg=300, data=p300_coop, role="battle"))
+    ev_c302 = dec_coop.feed_frame(ProtoFrame(ts_ms=2000, dir="s2c", msg=302, data=coop_302, role="battle"))
+    cp = ev_c302[0][1]
+    assert cp["my_seat"] == 1 and cp["mode_id"] == "mode_multi_abyss"
+    assert cp["decision_order"] == [3, 2, 1, 4]
+    assert cp["decision_current_seat"] == 3
+    assert cp["decision_turn_seq"] == 0
+    assert cp["decision_picked"] == {}
+
+    steps = [
+        (3, 4, 1798018577, 1, 2, False, 1798018577),
+        (2, 0, 0xFFFFFFFFFFFFFFFF, 2, 1, False, 1798018577),  # 全FF保留原 turn_deadline
+        (1, 2, 1798018595, 3, 4, False, 1798018595),
+        (4, 3, 1798018595, 4, None, True, 1798018595),
+    ]
+    expected_picked: dict[int, int] = {}
+    for idx_step, (seat_i, opt_i, dl_i, tseq_i, exp_next, exp_done, exp_dl) in enumerate(steps, start=1):
+        evs = dec_coop.feed_frame(
+            ProtoFrame(
+                ts_ms=2000 + idx_step * 500,
+                dir="s2c",
+                msg=332,
+                data=_build_332_payload(seat=seat_i, opt_idx=opt_i, next_deadline_epoch_s=dl_i, turn_seq=tseq_i),
+                role="battle",
+            )
+        )
+        assert len(evs) == 1 and evs[0][0] == "decision_pick"
+        expected_picked[opt_i] = seat_i
+        p_i = evs[0][1]
+        assert p_i["decision_picked"] == expected_picked
+        assert p_i["decision_turn_seq"] == tseq_i
+        assert p_i["decision_current_seat"] == exp_next
+        assert p_i["decision_completed"] is exp_done
+        assert p_i["decision_turn_deadline_s"] == exp_dl
+        assert p_i["my_seat"] == 1 and p_i["mode_id"] == "mode_multi_abyss"
+
+    # 7) 半途断线重连初始化（picked_states 含 0xFF/席位号 与 order 含已选槽位两种格式）
+    mid_302_a = _build_302_decision_payload(
+        receiver_seat=1,
+        round_num=9,
+        options=[("opt_a", 0xFF), ("opt_b", 3), ("opt_c", 0xFF)],
+        order=[(3, 0xFF), (1, 0xFF)],
+        event_id="bossInitial_6",
+        phase_deadline_epoch_s=1798019553,
+        turn_deadline_epoch_s=1798019505,
+        player_count=2,
+    )
+    ev_mid_a = dec_coop.feed_frame(ProtoFrame(ts_ms=5000, dir="s2c", msg=302, data=mid_302_a, role="battle"))
+    assert ev_mid_a[0][1]["decision_picked"] == {1: 3}
+    assert ev_mid_a[0][1]["decision_turn_seq"] == 1
+    assert ev_mid_a[0][1]["decision_current_seat"] == 1
+
+    mid_302_b = _build_302_decision_payload(
+        receiver_seat=1,
+        round_num=11,
+        options=[("opt_0", 0), ("opt_1", 0), ("opt_2", 0), ("opt_3", 0), ("opt_4", 0), ("opt_5", 0)],
+        order=[(3, 4), (2, 0), (1, 0xFF), (4, 0xFF)],
+        event_id="bounty_hunter_14",
+        phase_deadline_epoch_s=1798020104,
+        turn_deadline_epoch_s=1798020056,
+        player_count=4,
+    )
+    ev_mid_b = dec_coop.feed_frame(ProtoFrame(ts_ms=6000, dir="s2c", msg=302, data=mid_302_b, role="battle"))
+    assert ev_mid_b[0][1]["decision_picked"] == {4: 3, 0: 2}
+    assert ev_mid_b[0][1]["decision_turn_seq"] == 2
+    assert ev_mid_b[0][1]["decision_current_seat"] == 1
+
+    # 8) s2c:310 切入战斗(state=4)、新对局 s2c:300 与 reset 均清空活跃决策池
+    p310_battle = struct.pack("!H", 1) + struct.pack("!BBBBHBBBB4s", 1, 0, 0, 3, 20, 4, 0, 0, 0, b"\x00" * 4)
+    ev_b310 = dec_coop.feed_frame(ProtoFrame(ts_ms=7000, dir="s2c", msg=310, data=p310_battle, role="battle"))
+    assert ev_b310[0][1]["is_decision_phase"] is False
+    assert ev_b310[0][1]["is_battle"] is True
+    assert ev_b310[0][1]["my_seat"] == 1 and ev_b310[0][1]["mode_id"] == "mode_multi_abyss"
+    assert dec_coop.decision_active is False
+
+    dec_coop.feed_frame(ProtoFrame(ts_ms=8000, dir="s2c", msg=302, data=coop_302, role="battle"))
+    assert dec_coop.decision_active is True
+    dec_coop.feed_frame(ProtoFrame(ts_ms=8100, dir="s2c", msg=300, data=p300_coop, role="battle"))
+    assert dec_coop.decision_active is False
+
+    dec_coop.feed_frame(ProtoFrame(ts_ms=8200, dir="s2c", msg=302, data=coop_302, role="battle"))
+    assert dec_coop.decision_active is True
+    dec_coop.reset()
+    assert dec_coop.decision_active is False and dec_coop.decision_options == []

@@ -239,10 +239,23 @@ def test_rebuild_checks_remembered_units_before_high_texture_empty_tiles(game):
     brain.predict_action.assert_called_once()
 
 
+def simulate_drag_drawer(ctrl, fake):
+    toggle = ctrl.geo.open_or_close_shop_btn(1280, 720)
+
+    def expanded(*_):
+        return fake.clicks.count((toggle.x, toggle.y)) % 2 == 0
+
+    ctrl.vision.shop_toggle_expanded = Mock(side_effect=expanded)
+    ctrl.vision.is_rest_ui_ready_fast = Mock(side_effect=lambda *a, **kw: (True, expanded()))
+    ctrl.vision.has_facing_prompt = Mock(return_value=False)
+    ctrl.vision.read_equip_replace_cancel = Mock(return_value=None)
+
+
 @pytest.mark.parametrize("known", [0, 1])
 def test_resume_restores_all_units_before_decision(game, known):
     ctrl, brain, fake = game
     cells, names, eq = _resume_session(game)
+    simulate_drag_drawer(ctrl, fake)
     if known:
         # 模拟部署动画使第一张补采帧和最后一张回核帧识图分差不足。
         ok, weak = ("m04", 21.05, 5.7), (None, 21.46, 3.48)
@@ -278,6 +291,10 @@ def test_resume_restores_all_units_before_decision(game, known):
     assert not result.get("reason") and not ctrl.read_manual_control()["paused"]
     brain.predict_action.assert_called_once()
     assert ctrl.match_map_id == "m04"
+    # The static bench never empties, so the existing summon fallback tries a
+    # second tile. Each deployment has one close and one reopen, no other taps.
+    toggle = ctrl.geo.open_or_close_shop_btn(1280, 720)
+    assert fake.clicks == [(toggle.x, toggle.y)] * 4
 
 
 @pytest.mark.parametrize("fault", [

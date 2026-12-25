@@ -288,6 +288,14 @@ def equipment_review(game, *, board, refill=True):
     game.vis.read_money.return_value = 4
     game.vis.is_rest_ui_ready_fast.return_value = (True, False)
     game.vis.is_shop_expanded.return_value = False
+    if not board:
+        # Closed-camera OCR deliberately reports no occupied bench slots.
+        game.vis.shop_toggle_expanded.return_value = False
+        game.vis.read_equip_replace_cancel.return_value = None
+        game.vis.is_rest_ui_ready_fast.side_effect = lambda *a, **kw: (True, game.actor.ensure_shop_open.called)
+        game.vis.scan_bench_slots.side_effect = lambda *a, **kw: (
+            [Obj(slot=1, occupied=True, occluded=False)] if kw["shop_expanded"] else []
+        )
     game.vis.scan_equip_slots.return_value = [Obj(slot=0, occupied=True, occluded=False, confidence=.94)]
 
 
@@ -297,7 +305,8 @@ def test_named_equip_checks_recipient_and_gear_with_collapsed_shop(game, board):
     assert attempt(game, retries=0) == (True, False)
     game.retry.assert_not_called()
     assert game.inspect.call_args.args[3] == (PixelPoint(660, 291) if board else PixelPoint(315, 482))
-    assert game.inspect.call_args.kwargs["shop_expanded"] is False
+    assert game.inspect.call_args.kwargs["shop_expanded"] is (not board)
+    assert game.actor.ensure_shop_open.call_count == int(not board)
     assert game.pf.trace.ocr_receipts_confirmed == 1
 
 
@@ -831,6 +840,41 @@ def test_missing_movement_refuses_uncertain_drag(game, fault):
     assert game.inspect.call_count == int(fault in {"name", "changed", "manual"})
 
 
+def _closed_move_review(game, monkeypatch, kind, moved):
+    monkeypatch.setattr("agent.packet_ocr_review.time.sleep", lambda *_: None)
+    _drag_review(game, kind, moved=moved)
+    game.vis.is_shop_expanded.return_value = False
+    game.vis.shop_toggle_expanded.return_value = False
+    game.vis.read_equip_replace_cancel.return_value = None
+
+    def drawer():
+        return game.actor.ensure_shop_open.called and not game.actor.ensure_shop_closed.called
+
+    game.pf._probe_live_frame_ui.side_effect = lambda: (drawer(), False)
+    game.vis.is_rest_ui_ready_fast.side_effect = lambda *a, **kw: (True, drawer())
+    return Obj(shop_expanded=False, width=1280, height=720)
+
+
+def test_delayed_deploy_ack_while_closing_after_ocr_suppresses_the_second_drag(game, monkeypatch):
+    live = _closed_move_review(game, monkeypatch, "deploy", moved=False)
+    rt = game.receipt
+
+    def receive_ack(_expanded):
+        game.batches.append([sync(629, bench=[], units=[field(rt.name, col=5, row=3)])])
+
+    game.actor.ensure_shop_closed.side_effect = receive_ack
+    result = game.pf._wait_ack_with_retry(
+        628, "上场", game.retry, retries=1, receipt=rt, stop_event=game.stop, on_status=game.log.append,
+        pause_on_timeout=True, live_state=live, facing_target=(5, 3, "up"),
+    )
+    assert result == (True, False)
+    game.actor.ensure_shop_open.assert_called_once_with(False)
+    game.actor.ensure_shop_closed.assert_called_once_with(True)
+    game.retry.assert_not_called()
+    assert game.pf.state.board_units[rt.target]["name"] == rt.name
+    assert not game.pf.trace.degraded_reason
+
+
 def test_detail_move_late_board_update_prevents_replaying_and_resumes_packet(game):
     rt = _drag_review(game)
     def late(*args, **kwargs):
@@ -856,7 +900,13 @@ def test_onnx_buffer_and_deploy_get_live_ocr_without_a_second_drag(game, yield_f
         Obj(col=5, row=3, facing="right", unit=Obj(name=rt.name, elite=False))]
     pf._build_onnx_roster_and_meta = Mock(return_value=([], {}))
     pf._extract_legal_tiles_from_brain = Mock(return_value=set())
-    pf._sync_live_shop_expanded = Mock()
+    pf._probe_live_frame_ui.side_effect = lambda: (
+        not game.actor.ensure_shop_closed.called or game.actor.ensure_shop_open.called, False
+    )
+    game.vis.is_rest_ui_ready_fast.side_effect = lambda *a, **kw: (True, pf._probe_live_frame_ui()[0])
+    game.vis.is_shop_expanded.return_value = False
+    game.vis.shop_toggle_expanded.return_value = False
+    game.vis.read_equip_replace_cancel.return_value = None
     pf._execute_packet_board_reposition_gesture = Mock()
     pf._deploy_packet_bench = Mock(return_value=rt)
     if yield_first:
@@ -869,6 +919,8 @@ def test_onnx_buffer_and_deploy_get_live_ocr_without_a_second_drag(game, yield_f
     assert not ok and pf.trace.degraded_reason == "ocr_confirmed_waiting_sync"
     assert pf._execute_packet_board_reposition_gesture.call_count == int(yield_first)
     assert pf._deploy_packet_bench.call_count == int(not yield_first)
+    game.actor.ensure_shop_closed.assert_called_once_with(True)
+    game.actor.ensure_shop_open.assert_called_once_with(False)
     game.inspect.assert_called_once()
     game.owner._pause_control.assert_not_called()
 
@@ -876,20 +928,8 @@ def test_onnx_buffer_and_deploy_get_live_ocr_without_a_second_drag(game, yield_f
 @pytest.mark.parametrize("kind", ["deploy", "move", "recall"])
 @pytest.mark.parametrize("moved,retries", [(False, 1), (True, 1), (True, 0)])
 def test_closed_move_after_equip_checks_drawer_and_uses_fresh_geometry(game, monkeypatch, kind, moved, retries):
-    monkeypatch.setattr("agent.packet_ocr_review.time.sleep", lambda *_: None)
-    _drag_review(game, kind, moved=moved)
+    live = _closed_move_review(game, monkeypatch, kind, moved)
     v = game.vis
-    v.is_shop_expanded.return_value = False
-    v.shop_toggle_expanded.return_value = False
-    v.read_equip_replace_cancel.return_value = None
-
-    def drawer():
-        return game.actor.ensure_shop_open.called
-
-    game.pf._probe_live_frame_ui.side_effect = lambda: (drawer(), False)
-    game.pf._probe_live_shop_expanded = lambda: drawer()
-    v.is_rest_ui_ready_fast.side_effect = lambda *a, **kw: (True, drawer())
-    live = Obj(shop_expanded=False, width=1280, height=720)
     retried = []
 
     def retry():
@@ -908,7 +948,8 @@ def test_closed_move_after_equip_checks_drawer_and_uses_fresh_geometry(game, mon
     game.actor.dismiss_detail_safe.assert_not_called()
     game.inspect.assert_called_once()
     assert game.inspect.call_args.kwargs["shop_expanded"] is True
-    assert retried == ([] if moved else [True])
+    assert retried == ([] if moved else [False])
+    assert game.actor.ensure_shop_closed.call_count == int(not moved)
     assert game.pf.trace.ocr_receipts_confirmed == int(moved)
     game.owner._pause_control.assert_not_called()
 

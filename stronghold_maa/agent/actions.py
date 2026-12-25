@@ -16,8 +16,8 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from functools import cached_property
-from typing import Any, Callable, Iterable
+from functools import cached_property, wraps
+from typing import Any, Callable, ContextManager, Iterable
 
 from .geometry import PixelPoint, StrongholdGeometry
 
@@ -73,6 +73,21 @@ class LDPlayerTouchError(InputChannelError):
     """雷电输入结果不确定，暂停自动操作，避免补发手势或直接就绪。"""
 
 
+def _board_drag(method):
+    """Only automatic OCR board gestures get a temporary camera change."""
+    @wraps(method)
+    def wrapped(self, *args, shop_expanded: bool, **kwargs):
+        if self.drag_view is None or self.dry_run:
+            return method(self, *args, shop_expanded=shop_expanded, **kwargs)
+        with self.drag_view(self, shop_expanded) as expanded:
+            if expanded != shop_expanded:
+                # Both points were sampled before the drawer moved.
+                kwargs.pop("grip", None)
+                kwargs.pop("target_point", None)
+            return method(self, *args, shop_expanded=expanded, **kwargs)
+    return wrapped
+
+
 class NativeMaaActions:
     """封装全部卫戍协议原生 MAA 触控与快捷键手势（买卡/倒转/升本/刷店/冻结/卖人/穿装备/部署+定朝向/准备就绪）。"""
 
@@ -91,6 +106,7 @@ class NativeMaaActions:
     ):
         self.ctrl = controller
         self.before_input = before_input
+        self.drag_view: Callable[[NativeMaaActions, bool], ContextManager[bool]] | None = None
         self.geo = geometry
         self.w = width
         self.h = height
@@ -513,6 +529,7 @@ class NativeMaaActions:
         self.click(pt, "切换冻结")
         self._sleep(220)
 
+    @_board_drag
     def sell_bench_unit(
         self,
         bench_idx: int,
@@ -634,6 +651,7 @@ class NativeMaaActions:
             "hand_full": hand_full_after_sell,
         }
 
+    @_board_drag
     def equip_to_board_cell(self, eq_idx: int, to_col: int, to_row: int, *, shop_expanded: bool) -> None:
         origin = self.geo.equip_slot_point(eq_idx, self.w, self.h, shop_expanded=shop_expanded)
         target = self.geo.deploy_drag_target(to_col, to_row, self.w, self.h, shop_expanded=shop_expanded)
@@ -648,6 +666,7 @@ class NativeMaaActions:
         )
         self._sleep(240)
 
+    @_board_drag
     def equip_to_pixel(self, eq_idx: int, target_pt: PixelPoint, *, shop_expanded: bool) -> None:
         """将第 4 行指定装备槽直接拖放到屏幕像素坐标（用于前端预览图「点图穿装」手动纠正）。"""
         origin = self.geo.equip_slot_point(eq_idx, self.w, self.h, shop_expanded=shop_expanded)
@@ -662,6 +681,7 @@ class NativeMaaActions:
         )
         self._sleep(240)
 
+    @_board_drag
     def deploy_from_bench(
         self,
         bench_idx: int,
@@ -685,6 +705,7 @@ class NativeMaaActions:
         )
         self._sleep(240)
 
+    @_board_drag
     def recall_from_board(
         self,
         from_col: int,
@@ -715,6 +736,7 @@ class NativeMaaActions:
         )
         self._sleep(260)
 
+    @_board_drag
     def move_board_unit(
         self,
         from_col: int,
@@ -801,6 +823,7 @@ class NativeMaaActions:
         )
         self._sleep(240)
 
+    @_board_drag
     def sell_board_unit(
         self,
         from_col: int,

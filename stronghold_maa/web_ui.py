@@ -2552,6 +2552,7 @@ class StrongholdWebController:
             )
             prefer_hotkeys = bool(payload.get("prefer_hotkeys", True))
             auto_next = bool(payload.get("auto_next", True))
+            farm_badges = mode == "auto" and payload.get("farm_badges") is True
             reset_memory = bool(payload.get("reset_memory", True))
             raw_scale = payload.get("ui_scale", 1.0)
             if isinstance(raw_scale, bool):
@@ -2568,6 +2569,8 @@ class StrongholdWebController:
             lock_strategy = bool(payload.get("lock_strategy", False)) and bool(
                 strategy_id and strategy_id.lower() not in ("auto", "default")
             )
+            if farm_badges and lock_strategy:
+                return False, "自动刷角标需要在刷满后切换策略，请先解除手选锁定"
             map_id = str(payload.get("map_id") or "").strip()
             avoid = payload.get("avoid_covenants")
             if isinstance(avoid, list):
@@ -2612,6 +2615,8 @@ class StrongholdWebController:
                 cmd.append("--no-hotkeys")
             if not auto_next:
                 cmd.append("--no-auto-next")
+            if farm_badges:
+                cmd.append("--farm-badges")
             if strategy_id:
                 cmd.extend(["--strategy", strategy_id])
             if lock_strategy:
@@ -2670,6 +2675,7 @@ class StrongholdWebController:
                 "focus_faction": focus_faction,
                 "prefer_hotkeys": prefer_hotkeys,
                 "auto_next": auto_next,
+                "farm_badges": farm_badges,
                 "reset_memory": reset_memory,
                 "ui_scale": ui_scale,
                 "packet_engine": packet_engine,

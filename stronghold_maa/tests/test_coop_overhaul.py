@@ -2263,5 +2263,241 @@ class TestCoopTimingsPipelineAndSoloProtection(unittest.TestCase):
         self.assertNotIn("\x7e", ui_src)
 
 
+class TestDecisionScreenVisionAndCoopClusteringHardening(unittest.TestCase):
+    """3选1/6选1 视觉与联机聚类加固回归：新标题、遮罩屏蔽、已选择不自否、暖色确认键、顶栏容错与单卡邻域消歧。"""
+
+    def setUp(self) -> None:
+        data_dir = resolve_data_dir()
+        self.vision = StrongholdVision(StrongholdGeometry(data_dir), data_dir)
+
+    def test_reward_titles_solo_body_range_and_read_state_overlay_mask(self) -> None:
+        img = np.full((720, 1280, 3), 24, dtype=np.uint8)
+
+        # 1) read_reward_decision_screen 识别「机密商店 / 更换指令 / 秘宝商店 / 道具选择」并放宽正文 cy 到 0.70h
+        for title in ("机密商店", "更换指令", "秘宝商店", "道具选择"):
+            with self.subTest(title=title):
+                top_boxes = [OcrBox(title, 180, 32, 160, 40, 0.99)]
+                body_boxes = [
+                    OcrBox("维式重锤", 260, 290, 120, 26, 0.98),
+                    OcrBox("攻击力+15%", 240, 480, 160, 24, 0.97),  # cy = 492 = 0.683h (在 0.65h..0.70h 新放宽区间内)
+                    OcrBox("盟约之币", 580, 290, 120, 26, 0.98),
+                    OcrBox("装备时销毁并获得1资金", 540, 482, 200, 24, 0.97),
+                    OcrBox("人事部记录", 900, 290, 120, 26, 0.98),
+                    OcrBox("确认选择", 590, 486, 100, 28, 0.99),  # cy = 500 >= 0.56h，必须先被识别为确认键且不污染正文
+                ]
+                with mock.patch.object(self.vision, "_run_ocr", side_effect=[top_boxes, body_boxes]):
+                    rd = self.vision.read_reward_decision_screen(None, img)
+                self.assertIsNotNone(rd)
+                self.assertEqual(rd.kind, "tactical_reward")
+                self.assertEqual(rd.confirm_point, (640, 500))
+                raw_by_col = {o.col_idx: o.raw_text for o in rd.options}
+                self.assertIn("攻击力+15%", raw_by_col[0])
+                self.assertIn("装备时销毁", raw_by_col[1])
+                self.assertNotIn("确认选择", raw_by_col[1])
+
+        # 2) read_state 休整期遮罩屏蔽所有回合间决策弹窗标题
+        for banner in ("战术决策", "道具补给", "装备补给", "机密商店", "更换指令", "悬赏决策"):
+            with self.subTest(banner=banner):
+                fake_boxes = [OcrBox(banner, 180, 24, 150, 36, 0.99)]
+                with mock.patch.object(self.vision, "_run_ocr", return_value=fake_boxes), \
+                     mock.patch.object(self.vision, "read_hp", side_effect=AssertionError("遮罩页不得继续读底层 HP")):
+                    st = self.vision.read_state(None, img)
+                self.assertFalse(st.is_rest_phase)
+                self.assertFalse(st.is_ready)
+                self.assertIn(banner, st.raw_banner)
+
+        # 3) solo_reward_card_point 实证坐标与越界 clamp
+        self.assertEqual(self.vision.solo_reward_card_point(-1, 1280, 720), (346, 317))
+        self.assertEqual(self.vision.solo_reward_card_point(0, 1280, 720), (346, 317))
+        self.assertEqual(self.vision.solo_reward_card_point(1, 1280, 720), (640, 317))
+        self.assertEqual(self.vision.solo_reward_card_point(2, 1280, 720), (934, 317))
+        self.assertEqual(self.vision.solo_reward_card_point(5, 1280, 720), (934, 317))
+
+    def test_coop_selected_token_not_self_vetoed_and_warm_button_lit(self) -> None:
+        from agent.coop_support import COOP_REWARD_TAKEN_TOKENS, _REWARD_HUD_NOISE_TOKENS, _check_button_lit
+
+        self.assertNotIn("已选择", COOP_REWARD_TAKEN_TOKENS)
+        self.assertNotIn("已选定", COOP_REWARD_TAKEN_TOKENS)
+        for tok in ("已被选择", "已被选", "不可选", "已占用", "已领取", "已售罄", "已被队友", "他人已选"):
+            self.assertIn(tok, COOP_REWARD_TAKEN_TOKENS)
+        for tok in (
+            "定悬赏目标",
+            "计时结束仍未选定将自动分配",
+            "计时结束仍未选定",
+            "进行协同调整",
+            "做好迎战准备",
+            "倒计时结束",
+            "当前选择",
+            "已选择",
+            "已选定",
+        ):
+            self.assertIn(tok, _REWARD_HUD_NOISE_TOKENS)
+
+        # 1) _check_button_lit：青绿 / 琥珀金 / 暖黄 / 高对比亮白字 -> True；暗灰禁用 / 纯黑 / 暗灰字 -> False
+        def _btn_img(bg_bgr, text_bgr=None):
+            canvas = np.full((720, 1280, 3), 18, dtype=np.uint8)
+            cv2.rectangle(canvas, (560, 595), (720, 655), bg_bgr, -1)
+            if text_bgr is not None:
+                cv2.putText(canvas, "OK!!", (596, 636), cv2.FONT_HERSHEY_SIMPLEX, 1.1, text_bgr, 3)
+            return canvas
+
+        self.assertTrue(_check_button_lit(_btn_img((165, 200, 60)), (640, 625)))          # 青绿
+        self.assertTrue(_check_button_lit(_btn_img((30, 165, 220)), (640, 625)))          # 琥珀金
+        self.assertTrue(_check_button_lit(_btn_img((40, 195, 235)), (640, 625)))          # 暖黄
+        self.assertTrue(_check_button_lit(_btn_img((26, 26, 28), (242, 242, 242)), (640, 625)))  # 高对比亮白字
+        self.assertFalse(_check_button_lit(_btn_img((65, 65, 65)), (640, 625)))           # 暗灰禁用
+        self.assertFalse(_check_button_lit(_btn_img((45, 45, 45), (112, 112, 112)), (640, 625)))  # 暗底暗灰字禁用
+        self.assertFalse(_check_button_lit(_btn_img((0, 0, 0)), (640, 625)))              # 纯黑
+
+        # 2) 卡片出现「已选择」「已选定」绝不自我否决；「已被选择」仍稳定判为 text_taken
+        img = np.full((720, 1280, 3), 24, dtype=np.uint8)
+        coords = [(120, 140, 390, 310), (465, 140, 735, 310), (810, 140, 1080, 310)]
+        for x0, y0, x1, y1 in coords:
+            _draw_card_patch(img, x0, y0, x1, y1, active=True)
+        # 琥珀金确认按钮
+        cv2.rectangle(img, (580, 605), (700, 645), (30, 165, 220), -1)
+        boxes = [
+            OcrBox("已选择", 210, 145, 70, 22, 0.99),
+            OcrBox("悬赏·飞行I", 190, 175, 130, 26, 0.98),
+            OcrBox("为自身接下来两场作战添加1只妖怪，将其击倒者获得1资金", 138, 220, 230, 24, 0.96),
+            OcrBox("已选定 悬赏·频次I", 535, 175, 160, 26, 0.98),
+            OcrBox("为自身接下来两场作战添加1只磨砻，将其击倒者获得1资金", 483, 220, 230, 24, 0.96),
+            OcrBox("已被选择", 900, 145, 80, 22, 0.99),
+            OcrBox("悬赏·损伤II", 880, 175, 130, 26, 0.98),
+            OcrBox("为自身接下来两场作战添加1只控潮术师，将其击倒者获得2资金", 828, 220, 230, 24, 0.96),
+            OcrBox("确认选择", 590, 610, 100, 30, 0.99),
+        ]
+        res = cluster_coop_reward_options(
+            img,
+            boxes,
+            kind="bounty",
+            matcher=self.vision.matcher,
+            equip_tiers=self.vision._equip_tiers,
+            option_cls=RewardOptionReading,
+        )
+        self.assertTrue(res.confirm_lit)
+        self.assertEqual([o.available for o in res.all_options], [True, True, False])
+        self.assertEqual(res.all_options[2].unavailable_reason, "text_taken")
+
+    def test_coop_top_banner_noise_and_split_fragment_recovery(self) -> None:
+        """实机顶栏副标题噪点与卡片换行拆簇均能稳健恢复为 2x3 六卡，且不影响 8 卡错位拦截。"""
+        img = np.full((720, 1280, 3), 24, dtype=np.uint8)
+        coords = [
+            (120, 145, 390, 325),
+            (465, 145, 735, 325),
+            (810, 145, 1080, 325),
+            (120, 385, 390, 565),
+            (465, 385, 735, 565),
+            (810, 385, 1080, 565),
+        ]
+        boxes: list[OcrBox] = [
+            # 实机常见顶栏残余副标题（直接进入噪声过滤 + 顶部残余横幅剔除）
+            OcrBox("定悬赏目标，获取额外奖励", 180, 104, 240, 22, 0.96),
+            OcrBox("计时结束仍未选定将自动分配", 480, 104, 260, 22, 0.96),
+            OcrBox("进行协同调整，做好迎战准备", 780, 104, 240, 22, 0.96),
+            OcrBox("请尽快做出你的选择", 480, 114, 220, 22, 0.95),  # cy=125 < 0.19*720=136.8，未在硬编码噪声中，由容错 1 剔除
+        ]
+        for idx, (x0, y0, x1, y1) in enumerate(coords):
+            _draw_card_patch(img, x0, y0, x1, y1, active=True)
+            boxes.append(OcrBox(f"悬赏·特异I", x0 + 80, y0 + 18, 130, 24, 0.98))
+            # 第 0 张卡故意制造略大于 max_v_gap(75.6px) 的 96px 纵向裂隙，验证受限碎片合并容错 2
+            desc_y = (y0 + 138) if idx == 0 else (y0 + 82)
+            boxes.append(OcrBox(f"为自身接下来两场作战添加1只雪孩子获得1资金", x0 + 18, desc_y, 230, 24, 0.96))
+
+        _draw_confirm_btn(img, 640, 635, lit=True)
+        boxes.append(OcrBox("确认选择", 590, 620, 100, 30, 0.99))
+
+        res = cluster_coop_reward_options(
+            img,
+            boxes,
+            kind="bounty",
+            matcher=self.vision.matcher,
+            equip_tiers=self.vision._equip_tiers,
+            option_cls=RewardOptionReading,
+        )
+        self.assertEqual(res.layout, "coop_2x3")
+        self.assertEqual(len(res.all_options), 6)
+        self.assertEqual(len(res.selectable_options), 6)
+        self.assertTrue(any("top_banner_pruned" in r for r in res.skipped_reasons))
+        self.assertTrue(any("fragment_merged" in r for r in res.skipped_reasons))
+
+    def test_locate_decision_card_by_meta_duplicate_name_disambiguation_and_confirm(self) -> None:
+        """轻量单卡目标定位：重名悬赏卡按邻域敌怪名/金币二次消歧、罗马阶防串台、无绿灯阈值提取确认键。"""
+        # 故意使用暗底暖色按钮（非绿灯），确认 locate_decision_card_by_meta 不依赖绿灯阈值
+        img = np.full((720, 1280, 3), 24, dtype=np.uint8)
+        boxes = [
+            # 左卡：悬赏·飞行II（暴鸰，2资金）
+            OcrBox("悬赏·飞行II", 210, 190, 120, 26, 0.98),
+            OcrBox("为自身接下来两场作战添加1只暴鸰", 150, 265, 240, 24, 0.96),
+            OcrBox("将其击倒者获得2资金", 170, 298, 200, 24, 0.96),
+            # 中卡：悬赏·飞行II（开天汽水瓶，2资金）
+            OcrBox("悬赏·飞行II", 580, 190, 120, 26, 0.98),
+            OcrBox("为自身接下来两场作战添加1只开天汽水瓶", 510, 265, 260, 24, 0.96),
+            OcrBox("将其击倒者获得2资金", 540, 298, 200, 24, 0.96),
+            # 右卡：悬赏·飞行I（妖怪，1资金）— 验证 I 不会误命中 II
+            OcrBox("悬赏·飞行I", 940, 190, 110, 26, 0.98),
+            OcrBox("为自身接下来两场作战添加1只妖怪", 880, 265, 240, 24, 0.96),
+            OcrBox("将其击倒者获得1资金", 900, 298, 200, 24, 0.96),
+            # 底部确认按钮
+            OcrBox("确认选择", 590, 580, 100, 30, 0.99),
+        ]
+        target_cards = [
+            {
+                "opt_idx": 1,
+                "oid": "enemyeffect_10_6",
+                "kind": "bounty",
+                "name": "悬赏·飞行II",
+                "desc": "为自身接下来两场作战添加1只开天汽水瓶，将其击倒者获得2资金",
+                "coin": 2,
+            },
+            {
+                "opt_idx": 0,
+                "oid": "enemyeffect_10_5",
+                "kind": "bounty",
+                "name": "悬赏·飞行II",
+                "desc": "为自身接下来两场作战添加1只暴鸰，将其击倒者获得2资金",
+                "coin": 2,
+            },
+            {
+                "opt_idx": 2,
+                "oid": "enemyeffect_10_4",
+                "kind": "bounty",
+                "name": "悬赏·飞行I",
+                "desc": "为自身接下来两场作战添加1只妖怪，将其击倒者获得1资金",
+                "coin": 1,
+            },
+        ]
+        with mock.patch.object(self.vision, "_run_ocr", return_value=boxes) as m_ocr:
+            loc = self.vision.locate_decision_card_by_meta(None, img, target_cards, coop_mode=True)
+
+        m_ocr.assert_called_once()
+        self.assertEqual(loc["ocr_box_count"], len(boxes))
+        self.assertEqual(loc["confirm_point"], (640, 595))
+        self.assertIsNotNone(loc["matched"])
+        # rank 0 (开天汽水瓶) 精准落在中卡区域
+        self.assertEqual(loc["matched"]["opt_idx"], 1)
+        self.assertEqual(loc["matched"]["rank_index"], 0)
+        self.assertIn("disambig", loc["matched"]["match_mode"])
+        self.assertTrue(500 <= loc["matched"]["tap_point"][0] <= 780)
+        # all_matches 3 张全命中且各自落在对应区域（暴鸰在左、妖怪在右）
+        self.assertEqual(len(loc["all_matches"]), 3)
+        by_opt = {m["opt_idx"]: m for m in loc["all_matches"]}
+        self.assertTrue(140 <= by_opt[0]["tap_point"][0] <= 400)
+        self.assertTrue(870 <= by_opt[2]["tap_point"][0] <= 1130)
+
+        # 反例校验：当屏幕只有「悬赏·飞行II」时，搜索「悬赏·飞行I」不得因前缀子串串台误命中
+        only_ii_boxes = [
+            OcrBox("悬赏·飞行II", 580, 190, 120, 26, 0.98),
+            OcrBox("为自身接下来两场作战添加1只开天汽水瓶，将其击倒者获得2资金", 510, 265, 260, 24, 0.96),
+        ]
+        with mock.patch.object(self.vision, "_run_ocr", return_value=only_ii_boxes):
+            loc_no_bleed = self.vision.locate_decision_card_by_meta(
+                None,
+                img,
+                [{"opt_idx": 2, "name": "悬赏·飞行I", "desc": "为自身接下来两场作战添加1只妖怪，将其击倒者获得1资金", "coin": 1}],
+            )
+        self.assertIsNone(loc_no_bleed["matched"])
+
+
 if __name__ == "__main__":
     unittest.main()

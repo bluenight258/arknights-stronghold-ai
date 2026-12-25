@@ -17,17 +17,19 @@ import json
 import math
 import re
 import time
+import unicodedata
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Sequence
 
 import cv2
 import numpy as np
 
 from . import classic_shop
 from .geometry import BoardHomography, BoardSampling, PixelPoint, PixelRect, StrongholdGeometry
+from .strategy_badges import Badge, read_badge
 from .strategy_catalog import (
     build_strategy_alias_map,
     load_strategy_catalog,
@@ -157,6 +159,7 @@ class StrategyCandidateReading:
     score: float = 1.0
     source: str = "ocr"  # "portrait" | "ocr"
     taken: bool = False  # 联机被队友选走（「已被选择」红标/详情已占用）
+    badge: Badge = "unknown"  # 仅头像网格可定位角标，文字和截断行不能推断未满级
 
 
 @dataclass(frozen=True)
@@ -1828,6 +1831,18 @@ class StrongholdVision:
                             rk = _cand_rank(sc, mg)
                             if rk > best_rk:
                                 best_sid, best_sc, best_mg, best_rk = sid, sc, mg, rk
+                    # 亮角标（包括 NEW）与头像相连时，整行、整列的中心均会偏右上。
+                    # 只复核低置信头像，右侧裁切列另补一次横向校正，点击坐标不变。
+                    if best_sid and (best_rk[0] == 0 or best_sc < 0.86):
+                        offset = round(col_pitch * 0.03)
+                        shifts = (offset, 2 * offset) if roi_x1 - cx < col_pitch * 0.5 else (offset,)
+                        for shift in shifts:
+                            sid, sc, mg = self._match_strategy_portrait_circle(
+                                img, cx - shift, cy + offset, rad_base, bank,
+                            )
+                            rk = _cand_rank(sc, mg)
+                            if sid is not None and rk > best_rk:
+                                best_sid, best_sc, best_mg, best_rk = sid, sc, mg, rk
                     # 临界分值做一次极轻 ±4px 中心微调，提升暗色/边缘头像稳定度
                     if best_sid is not None and best_rk[0] == 0 and best_sc >= 0.48:
                         jit = max(2, int(round(4 * s_k)))
@@ -1855,6 +1870,7 @@ class StrongholdVision:
                         score=round(best_sc, 4),
                         source="portrait",
                         taken=is_taken,
+                        badge=read_badge(img, cx, cy, col_pitch, grid_top=roi_y0),
                     )
                     prev = best_by_id.get(best_sid)
                     if prev is None or best_sc > prev[0]:
@@ -2159,7 +2175,21 @@ class StrongholdVision:
         top_right_boxes = [b for b in top_boxes if b.cx >= w * 0.56] if coop_mode else []
         tl_txt = "".join(b.text.replace(" ", "") for b in sorted(top_left_boxes, key=lambda b: b.x))
 
-        reward_keys = ("战术决策", "道具补给", "装备补给", "选择奖励", "奖励道具", "选择道具", "补给选择", "奖励选择", "战利品")
+        reward_keys = (
+            "战术决策",
+            "道具补给",
+            "装备补给",
+            "机密商店",
+            "更换指令",
+            "秘宝商店",
+            "道具选择",
+            "选择奖励",
+            "奖励道具",
+            "选择道具",
+            "补给选择",
+            "奖励选择",
+            "战利品",
+        )
         bounty_keys = ("悬赏决策", "选定悬赏", "悬赏目标")
 
         kind: str | None = None
@@ -2227,9 +2257,9 @@ class StrongholdVision:
             if b.cy >= h * 0.56 and re.fullmatch(r"(确认选择|确认|确定|选定|领取|领取奖励|选择)", txt):
                 confirm_pt = (int(round(b.cx)), int(round(b.cy)))
                 continue
-            if not (h * 0.18 <= b.cy <= h * 0.65):
+            if not (h * 0.18 <= b.cy <= h * 0.70):
                 continue
-            if txt in ("当前选择", "已选择"):
+            if txt in ("当前选择", "已选择", "已选定"):
                 continue
             col_idx = 0 if b.cx < w * 0.38 else (1 if b.cx <= w * 0.647 else 2)
             cols_texts[col_idx].append(b)
@@ -2289,6 +2319,337 @@ class StrongholdVision:
 
         options.sort(key=lambda o: o.score, reverse=True)
         return RewardDecisionReading(kind=kind, title=title, options=options, confirm_point=confirm_pt)
+
+    def solo_reward_card_point(self, opt_idx: int, w: int, h: int) -> tuple[int, int]:
+        """单人 3选1 实证正序几何坐标（opt_idx 0/1/2 -> 0.27w / 0.50w / 0.73w, y=0.44h，越界 clamp 到 0..2）。"""
+        idx = max(0, min(2, int(opt_idx)))
+        xs = (0.27, 0.50, 0.73)
+        return (int(round(w * xs[idx])), int(round(h * 0.44)))
+
+    @staticmethod
+    def _norm_decision_text(text: str) -> str:
+        s = unicodedata.normalize("NFKC", str(text or ""))
+        s = _clean_text(s)
+        return re.sub(r"[\W_]+", "", s).lower()
+
+    @staticmethod
+    def _trailing_roman_suffix(norm_text: str) -> str:
+        m = re.search(r"(iii|ii|iv|vi|i|v)$", norm_text)
+        return m.group(1) if m else ""
+
+    @classmethod
+    def _match_decision_card_title(cls, box_norm: str, target_norm: str) -> tuple[float, str]:
+        """返回 (基础置信度, 匹配模式)；严防罗马数字 I / II / III 相互串台。"""
+        if not box_norm or not target_norm:
+            return 0.0, ""
+        if box_norm == target_norm:
+            return 1.0, "exact"
+
+        target_roman = cls._trailing_roman_suffix(target_norm)
+        box_roman = cls._trailing_roman_suffix(box_norm)
+
+        # 子串匹配：防止「悬赏飞行i」命中「悬赏飞行ii」
+        if len(target_norm) >= 2:
+            pos = box_norm.find(target_norm)
+            while pos >= 0:
+                end_pos = pos + len(target_norm)
+                next_ch = box_norm[end_pos] if end_pos < len(box_norm) else ""
+                if not (target_roman and next_ch in ("i", "v")):
+                    ratio = min(1.0, len(target_norm) / max(1.0, float(len(box_norm))))
+                    return 0.90 + 0.06 * ratio, "substring"
+                pos = box_norm.find(target_norm, pos + 1)
+
+        if len(box_norm) >= 2 and box_norm in target_norm:
+            pos = target_norm.find(box_norm)
+            end_pos = pos + len(box_norm)
+            next_ch = target_norm[end_pos] if end_pos < len(target_norm) else ""
+            if not (box_roman and next_ch in ("i", "v")) and (len(box_norm) / float(len(target_norm))) >= 0.72:
+                return 0.86 + 0.06 * (len(box_norm) / float(len(target_norm))), "substring"
+
+        # 模糊匹配：若目标带罗马阶数后缀且框文本也带不同阶数后缀则直接拒绝
+        if target_roman and box_roman and target_roman != box_roman:
+            return 0.0, ""
+        sim = difflib.SequenceMatcher(None, box_norm, target_norm).ratio()
+        min_sim = 0.85 if len(target_norm) <= 2 else 0.78
+        if sim >= min_sim:
+            return float(sim * 0.88), "fuzzy"
+        return 0.0, ""
+
+    @classmethod
+    def _extract_decision_desc_keywords(cls, desc: str) -> tuple[str, list[str]]:
+        """提取描述中的敌怪核心名（悬赏）与独特效果关键词/数值标记，用于重名卡邻域消歧。"""
+        desc_n = cls._norm_decision_text(desc).replace("击倒者", "击倒")
+        if not desc_n:
+            return "", []
+        m_enemy = re.search(r"添加\d+只(.+?)(?:将其|若各自|但不获得|$)", desc_n)
+        enemy_core = m_enemy.group(1) if m_enemy else ""
+        # 提取数值/百分比标记与较长实词片段
+        raw_segs = re.split(r"[\s,，。；;、：:（）()【】\[\]「」]+", unicodedata.normalize("NFKC", str(desc or "")))
+        stop_words = {
+            "为自身接下来两场作战添加1只",
+            "为自身下场战斗添加1只",
+            "为自身下场作战添加1只",
+            "将其击倒者获得1资金",
+            "将其击倒者获得2资金",
+            "将其击倒者获得3资金",
+            "若各自行动阶段就达成完美作战",
+            "装备时销毁",
+            "若存在其他队友则他们也获得",
+        }
+        keywords: list[str] = []
+        if enemy_core:
+            keywords.append(enemy_core)
+        for num_tok in re.findall(r"\d+%?", unicodedata.normalize("NFKC", str(desc or ""))):
+            if num_tok not in keywords:
+                keywords.append(num_tok)
+        for seg in raw_segs:
+            sn = cls._norm_decision_text(seg)
+            if len(sn) >= 2 and sn not in stop_words and sn not in keywords:
+                keywords.append(sn)
+        return enemy_core, keywords
+
+    def locate_decision_card_by_meta(
+        self,
+        context: Any,
+        image: np.ndarray,
+        target_cards: Sequence[dict[str, Any]],
+        *,
+        coop_mode: bool = False,
+    ) -> dict[str, Any]:
+        """
+        轻量单卡目标定位（供抓包直读模式使用，不依赖全屏 6 簇严苛聚类）：
+          - 对屏幕主体区 (x∈[0.03w, 0.97w], y∈[0.14h, 0.88h]) 仅执行一次 OCR；
+          - 提取底部确认按钮 confirm_point（正则匹配，不依赖绿灯阈值）；
+          - 按 target_cards 优先级逐卡匹配名称，同屏重名卡结合下方/周边邻域
+            (|dx| <= 0.16w, dy ∈ [-0.04h, +0.26h]) 的 coin 与 desc 关键词打分消歧。
+        """
+        img = _normalize_bgr_uint8(image)
+        if img is None:
+            return {"matched": None, "all_matches": [], "confirm_point": None, "ocr_box_count": 0}
+        h, w = img.shape[:2]
+        if w <= 0 or h <= 0:
+            return {"matched": None, "all_matches": [], "confirm_point": None, "ocr_box_count": 0}
+
+        roi = PixelRect(int(w * 0.03), int(h * 0.14), int(w * 0.94), int(h * 0.74))
+        boxes = self._run_ocr(context, img, roi)
+
+        confirm_re = re.compile(r"^(确认选择|确认|确定|选定|领取|领取奖励)$")
+        hud_ignore = frozenset(
+            {
+                "收起",
+                "展开",
+                "交流",
+                "level",
+                "当前选择",
+                "已选择",
+                "已选定",
+                "当前轮到你决策",
+                "轮到你决策",
+            }
+        )
+        confirm_pt: tuple[int, int] | None = None
+        confirm_y = -1.0
+        card_boxes: list[tuple[int, OcrBox, str]] = []
+
+        for idx, b in enumerate(boxes):
+            compact = str(getattr(b, "text", "") or "").replace(" ", "").strip()
+            if not compact:
+                continue
+            if b.cy >= h * 0.56 and confirm_re.fullmatch(compact):
+                if b.cy > confirm_y:
+                    confirm_y = float(b.cy)
+                    confirm_pt = (int(round(b.cx)), int(round(b.cy)))
+                continue
+            bn = self._norm_decision_text(compact)
+            if not bn or bn in hud_ignore:
+                continue
+            card_boxes.append((idx, b, bn))
+
+        def _neighborhood_for(anchor: OcrBox, sibling_anchors: list[OcrBox]) -> tuple[list[OcrBox], str]:
+            neigh: list[OcrBox] = []
+            max_dx = w * 0.16
+            min_dy = -h * 0.04
+            max_dy = h * 0.26
+            for _, nb, _ in card_boxes:
+                dx = abs(nb.cx - anchor.cx)
+                dy = nb.cy - anchor.cy
+                if dx > max_dx or dy < min_dy or dy > max_dy:
+                    continue
+                # 密集 1x6 布局防跨卡串扰：若该邻域框更靠近另一个同屏候选标题则归属对方
+                if len(sibling_anchors) > 1:
+                    my_dist = dx + abs(dy) * 0.35
+                    if any(
+                        other is not anchor
+                        and abs(nb.cx - other.cx) <= max_dx
+                        and min_dy <= (nb.cy - other.cy) <= max_dy
+                        and (abs(nb.cx - other.cx) + abs(nb.cy - other.cy) * 0.35) + 1e-6 < my_dist
+                        for other in sibling_anchors
+                    ):
+                        continue
+                neigh.append(nb)
+            neigh.sort(key=lambda item: (round(item.cy / max(12.0, h * 0.02)), item.x))
+            joined_norm = self._norm_decision_text("".join(str(item.text or "") for item in neigh)).replace("击倒者", "击倒")
+            return neigh, joined_norm
+
+        def _score_neighborhood(
+            neigh_norm: str,
+            target_norm: str,
+            target_desc: str,
+            target_coin: int | None,
+            target_kind: str,
+        ) -> tuple[float, bool]:
+            """返回 (邻域加分, 是否存在明确的敌怪矛盾)。"""
+            if not neigh_norm:
+                return 0.0, False
+            score = 0.0
+            contradictory = False
+
+            # 1) 金币核对
+            if target_coin is not None and (target_coin > 0 or target_kind == "bounty"):
+                m_coin = re.search(r"获得(\d+)资金", neigh_norm)
+                obs_coin: int | None = int(m_coin.group(1)) if m_coin else (0 if "不获得资金" in neigh_norm else None)
+                if obs_coin is not None:
+                    score += 0.35 if obs_coin == target_coin else -0.45
+
+            # 2) 描述独特关键词（敌怪名 / 效果词 / 数值）消歧
+            if target_desc:
+                desc_n = self._norm_decision_text(target_desc).replace("击倒者", "击倒")
+                enemy_core, keywords = self._extract_decision_desc_keywords(target_desc)
+                m_obs_enemy = re.search(r"添加\d+只(.+?)(?:将其|若各自|但不获得|$)", neigh_norm)
+                obs_enemy = m_obs_enemy.group(1) if m_obs_enemy else ""
+
+                if enemy_core:
+                    if obs_enemy and obs_enemy == enemy_core:
+                        score += 1.25
+                    elif enemy_core in neigh_norm:
+                        score += 1.00
+                    elif obs_enemy:
+                        esim = difflib.SequenceMatcher(None, obs_enemy, enemy_core).ratio()
+                        if esim >= 0.55:
+                            score += esim * 0.90
+                        elif len(obs_enemy) >= 2 and esim < 0.35:
+                            score -= 0.70
+                            contradictory = True
+                    # 回合持续词加分（区分下场战斗 vs 接下来两场作战）
+                    t_two = "接下来两场" in desc_n
+                    t_one = ("下场战斗" in desc_n or "下场作战" in desc_n) and not t_two
+                    n_two = "接下来两场" in neigh_norm
+                    n_one = ("下场战斗" in neigh_norm or "下场作战" in neigh_norm) and not n_two
+                    if (t_two and n_two) or (t_one and n_one):
+                        score += 0.15
+                    elif (t_two and n_one) or (t_one and n_two):
+                        score -= 0.15
+                else:
+                    if keywords:
+                        hits = sum(1 for kw in keywords if kw in neigh_norm)
+                        score += 0.55 * (hits / float(len(keywords)))
+                    neigh_body = neigh_norm.replace(target_norm, "", 1) if target_norm and target_norm in neigh_norm else neigh_norm
+                    if neigh_body and desc_n:
+                        score += 0.45 * difflib.SequenceMatcher(None, neigh_body, desc_n).ratio()
+
+            return score, contradictory
+
+        all_matches: list[dict[str, Any]] = []
+        used_box_ids: set[int] = set()
+
+        for rank_idx, card in enumerate(target_cards or ()):
+            if not isinstance(card, dict) or "opt_idx" not in card:
+                continue
+            opt_idx = int(card["opt_idx"])
+            name = str(card.get("name") or "").strip()
+            desc = str(card.get("desc") or "").strip()
+            kind = str(card.get("kind") or "").strip().lower()
+            raw_coin = card.get("coin")
+            coin = int(raw_coin) if raw_coin is not None and str(raw_coin).strip() != "" else None
+            target_norm = self._norm_decision_text(name)
+            if not target_norm:
+                continue
+
+            # 收集全部名称匹配的候选框（跳过已被更高优先级卡认领的同框，但若仅剩 1 框仍可进入核对）
+            title_cands: list[tuple[int, OcrBox, float, str]] = []
+            for box_id, b, bn in card_boxes:
+                if box_id in used_box_ids:
+                    continue
+                base_conf, mode = self._match_decision_card_title(bn, target_norm)
+                if base_conf > 0.0:
+                    title_cands.append((box_id, b, base_conf, mode))
+
+            chosen: tuple[int, OcrBox, list[OcrBox], float, str] | None = None
+            if title_cands:
+                sibling_anchors = [item[1] for item in title_cands]
+                scored_cands: list[tuple[float, float, int, OcrBox, list[OcrBox], str, bool]] = []
+                for box_id, b, base_conf, mode in title_cands:
+                    neigh_boxes, neigh_norm = _neighborhood_for(b, sibling_anchors)
+                    nb_score, contradictory = _score_neighborhood(neigh_norm, target_norm, desc, coin, kind)
+                    eff_mode = f"{mode}+disambig" if (len(title_cands) > 1 and nb_score != 0.0) else mode
+                    eff_conf = max(0.05, min(1.0, base_conf + (0.04 if nb_score > 0.3 else 0.0)))
+                    scored_cands.append((nb_score, eff_conf, box_id, b, neigh_boxes, eff_mode, contradictory))
+                scored_cands.sort(key=lambda x: (x[0], x[1]), reverse=True)
+                top_nb_score, top_conf, top_id, top_box, top_neigh, top_mode, top_contradict = scored_cands[0]
+                if not (len(scored_cands) == 1 and top_contradict):
+                    chosen = (top_id, top_box, top_neigh, top_conf, top_mode)
+            else:
+                # 标题被漏扫时的兜底：仅凭高独特度敌怪核心名（长度 >= 3）在正文框中定位
+                enemy_core, _ = self._extract_decision_desc_keywords(desc)
+                if len(enemy_core) >= 3:
+                    for box_id, b, bn in card_boxes:
+                        if box_id in used_box_ids:
+                            continue
+                        if enemy_core in bn:
+                            chosen = (box_id, b, [b], 0.80, "desc_core")
+                            break
+
+                    # 联机悬赏可能把「飞行Ⅱ」读成「飞行Ⅰ」，同时把「开天 / 汽水瓶」截成两行。
+                    # 保留阶数校验，仅当同列相邻两行唯一、完整匹配协议描述和报酬时用正文定位。
+                    if chosen is None and coop_mode and kind == "bounty" and coin is not None:
+                        expected = self._norm_decision_text(desc)
+                        pairs = [
+                            (first_id, first, second_id, second)
+                            for first_id, first, a in card_boxes
+                            if first_id not in used_box_ids and expected.startswith(a) and "添加" in a
+                            for second_id, second, b in card_boxes
+                            if second_id not in used_box_ids and first_id != second_id
+                            and abs(first.x - second.x) <= w * 0.025
+                            and 0 < second.cy - first.cy <= h * 0.055
+                            and a + b == expected and f"获得{coin}资金" in b
+                        ]
+                        if len(pairs) == 1:
+                            top_id, first, second_id, second = pairs[0]
+                            used_box_ids.add(second_id)
+                            chosen = (top_id, first, [first, second], 0.90, "desc_two_lines")
+
+            if chosen is None:
+                continue
+
+            top_id, top_box, top_neigh, top_conf, top_mode = chosen
+            used_box_ids.add(top_id)
+            tap_boxes = [top_box] + [
+                nb for nb in top_neigh
+                if nb is not top_box and abs(nb.cx - top_box.cx) <= w * 0.14 and -h * 0.02 <= (nb.cy - top_box.cy) <= h * 0.20
+            ]
+            x0 = min(item.x for item in tap_boxes)
+            y0 = min(item.y for item in tap_boxes)
+            x1 = max(item.x + item.w for item in tap_boxes)
+            y1 = max(item.y + item.h for item in tap_boxes)
+            tx = max(0, min(w - 1, int(round((x0 + x1) * 0.5))))
+            ty = max(0, min(h - 1, int(round((y0 + y1) * 0.5))))
+            all_matches.append(
+                {
+                    "opt_idx": opt_idx,
+                    "name": name,
+                    "tap_point": (tx, ty),
+                    "confidence": float(round(top_conf, 4)),
+                    "match_mode": top_mode,
+                    "rank_index": int(rank_idx),
+                }
+            )
+
+        return {
+            "matched": all_matches[0] if all_matches else None,
+            "all_matches": all_matches,
+            "confirm_point": confirm_pt,
+            "ocr_box_count": len(boxes),
+        }
 
     @staticmethod
     def _classify_equip_role(text: str) -> str:
@@ -4726,18 +5087,25 @@ class StrongholdVision:
         in_shop_only: bool = True,
         controls_only: bool = False,
         with_refresh_cost: bool = False,
+        preserve_camera: bool = False,
     ) -> LiveScreenState:
         """controls_only 跳过经济和商品详情，保留商店条晋升判断。叠加 read_shop=False 时仅核验阶段。"""
         img = _normalize_bgr_uint8(image)
         if img is None:
             return LiveScreenState(width=0, height=0, theme=theme or "terminal")
         h, w = img.shape[:2]
-        vx, vy, vw, vh = self.geo.update_viewport_from_image(img, k=k)
+        # A closed drawer or transient drag frame cannot calibrate the expanded
+        # boss layout. Keep the mirror and hand offset from the last stable view.
+        if preserve_camera:
+            vx, vy, vw, vh = self.geo.resolve_viewport(w, h)
+        else:
+            vx, vy, vw, vh = self.geo.update_viewport_from_image(img, k=k)
         classic_k = classic_shop.panel_scale(img, self.geo) if theme in (None, "terminal") else None
         if classic_k and classic_k != k:
             k = classic_k
             # Re-evaluate the bench in the same coordinate system as the shop.
-            vx, vy, vw, vh = self.geo.update_viewport_from_image(img, k=k)
+            if not preserve_camera:
+                vx, vy, vw, vh = self.geo.update_viewport_from_image(img, k=k)
         eff_theme = theme or ("terminal" if classic_k else self.detect_shop_theme(img))
         st = LiveScreenState(width=w, height=h, theme=eff_theme, classic_ui_scale=classic_k)
 
@@ -4747,8 +5115,20 @@ class StrongholdVision:
         banner = self._join_ocr_text(sorted_top)
         st.raw_banner = banner
 
-        # 悬赏弹窗的半透明遮罩后还能读到上一阶段的生命值和按钮，不能写进当前帧。
-        if any(token in banner for token in ("悬赏决策", "选定悬赏", "悬赏目标")):
+        # 回合间决策弹窗（悬赏/战术/补给/机密商店/更换指令）的半透明遮罩后还能读到上一阶段的生命值和按钮，不能写进当前帧。
+        if any(
+            token in banner
+            for token in (
+                "悬赏决策",
+                "选定悬赏",
+                "悬赏目标",
+                "战术决策",
+                "道具补给",
+                "装备补给",
+                "机密商店",
+                "更换指令",
+            )
+        ):
             return st
 
         st.round_num, st.is_question_round = self._read_banner_round(context, img, sorted_top)

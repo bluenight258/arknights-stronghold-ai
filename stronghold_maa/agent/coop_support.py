@@ -248,14 +248,17 @@ COOP_STRATEGY_LOCKED_TOKENS: tuple[str, ...] = (
 COOP_REWARD_TAKEN_TOKENS: tuple[str, ...] = (
     "已被选择",
     "已被选",
-    "已选择",
-    "已选定",
     "不可选",
     "已占用",
     "已领取",
     "已售罄",
     "已被队友",
     "他人已选",
+)
+_REWARD_SELECTED_STATE_TOKENS: tuple[str, ...] = (
+    "当前选择",
+    "已选择",
+    "已选定",
 )
 _REWARD_HUD_NOISE_TOKENS: tuple[str, ...] = (
     "收起",
@@ -265,17 +268,44 @@ _REWARD_HUD_NOISE_TOKENS: tuple[str, ...] = (
     "可放置角色",
     "剩余可放置",
     "当前选择",
+    "已选择",
+    "已选定",
     "当前轮到你决策",
     "轮到你决策",
     "正在决策",
     "当前无法进行选择",
     "无法进行选择",
     "倒计时结束仍未选定",
+    "计时结束仍未选定将自动分配",
+    "计时结束仍未选定",
+    "倒计时结束",
     "选定后将无法更改",
     "无需消耗资金",
     "获得装备补给",
     "选定悬赏目标",
+    "定悬赏目标",
     "获取额外奖励",
+    "进行协同调整",
+    "做好迎战准备",
+)
+_TOP_BANNER_NOISE_HINTS: tuple[str, ...] = (
+    "选择",
+    "决策",
+    "目标",
+    "计时",
+    "倒计时",
+    "自动分配",
+    "补给",
+    "商店",
+    "指令",
+    "协同",
+    "迎战",
+    "准备",
+    "轮到",
+    "无法更改",
+    "额外奖励",
+    "无需消耗",
+    "博士",
 )
 _CONFIRM_TEXT_RE = re.compile(r"^(确认选择|确认|确定|选定|领取|领取奖励|选择)$")
 _VALID_TEXT_RE = re.compile(r"[\u4e00-\u9fffA-Za-z0-9]")
@@ -497,7 +527,7 @@ def _rect_iou(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> flo
 
 
 def _check_button_lit(img: np.ndarray, pt: tuple[int, int]) -> bool:
-    """只有实际检测到亮青绿或高亮区域时，确认键才可点击。"""
+    """支持青绿、琥珀金/暖黄及高对比高亮白字确认键，仅拦截明显低亮暗灰禁用按钮。"""
     h, w = img.shape[:2]
     cx, cy = pt
     rx0, rx1 = max(0, cx - int(w * 0.045)), min(w, cx + int(w * 0.045))
@@ -505,11 +535,19 @@ def _check_button_lit(img: np.ndarray, pt: tuple[int, int]) -> bool:
     patch = img[ry0:ry1, rx0:rx1]
     if patch.size == 0:
         return False
+    b_c = patch[:, :, 0].astype(np.float32)
     g_c = patch[:, :, 1].astype(np.float32)
     r_c = patch[:, :, 2].astype(np.float32)
+    rgb_max = np.maximum(np.maximum(b_c, g_c), r_c)
+    rgb_min = np.minimum(np.minimum(b_c, g_c), r_c)
     teal_ratio = float(((g_c > 110.0) & (g_c > r_c + 12.0)).mean())
-    bright_ratio = float((g_c > 150.0).mean())
-    return (teal_ratio >= 0.08) or (bright_ratio >= 0.25)
+    warm_ratio = float(((r_c > 135.0) & (r_c > b_c + 25.0) & (g_c >= 75.0)).mean())
+    bright_ratio = float((rgb_max > 150.0).mean())
+    white_hi_ratio = float((rgb_min >= 185.0).mean())
+    p95_v = float(np.percentile(rgb_max, 95))
+    p10_v = float(np.percentile(rgb_max, 10))
+    high_contrast_white = (white_hi_ratio >= 0.025) and (p95_v >= 200.0) and ((p95_v - p10_v) >= 90.0)
+    return (teal_ratio >= 0.08) or (warm_ratio >= 0.08) or (bright_ratio >= 0.25) or high_contrast_white
 
 
 def _sample_card_visual_stats(img: np.ndarray, bbox: tuple[int, int, int, int]) -> tuple[float, float, float]:
@@ -564,6 +602,24 @@ def _sample_card_coop_visual_stats(
     else:
         avatar_color_ratio = 0.0
     return p90_v, mean_v, sat_hi_ratio, med_v, light_gray_ratio, avatar_color_ratio, bright_ratio
+
+
+def is_coop_spectator_view(image: Any) -> bool:
+    """联机观战底栏同时有青色底、左侧亮蓝眼睛和白色队友名。"""
+    if not isinstance(image, np.ndarray) or image.ndim != 3 or image.shape[2] < 3:
+        return False
+    h, w = image.shape[:2]
+    if h < 180 or w < 320:
+        return False
+    # 眼睛与昵称分区取样，避免仅凭某张蓝色商店卡判定观战。
+    bar = image[int(h * .84):int(h * .868), int(w * .389):int(w * .611), :3]
+    b, g, r = bar.astype(np.int16).transpose(2, 0, 1)
+    teal = (b >= 105) & (g >= 95) & (b - r > 55) & (g - r > 45) & (np.abs(g - b) < 58)
+    if teal.mean() < .64:
+        return False
+    eye = (b > 205) & (g > 156) & (r < 83)
+    text = (b > 179) & (g > 179) & (r > 163)
+    return bool(eye[:, :bar.shape[1] // 6].mean() > .07 and text[:, bar.shape[1] // 4:].mean() > .015)
 
 
 def _check_coop_top_right_turn_teal(img: np.ndarray) -> tuple[bool, float]:
@@ -667,6 +723,7 @@ def cluster_coop_reward_options(
     confirm_lit = False
     waiting_for_others = False
     header_my_turn = False
+    clipped_deploy_label = False
     header_non_turn_text = False
     raw_card_boxes: list[Any] = []
     skipped_reasons: list[str] = []
@@ -685,11 +742,6 @@ def cluster_coop_reward_options(
             if not re.fullmatch(r"(\d{1,2}|COUNTDOWN|秒)", htxt, flags=re.IGNORECASE):
                 header_non_turn_text = True
 
-    if not waiting_for_others and not header_my_turn and header_non_turn_text:
-        has_hdr_px, hdr_teal = _check_coop_top_right_turn_teal(img)
-        if has_hdr_px and hdr_teal < 0.025:
-            waiting_for_others = True
-
     for b in sorted(body_boxes, key=lambda x: (x.y, x.x)):
         txt = str(getattr(b, "text", "") or "").replace(" ", "").strip()
         if not txt:
@@ -703,14 +755,43 @@ def cluster_coop_reward_options(
                 confirm_pt = cand_pt
                 confirm_lit = _check_button_lit(img, cand_pt)
             continue
-        if any(tok in txt for tok in _REWARD_HUD_NOISE_TOKENS):
+        if txt in _REWARD_SELECTED_STATE_TOKENS:
             continue
+        if any(tok in txt for tok in _REWARD_HUD_NOISE_TOKENS):
+            # 若「当前选择 / 已选择 / 已选定」与卡片正文粘连在同一 OCR 框中，仅剥离选中态前缀并保留卡片内容
+            rem = txt
+            for sel_tok in _REWARD_SELECTED_STATE_TOKENS:
+                rem = rem.replace(sel_tok, "")
+            non_sel_noise = any(
+                tok in rem for tok in _REWARD_HUD_NOISE_TOKENS if tok not in _REWARD_SELECTED_STATE_TOKENS
+            )
+            if (
+                rem
+                and rem != txt
+                and not non_sel_noise
+                and (_looks_like_card_header(rem, matcher) or _looks_like_card_body(rem))
+            ):
+                pass
+            else:
+                continue
         if b.cx >= w * 0.92 or b.cx < w * 0.08 or b.cy < h * 0.14 or b.cy >= h * 0.87:
+            continue
+        # 卡片区在 93% 屏宽截断，背后的「可放置角色」可能只剩两三个字。
+        # 只忽略贴着右边界的短残片。不能按出现顺序截前六项，也不能删除正常卡面文案。
+        if (txt in ("可放", "可放置", "可放置角", "剩余可放", "剩余可放置")
+                and b.x >= .86 * w and b.x + b.w >= .915 * w and .54 * h <= b.cy <= .73 * h):
+            clipped_deploy_label = True
             continue
         if not _VALID_TEXT_RE.search(txt):
             skipped_reasons.append(f"garbage_box:{txt!r}")
             continue
         raw_card_boxes.append(b)
+
+    # 轮选结束的过渡帧仍有完整卡面，但右上角只剩快进符号。
+    if not waiting_for_others and not header_my_turn and (header_non_turn_text or clipped_deploy_label):
+        has_pixels, teal = _check_coop_top_right_turn_teal(img)
+        if has_pixels and teal < .025:
+            waiting_for_others = True
 
     if waiting_for_others:
         return CoopRewardClusterResult(
@@ -767,7 +848,7 @@ def cluster_coop_reward_options(
             lines.append(_LineBox(boxes=[b], x0=bx0, y0=by0, x1=bx1, y1=by1, text=str(b.text).strip()))
 
     # 第二步：将同一张卡片内纵向堆叠的标题+描述行聚类为独立卡片，绝不跨行吞并两张上下卡
-    max_v_gap = max(36.0, h * 0.088)
+    max_v_gap = max(44.0, h * 0.105)
     max_card_h = h * 0.34
     max_card_w = w * 0.34
     clusters: list[_CardCluster] = []
@@ -792,6 +873,15 @@ def cluster_coop_reward_options(
                 continue
             # 防上下两排 2x3 卡粘连：若已有卡片正文且新行像另一张卡标题，拒绝合并
             if ln_is_hdr and v_gap >= h * 0.042 and any(_looks_like_card_body(prev.text) for prev in c.lines):
+                continue
+            # 防顶部残余提示横幅与第一排卡片标题粘连，留待 >6 容错阶段剔除
+            if (
+                ln_is_hdr
+                and c.cy < h * 0.19
+                and not any(_looks_like_card_header(prev.text, matcher) for prev in c.lines)
+                and not any(_looks_like_card_body(prev.text) for prev in c.lines)
+                and any(tok in c.joined_text.replace(" ", "") for tok in _TOP_BANNER_NOISE_HINTS)
+            ):
                 continue
             sc = ov_ratio * 2.0 - (max(0.0, v_gap) / max(1.0, float(h)))
             if sc > best_score:
@@ -842,25 +932,92 @@ def cluster_coop_reward_options(
         )
 
     # 第四步：按行归组并按行优先（上->下，左->右）编排索引，自动识别 2x3 / 1x6 / 1x3
-    row_tol = max(45.0, h * 0.14)
-    rows: list[list[_CardCluster]] = []
-    for c in sorted(valid_clusters, key=lambda item: (item.cy, item.cx)):
-        placed = False
-        for row in rows:
-            row_cy = sum(item.cy for item in row) / len(row)
-            if abs(c.cy - row_cy) <= row_tol:
-                row.append(c)
-                placed = True
-                break
-        if not placed:
-            rows.append([c])
-    rows.sort(key=lambda r: sum(item.cy for item in r) / len(r))
-    for row in rows:
-        row.sort(key=lambda item: item.cx)
+    def _group_clusters_to_rows(c_list: list[_CardCluster]) -> tuple[list[list[_CardCluster]], list[_CardCluster]]:
+        row_tol_local = max(45.0, h * 0.14)
+        grouped: list[list[_CardCluster]] = []
+        for item_c in sorted(c_list, key=lambda item: (item.cy, item.cx)):
+            placed_local = False
+            for row_g in grouped:
+                row_cy = sum(item.cy for item in row_g) / len(row_g)
+                if abs(item_c.cy - row_cy) <= row_tol_local:
+                    row_g.append(item_c)
+                    placed_local = True
+                    break
+            if not placed_local:
+                grouped.append([item_c])
+        grouped.sort(key=lambda r: sum(item.cy for item in r) / len(r))
+        for row_g in grouped:
+            row_g.sort(key=lambda item: item.cx)
+        return grouped, [item_c for row_g in grouped for item_c in row_g]
 
-    ordered: list[_CardCluster] = [c for row in rows for c in row]
+    rows, ordered = _group_clusters_to_rows(valid_clusters)
+
+    if len(ordered) > 6:
+        # 容错 1：先剔除明显位于顶部残余横幅区（cy < 0.19h 且像提示横幅）的噪点簇
+        pruned_clusters: list[_CardCluster] = []
+        for c in valid_clusters:
+            clean_c = c.joined_text.replace(" ", "").strip()
+            is_top_banner_zone = c.cy < h * 0.19
+            is_card_hdr = _looks_like_card_header(clean_c, matcher)
+            is_card_body = _looks_like_card_body(clean_c)
+            looks_banner = any(tok in clean_c for tok in _TOP_BANNER_NOISE_HINTS) or (
+                not is_card_hdr and not is_card_body
+            )
+            if is_top_banner_zone and not is_card_hdr and looks_banner:
+                skipped_reasons.append(f"top_banner_pruned:{clean_c[:20]!r}")
+                continue
+            pruned_clusters.append(c)
+        if len(pruned_clusters) < len(valid_clusters):
+            valid_clusters = pruned_clusters
+            rows, ordered = _group_clusters_to_rows(valid_clusters)
+
+    if len(ordered) > 6:
+        # 容错 2：对同一卡片内因换行间距略大拆开的相邻碎片簇做受限合并（满足宽高上限与水平重叠）
+        merge_max_v_gap = max(76.0, h * 0.175)
+        merged_clusters = list(valid_clusters)
+        while len(merged_clusters) > 6:
+            best_pair: tuple[float, float, int, int] | None = None
+            for i in range(len(merged_clusters)):
+                for j in range(i + 1, len(merged_clusters)):
+                    ca, cb = merged_clusters[i], merged_clusters[j]
+                    top_c, bot_c = (ca, cb) if ca.y0 <= cb.y0 else (cb, ca)
+                    v_gap = bot_c.y0 - top_c.y1
+                    if v_gap > merge_max_v_gap or v_gap < -max(10.0, h * 0.025):
+                        continue
+                    new_h = max(top_c.y1, bot_c.y1) - min(top_c.y0, bot_c.y0)
+                    new_w = max(top_c.x1, bot_c.x1) - min(top_c.x0, bot_c.x0)
+                    if new_h > max_card_h or new_w > max_card_w:
+                        continue
+                    ov_x = max(0, min(top_c.x1, bot_c.x1) - max(top_c.x0, bot_c.x0))
+                    min_w = max(1, min(top_c.w, bot_c.w))
+                    ov_ratio = ov_x / float(min_w)
+                    if ov_ratio < 0.25:
+                        continue
+                    # 严防 2x3 上下两张完整卡片被错误合并
+                    bot_first_is_hdr = bool(bot_c.lines) and _looks_like_card_header(bot_c.lines[0].text, matcher)
+                    top_has_body = any(_looks_like_card_body(ln.text) for ln in top_c.lines)
+                    if bot_first_is_hdr and top_has_body:
+                        continue
+                    cand_key = (float(max(0.0, v_gap)), -ov_ratio)
+                    if best_pair is None or cand_key < (best_pair[0], best_pair[1]):
+                        best_pair = (cand_key[0], cand_key[1], i, j)
+            if best_pair is None:
+                break
+            _, _, idx_a, idx_b = best_pair
+            ca, cb = merged_clusters[idx_a], merged_clusters[idx_b]
+            top_c, bot_c = (ca, cb) if ca.y0 <= cb.y0 else (cb, ca)
+            skipped_reasons.append(f"fragment_merged:{top_c.joined_text[:12]!r}+{bot_c.joined_text[:12]!r}")
+            for ln in bot_c.lines:
+                top_c.add_line(ln)
+            merged_clusters.pop(idx_b)
+            if top_c is cb:
+                merged_clusters[idx_a] = top_c
+        valid_clusters = merged_clusters
+        rows, ordered = _group_clusters_to_rows(valid_clusters)
+
     if len(ordered) > 6:
         # 超过 6 个聚类说明存在非卡片误检或布局异常，仅拒绝异常而非盲选
+        detail_desc = ",".join(f"{c.joined_text[:10]}@({int(c.cx)},{int(c.cy)})" for c in ordered[:8])
         return CoopRewardClusterResult(
             layout="coop_misaligned",
             waiting_for_others=False,
@@ -868,7 +1025,8 @@ def cluster_coop_reward_options(
             confirm_lit=confirm_lit,
             all_options=[],
             selectable_options=[],
-            skipped_reasons=skipped_reasons + [f"too_many_clusters:{len(ordered)}"],
+            skipped_reasons=skipped_reasons
+            + [f"too_many_clusters:{len(ordered)}", f"too_many_clusters_detail:{detail_desc}"],
         )
 
     if len(rows) >= 2:

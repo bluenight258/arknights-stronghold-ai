@@ -368,7 +368,8 @@ def _checked_review_frame(
     # Full controls-only mode reads the phase and round without a shop scan.
     trace.ocr_calls += 1
     with vis.same_frame_ocr(context, img):
-        phase = vis.read_state(context, img, read_shop=False, controls_only=True, k=k)
+        phase = vis.read_state(context, img, read_shop=False, controls_only=True, k=k,
+                               preserve_camera=not expanded)
         if (not phase.is_rest_phase or phase.is_battle or phase.is_ready or phase.in_promo_pick
                 or (not expanded and vis.is_shop_expanded(context, img, k=k))
                 or phase.round_num != round_num or vis.read_money(context, img, k=k) != money
@@ -410,17 +411,21 @@ def inspect_target(
     vis = owner.vision
     ctrl = actor.ctrl
     k = actor.k
+    # The bench detector needs the open-camera portrait row even when the
+    # receipt being verified is equipment, not a purchase or sale.
+    bench_target = isinstance(target.position, int)
+    needs_open = bench_target or target.equips is None
 
     def checked_frame(expected_expanded: bool | None = None, *, allow_open: bool = False):
         result = _checked_review_frame(
             owner=owner, actor=actor, context=context, round_num=round_num, money=target.money, trace=trace,
-            expected_expanded=expected_expanded, require_expanded=target.equips is None,
-            allow_open=allow_open and isinstance(target.position, int),
+            expected_expanded=expected_expanded, require_expanded=needs_open,
+            allow_open=allow_open and bench_target,
         )
         if result is None:
             return None
         img, expanded = result
-        if not expanded and target.equips is None:
+        if not expanded and needs_open:
             return result
         if target.vacant is not None:
             if not expanded or _occupied_endpoint(vis, img, k, target.position, target.vacant) != target.position:
@@ -450,7 +455,7 @@ def inspect_target(
     frame = checked_frame(allow_open=True)
     if frame is None:
         return False
-    if not frame[1] and isinstance(target.position, int) and target.equips is None:
+    if not frame[1] and bench_target:
         time.sleep(.12)
         if checked_frame(False, allow_open=True) is None or not before_click():
             return False

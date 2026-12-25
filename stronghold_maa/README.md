@@ -77,6 +77,19 @@
 3. 「演练预览」读取一帧，独立推演并在日志上方显示计划与预计余款。单回合辅助与自动托管会向游戏发送操作。
 4. 需要连续对局时，在启动自动托管前开启「自动连打」。开局策略选「自动」时，下一局优先沿用上局实选，包括纠错后确认的策略。找不到或被占用时照常选备选。手选、锁定和联机自定义顺位优先。关闭后本局结算即停止。切换到预设、校准或纠错页时，运行中的任务仍可从顶栏停止。
 
+### 联机选奖与拖动
+
+- 联机六选一会核对顺位和队友已选的卡片。原生抓包用回执更新可选项，画面识别会过滤侧栏残字，并参考卡片说明区分同名悬赏。淘汰进入观战后等待结算。
+- 自动拖动干员和装备前会确认商店已收起。抓包模式可连续拖动，纯 OCR 需要展开商店重新看牌，开合次数会更多。
+
+### 自动刷角标
+
+在「作战台」选择「自动托管」，把开局策略设为「自动」，打开「自动刷角标」后启动。开关默认关闭，打开时会一并开启自动连打和自动识图选策。若已锁定手选策略，请先解锁。命令行可用 `python -X utf8 run_live.py --mode auto --farm-badges`。
+
+- 每局在「2/3 选择策略」看头像右上角。**只有彩色角标算满级**。金标、无标和 NEW 仍可选。上局实选未满级且可用时优先沿用，刷满后换下一个。
+- 单人、联机、OCR 和抓包模式都按画面复核角标。联机会避开队友已选的策略，手动设置的备选范围和专精模型的限制仍有效。
+- 当前页没有合适的策略时自动翻页。看不清角标或详情不符时不会盲点确认。未找到可用策略时保留选策页等待复查或手选。可在实时日志里搜索「自动刷角标」。
+
 ### 抓包状态
 
 在 Windows 上使用「抓包加速」时，源码版双击 `launch_admin_workbench.bat`，便携版双击 `启动桌面端控制台(管理员·抓包推荐).bat`。确认 Windows 管理员提示后，点「重验」检查环境。
@@ -121,8 +134,8 @@ AlphaArk 按购买时应付的金额检查余额。至简和真理的购买价�
 在 Windows 64 位环境准备运行资源、Pillow、NSIS 3、npm 和 MinGW-w64。将 [Node.js v24.24.0 官方压缩包](https://nodejs.org/dist/v24.24.0/node-v24.24.0-win-x64.zip) 原样放到下例的 `node-inputs`，旁边放 `arknights-live` Git 仓库，须含[固定版本](https://github.com/c-x-b/arknights-live/tree/63375f884d2e2caddcffd923b1934e25c8174cbe)。构建脚本核对压缩包，只导出该提交的源码，不读参考仓的游戏数据、历史录制和本地构建产物。省略 `--node-release` 可构建纯原生抓包版。安装程序使用 NSIS 3.13，若编译器已在 PATH 中，可省略 `--makensis` 参数。
 
 ```powershell
-python -X utf8 stronghold_maa/scripts/build_portable_release.py --full-experience --node-release node-inputs --out-zip dist/StrongholdAI-V8.3.3-FullExperience-Portable-win64.zip
-python -X utf8 stronghold_maa/scripts/build_windows_installer.py dist/StrongholdAI-V8.3.3-FullExperience-Portable-win64.zip --makensis 'C:\Program Files (x86)\NSIS\makensis.exe'
+python -X utf8 stronghold_maa/scripts/build_portable_release.py --full-experience --node-release node-inputs --out-zip dist/StrongholdAI-V8.3.4-FullExperience-Portable-win64.zip
+python -X utf8 stronghold_maa/scripts/build_windows_installer.py dist/StrongholdAI-V8.3.4-FullExperience-Portable-win64.zip --makensis 'C:\Program Files (x86)\NSIS\makensis.exe'
 ```
 
 安装版使用同一份 ZIP。脚本会核对旁边的 SHA-256 文件并重新执行打包审计，然后在相同目录生成 EXE 和校验文件。安装程序面向当前用户，要求目标目录为空。卸载时按安装清单移除文件，保留后续创建的预设和日志。请在卸载前退出助手。

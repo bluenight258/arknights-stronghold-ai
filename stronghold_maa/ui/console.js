@@ -1,6 +1,7 @@
 // ── 控制台主引导：图标库、运行模式、元数据、设备扫描、启停、手动接管、日志与状态轮询 ──
 
 const symbols = {
+  medal: "M5 3h5l2 5 2-5h5l-4 7M5 3l4 7m3-1a6 6 0 1 0 0 12 6 6 0 1 0 0-12m0 4v4m-2-2h4",
   terminal: "m4 6 6 6-6 6m9 0h7",
   layers: "m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5",
   settings: "M3 6h9m4 0h5M3 18h3m4 0h11M14 4a2 2 0 1 0 .1 0M8 16a2 2 0 1 0 .1 0",
@@ -60,6 +61,21 @@ function selectMode(mode) {
   });
 }
 
+async function onFarmBadgesChange() {
+  const farm = byId("chkFarmBadges");
+  if (farm.checked) {
+    byId("chkAutoNext").checked = true;
+    if (!byId("chkAutoPickStrategy").checked) {
+      await updateManualSetting({auto_pick_strategy: true});
+      if (!byId("chkAutoPickStrategy").checked) {
+        farm.checked = false;
+        showToast("请先打开自动识图选策");
+      }
+    }
+  }
+  syncControls();
+}
+
 function syncControls() {
   const running = lastTaskStatus === "running";
   const stopping = lastTaskStatus === "stopping";
@@ -107,8 +123,16 @@ function syncControls() {
   const repeat = byId("chkAutoNext");
   const mode = running ? lastTaskMode : currentMode;
   repeat.disabled = running || stopping || Boolean(pendingTask);
+  const farm = byId("chkFarmBadges");
+  const locked = !running && !stopping && isStrategyLockActive();
+  if (locked) farm.checked = false;
+  farm.disabled = repeat.disabled || locked || mode !== "auto";
+  byId("badgeFarmHint").textContent = locked ? "请先取消手选锁定" :
+    mode !== "auto" ? "自动托管时生效" :
+    farm.checked && !byId("chkAutoPickStrategy").checked ? "自动选策已关闭" :
+    "彩标跳过，金标继续";
   byId("repeatHint").textContent = mode !== "auto" ? "自动托管时生效" :
-    repeat.checked ? "优先沿用上局策略" : "结算后停止";
+    !repeat.checked ? "结算后停止" : farm.checked ? "刷满彩标后换策略" : "优先沿用上局策略";
   byId("setupSummary").textContent = (brainZone === "coop" ? "联机" : "单人") + " · "
     + ([...document.querySelectorAll(".mode-opt")].find(el => el.dataset.mode === mode)?.querySelector("b")?.textContent || "选择模式");
   const qPause = byId("btnQuickPause");
@@ -171,6 +195,11 @@ async function startTask() {
     return;
   }
   const brainCfg = selectedBrainConfig();
+  const farmBadges = currentMode === "auto" && byId("chkFarmBadges").checked;
+  if (farmBadges && !byId("chkAutoPickStrategy").checked) {
+    showToast("请先打开自动识图选策，或关闭自动刷角标");
+    return;
+  }
   const alphaArkErr = validateAlphaArkStart(brainCfg);
   if (alphaArkErr) {
     showToast(alphaArkErr);
@@ -192,6 +221,7 @@ async function startTask() {
     avoid_covenants: [...avoidSet],
     prefer_hotkeys: byId("chkHotkeys").checked,
     auto_next: byId("chkAutoNext") ? byId("chkAutoNext").checked : true,
+    farm_badges: farmBadges,
     reset_memory: byId("chkResetMemoryOnStart") ? byId("chkResetMemoryOnStart").checked : true,
     ui_scale: parseFloat(byId("selScale").value || "1.0"),
   };
@@ -757,6 +787,7 @@ async function pollStatus() {
     const stopping = d.status === "stopping";
     if ((running || stopping) && lastTaskMode === "auto" && typeof d.config?.auto_next === "boolean") {
       byId("chkAutoNext").checked = d.config.auto_next;
+      byId("chkFarmBadges").checked = d.config.farm_badges === true;
     }
     if (d.config && typeof syncCoopConfigFromStatus === "function") {
       syncCoopConfigFromStatus(d.config, running || stopping);
