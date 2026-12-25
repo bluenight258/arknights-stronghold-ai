@@ -48,7 +48,7 @@ class DemoRunner:
             )
         if op in ("rank", "card"):
             return dict(phase="offer" if state.get("promo") else "econ",
-                        ranked=[dict(logit=1.0, **row) for row in self.rows], value=0.25, tokens=24)
+                        ranked=[{"logit": 1.0, **row} for row in self.rows], value=0.25, tokens=24)
         raise AssertionError(op)
 
 
@@ -5297,3 +5297,269 @@ def test_get_brain_alphaark_variants_propagate_difficulty_mode_to_real_env(tmp_p
         )
         assert direct_coop.env.difficulty_mode == "mode_multi_abyss"
         assert direct_coop.env.catalog.waves.difficulty_mode == "mode_multi_abyss"
+
+
+def test_official_choice_tables_full_coverage_and_eff_acarm_mapping(demo):
+    """验证 135 悬赏 / 31 战术 / 116 装备 / 95 事件全量无损覆盖，且 24 条冗余 eff_acgarm* 全部映射到唯一 chess_item_*。"""
+    from agent.alphaark_policy import (
+        AlphaArkBrain,
+        AlphaArkPolicy,
+        describe_proto_decision_card,
+    )
+
+    _, b, _, _, _ = demo
+    assert AlphaArkPolicy is AlphaArkBrain
+    assert len(b.bounty_by_id) == 135
+    assert len(b.tactic_by_id) == 31
+    assert len(b.item_by_id) == 116
+    assert len(b.event_by_id) == 95
+    assert len(b.item_by_effect_id) == 140  # 116 实表 effectId + 24 冗余 eff_acgarm* 回退映射
+
+    # 1) 135 条悬赏全覆盖
+    for eid, row in b.bounty_by_id.items():
+        meta_mod = describe_proto_decision_card(eid, "bounty_hunter_1")
+        meta_cls = AlphaArkBrain.describe_proto_decision_card(eid, "bounty_hunter_1")
+        meta_inst = b.describe_proto_decision_card(eid, "bounty_hunter_1")
+        assert meta_mod == meta_cls == meta_inst
+        assert meta_mod["supported"] is True
+        assert meta_mod["is_skill_change"] is False
+        assert meta_mod["kind"] == "bounty"
+        assert meta_mod["card_id"] == eid
+        assert meta_mod["name"] == row["name"]
+        assert meta_mod["coin"] == int(row["coin"])
+        assert meta_mod["enemy_key"] == row["enemyKey"]
+        assert meta_mod["payout"] == row["payout"]
+        payload, _ = b.resolve_proto_decision_card(eid, "bounty_hunter_1")
+        assert payload["kind"] == "bounty" and payload["id"] == eid
+        assert payload["enemyKey"] == row["enemyKey"] and payload["coin"] == row["coin"]
+
+    # 2) 31 条战术全覆盖
+    for eid, row in b.tactic_by_id.items():
+        meta = b.describe_proto_decision_card(eid, "buff_select_1")
+        assert meta["supported"] is True and meta["kind"] == "tactic" and meta["card_id"] == eid
+        payload, _ = b.resolve_proto_decision_card(eid, "buff_select_1")
+        assert payload["kind"] == "tactic" and payload["id"] == eid
+        assert payload["tacticKind"] == row.get("kind")
+
+    # 3) 116 条 chess_item_* + 116 条原始 effectId + 24 条冗余 eff_acgarm* 全映射为 chess_item_*
+    redundant_acgarm: list[tuple[str, str]] = []
+    direct_effs = {row["effectId"] for row in b.item_by_id.values() if row.get("effectId")}
+    for cid, row in b.item_by_id.items():
+        assert cid.startswith("chess_item_")
+        for query_oid in (cid, row["effectId"]):
+            meta = describe_proto_decision_card(query_oid, "equip_free_1")
+            assert meta["supported"] is True and meta["kind"] == "item"
+            assert meta["card_id"] == cid
+            assert meta["is_golden"] is bool(row.get("isGolden"))
+            payload, _ = b.resolve_proto_decision_card(query_oid, "equip_free_1")
+            assert payload["kind"] == "item"
+            assert payload["id"] == cid and payload["id"].startswith("chess_item_")
+            assert not payload["id"].startswith("eff_ac")
+        eff_id = str(row.get("effectId") or "")
+        if eff_id.startswith("eff_acarm"):
+            g_eff = "eff_acgarm" + eff_id[len("eff_acarm"):]
+            if g_eff not in direct_effs:
+                redundant_acgarm.append((g_eff, cid))
+
+    assert len(redundant_acgarm) == 24
+    for g_eff, expected_cid in redundant_acgarm:
+        meta = describe_proto_decision_card(g_eff, "artifact_paid_5")
+        assert meta["supported"] is True and meta["kind"] == "item"
+        assert meta["card_id"] == expected_cid
+        payload, _ = b.resolve_proto_decision_card(g_eff, "artifact_paid_5")
+        assert payload["id"] == expected_cid and payload["id"].startswith("chess_item_")
+
+
+def test_proto_skill_change_and_unknown_oid_interception(demo):
+    """SKILL_CHANGE 事件与未知技能/奖励 OID 均被无损拦截并记录对应 entry_kind，绝不透传给 op='card'。"""
+    from agent.alphaark_policy import (
+        AlphaArkUnsupportedEntryError,
+        UNSUPPORTED_VERSION_REASON_CODE,
+        describe_proto_decision_card,
+    )
+
+    _, b, runner, _, _ = demo
+    runner.calls.clear()
+
+    # describe_proto_decision_card 绝不抛异常（含 None / 异常类型 / 未知值）
+    for bad_in in ("", None, 12345, "unknown_future_card_999"):
+        m = describe_proto_decision_card(bad_in)  # type: ignore[arg-type]
+        assert m["supported"] is False and m["is_skill_change"] is False
+
+    # 1) skill_change_1 / skill_change_2 / 自定义 type=="skill_change" / band_skill* / aceffect_band_* / eff_band*
+    b.event_by_id["custom_sc_ev"] = {"id": "custom_sc_ev", "type": "skill_change"}
+    sc_cases = [
+        ("aceffect_band_7", "skill_change_1"),
+        ("eff_band12", "skill_change_2"),
+        ("any_oid", "custom_sc_ev"),
+        ("band_skill_custom_1", None),
+        ("aceffect_band_72", None),
+        ("eff_band19", None),
+    ]
+    for oid, ev_id in sc_cases:
+        meta = b.describe_proto_decision_card(oid, ev_id)
+        assert meta["is_skill_change"] is True and meta["supported"] is False
+        with pytest.raises(AlphaArkUnsupportedEntryError) as exc_sc:
+            b.resolve_proto_decision_card(oid, ev_id)
+        assert exc_sc.value.entry_kind == "skill_change"
+        assert exc_sc.value.reason_code == UNSUPPORTED_VERSION_REASON_CODE
+        assert b.last_decision["entry_kind"] == "skill_change"
+
+    # rank_reward_cards_from_proto 遇 SKILL_CHANGE 不得调用 runner.request("card", ...)
+    with pytest.raises(AlphaArkUnsupportedEntryError) as exc_rank_sc:
+        b.rank_reward_cards_from_proto(None, [(0, "aceffect_band_7"), (1, "eff_band12")], event_id="skill_change_1")
+    assert exc_rank_sc.value.entry_kind == "skill_change"
+    assert not any(op == "card" for op, _ in runner.calls)
+
+    # 2) 未收录的未知奖励 OID -> entry_kind="reward"
+    with pytest.raises(AlphaArkUnsupportedEntryError) as exc_unk:
+        b.rank_reward_cards_from_proto(None, [(0, "enemyeffect_3_2"), (1, "enemyeffect_future_999")], event_id="bounty_hunter_1")
+    assert exc_unk.value.entry_kind == "reward"
+    assert "enemyeffect_future_999" in exc_unk.value.entries
+    assert b.last_decision["entry_kind"] == "reward"
+    assert not any(op == "card" for op, _ in runner.calls)
+
+
+def test_rank_reward_cards_from_proto_seat_modes_and_ocr_pick_reward_disambiguation(demo):
+    """测试 rank_reward_cards_from_proto 兼容 Seat/dict/None，以及 OCR pick_reward 重名悬赏消歧与无 last_seat 补全。"""
+    from agent.alphaark_policy import ProtoRankedCard
+    from agent.onnx_brain import EquipInst, UnitInst
+
+    o, b, r, st, _ = demo
+    seat = b.observe(o, st)
+    r.calls.clear()
+    r.rows = [
+        {"kind": "card", "idx": 2, "logit": 3.5},
+        {"kind": "card", "idx": 0, "logit": 1.2},
+        {"kind": "card", "idx": 1, "logit": -0.4},
+    ]
+    opts_proto = [
+        (1, "enemyeffect_10_5"),  # 悬赏·飞行II (暴鸰)
+        (3, "enemyeffect_10_6"),  # 悬赏·飞行II (开天汽水瓶)
+        (5, "eff_acarm041"),      # 维式重锤 -> 必须转成 chess_item_1_01_e_a
+    ]
+    ranked = b.rank_reward_cards_from_proto(seat, opts_proto, event_id="bounty_hunter_1")
+    assert len(ranked) == 3
+    assert all(isinstance(item, ProtoRankedCard) for item in ranked)
+    assert [item.opt_idx for item in ranked] == [5, 1, 3]
+    assert [item.rank for item in ranked] == [0, 1, 2]
+    assert ranked[0].kind == "item" and ranked[0].name == "维式重锤" and ranked[0].logit == 3.5
+    card_call = [payload for op, payload in r.calls if op == "card"][-1]
+    assert card_call["promo"] is False and card_call["shop"] == []
+    assert card_call["cards"][2]["id"] == "chess_item_1_01_e_a"
+
+    # 兼容 dict seat 与 seat=None 且 last_seat=None（从 env 补全 map/band/board/bench/bag）
+    b.last_seat = None
+    b._placed = ()
+    b.env.round_num = 9
+    b.env.level = 4
+    b.env.money = 12
+    b.env.hp = 22
+    b.env.strategy_id = "band_amiya"
+    b.env.board = [UnitInst(b.env.catalog.operators["拜松"], elite=True)]
+    b.env.bench = [UnitInst(b.env.catalog.operators["慕斯"], elite=False)]
+    b.env.equip_bag = [EquipInst(b.env.catalog.equipments["维式重锤"], elite=False)]
+    r.calls.clear()
+    r.rows = [{"kind": "card", "idx": 0, "logit": 2.0}]
+    ranked_env = b.rank_reward_cards_from_proto(None, [(2, "allybuff_select_1")], event_id="buff_select_1")
+    assert len(ranked_env) == 1 and ranked_env[0].opt_idx == 2 and ranked_env[0].name == "列装"
+    env_q = [payload for op, payload in r.calls if op == "card"][-1]
+    assert env_q["round"] == 9 and env_q["level"] == 4 and env_q["money"] == 12 and env_q["hp"] == 22
+    assert env_q["band"] == "band_amiya" and env_q["map"] == "m10"
+    assert len(env_q["board"]) == 1 and env_q["board"][0]["name"] == "拜松" and env_q["board"][0]["elite"] is True
+    assert len(env_q["bench"]) == 1 and env_q["bench"][0]["name"] == "慕斯"
+    assert len(env_q["bag"]) == 1 and env_q["bag"][0]["name"] == "维式重锤"
+
+    # OCR pick_reward：15 组重名悬赏卡精准消歧（含前 14 字全同、前缀嵌套「萨卡兹枯朽战士」vs「组长」、单字错认「无畏盟」）
+    r.calls.clear()
+    r.rows = [
+        {"kind": "card", "idx": 1, "logit": 4.2},
+        {"kind": "card", "idx": 0, "logit": 1.1},
+        {"kind": "card", "idx": 2, "logit": 0.5},
+        {"kind": "card", "idx": 3, "logit": -0.2},
+    ]
+    dup_opts = [
+        RewardOptionReading(0, "悬赏·飞行II", (200, 300), 10.0, "悬赏·飞行II 为自身接下来两场作战添加1只暴鸰，将其击倒者获得2资金"),
+        RewardOptionReading(1, "悬赏·飞行II", (500, 300), 10.0, "悬赏·飞行II 为自身接下来两场作战添加1只开天汽水瓶，将其击倒者获得2资金"),
+        RewardOptionReading(2, "悬赏·持续I", (800, 300), 10.0, "悬赏·持续I 为自身接下来两场作战添加1只萨卡兹枯朽战士，将其击倒者获得1资金"),
+        RewardOptionReading(3, "悬赏·损伤II", (1050, 300), 10.0, "悬赏·损伤II 为自身接下来两场作战添加1只无畏盟清扫小队，将其击倒者获得2资金"),
+    ]
+    picked = b.pick_reward(SimpleNamespace(kind="bounty", options=dup_opts, layout="coop_2x3"))
+    assert picked.col_idx == 1
+    ocr_q = [payload for op, payload in r.calls if op == "card"][-1]
+    assert [c["id"] for c in ocr_q["cards"]] == [
+        "enemyeffect_10_5",
+        "enemyeffect_10_6",
+        "enemyeffect_20_1",
+        "enemyeffect_20_5",
+    ]
+    # 无 last_seat 时 OCR pick_reward 也补全了 env 完整棋盘与策略信息
+    assert ocr_q["band"] == "band_amiya" and len(ocr_q["board"]) == 1
+
+
+@pytest.mark.skipif(not (ROOT / "manifest.json").is_file(), reason="Optional AlphaArk CPU release not installed")
+def test_installed_real_cpu_proto_card_3_and_6_and_eff_acarm_anti_zero_vector(game):
+    """实机 alphaark_cpu.exe 验证：3选1/6选1 真实推理 + eff_acarm* 倒排映射防零向量（与 chess_item_* 完全等价）。"""
+    import math
+    from agent.alphaark_policy import ProtoRankedCard
+
+    o, _, _ = game
+    b = o._get_brain("onnx", "alphaark")
+    st = scene(o, b)
+    seat = b.observe(o, st)
+
+    # 1) 真实 3选1 悬赏推理
+    bounty_3 = b.rank_reward_cards_from_proto(
+        seat,
+        [(0, "enemyeffect_10_4"), (1, "enemyeffect_10_5"), (2, "enemyeffect_10_6")],
+        event_id="enemy_initial_1_s",
+    )
+    assert len(bounty_3) == 3
+    assert all(isinstance(x, ProtoRankedCard) and math.isfinite(x.logit) for x in bounty_3)
+    assert [x.rank for x in bounty_3] == [0, 1, 2]
+    assert bounty_3[0].logit >= bounty_3[1].logit >= bounty_3[2].logit
+    assert {x.opt_idx for x in bounty_3} == {0, 1, 2}
+
+    # 2) 真实 6选1 联机悬赏推理 + 局部剩余 3 张保持原 opt_idx
+    bounty_6 = b.rank_reward_cards_from_proto(
+        seat,
+        [
+            (0, "enemyeffect_10_4"),
+            (1, "enemyeffect_10_5"),
+            (2, "enemyeffect_10_6"),
+            (3, "enemyeffect_11_4"),
+            (4, "enemyeffect_12_5"),
+            (5, "enemyeffect_13_4"),
+        ],
+        event_id="enemy_initial_10",
+    )
+    assert len(bounty_6) == 6
+    assert {x.opt_idx for x in bounty_6} == {0, 1, 2, 3, 4, 5}
+    assert len({round(x.logit, 5) for x in bounty_6}) >= 4
+
+    partial_coop = b.rank_reward_cards_from_proto(
+        seat,
+        [(2, "allybuff_select_1"), (4, "allybuff_select_2_1"), (5, "allybuff_select_2_2")],
+        event_id="buff_select_1",
+    )
+    assert {x.opt_idx for x in partial_coop} == {2, 4, 5}
+    assert all(x.kind == "tactic" and math.isfinite(x.logit) for x in partial_coop)
+
+    # 3) eff_acarm* / 冗余 eff_acgarm* 倒排映射防零向量实证：
+    #    同为 1 阶的 eff_acarm041(维式重锤) 与 eff_acarm066(盟约之币) 必须产生不同 logit，
+    #    且与直接传 chess_item_1_01_e_a / chess_item_1_03_e_a / chess_item_5_06_e_a 完全一致！
+    by_eff = b.rank_reward_cards_from_proto(
+        seat,
+        [(0, "eff_acarm041"), (1, "eff_acarm066"), (2, "eff_acgarm139")],
+        event_id="equip_free_1",
+    )
+    by_cid = b.rank_reward_cards_from_proto(
+        seat,
+        [(0, "chess_item_1_01_e_a"), (1, "chess_item_1_03_e_a"), (2, "chess_item_5_06_e_a")],
+        event_id="equip_free_1",
+    )
+    logits_eff = {x.opt_idx: x.logit for x in by_eff}
+    logits_cid = {x.opt_idx: x.logit for x in by_cid}
+    assert abs(logits_eff[0] - logits_eff[1]) > 0.1, "eff_acarm* 未映射为 chess_item_* 时会退化为相同零向量 logit"
+    for idx in (0, 1, 2):
+        assert math.isclose(logits_eff[idx], logits_cid[idx], rel_tol=1e-5, abs_tol=1e-5)

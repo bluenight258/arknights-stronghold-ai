@@ -18,7 +18,8 @@
      - 其余场下（`u.x < 1 or u.y < 1`）为整备席干员（右起 0..-9 -> 屏幕左起 `slot = 9 + u.y`，9 为最右首发槽）。
   3. 输出标准 `(kind, payload, ts)` 严格对齐 `PacketMatchState` 事件契约：
      `round_sync` / `shop_sync` / `bench_sync` / `board_sync` / `equip_sync` /
-     `ban_sync` / `battle_start` / `battle_result` / `action_ack`。
+     `ban_sync` / `battle_start` / `battle_result` / `action_ack` /
+     `decision_pick` / `decision_submit`。
 """
 
 from __future__ import annotations
@@ -261,6 +262,10 @@ def _u32(buf: bytes | memoryview, off: int) -> int:
     return struct.unpack_from("!I", buf, off)[0]
 
 
+def _u64(buf: bytes | memoryview, off: int) -> int:
+    return struct.unpack_from("!Q", buf, off)[0]
+
+
 def _read_utf8_str(buf: bytes, off: int, max_len: int = 256) -> tuple[str, int] | None:
     if off < 0 or off + 2 > len(buf):
         return None
@@ -500,6 +505,23 @@ class GamePhaseInfo:
 class DecisionHeader:
     options: tuple[str, ...]
     event_id: str | None = None
+    picked_states: tuple[int, ...] = ()
+    order: tuple[tuple[int, int], ...] = ()
+    turn_deadline_epoch_s: int | None = None
+    phase_deadline_epoch_s: int | None = None
+
+
+@dataclass(frozen=True)
+class DecisionPickReceipt:
+    seat: int
+    opt_idx: int
+    next_deadline_epoch_s: int | None
+    turn_seq: int
+
+
+@dataclass(frozen=True)
+class DecisionPickSubmit:
+    opt_idx: int
 
 
 @dataclass(frozen=True)
@@ -3258,9 +3280,11 @@ def parse_game_phase(payload: bytes) -> GamePhaseInfo | None:
 
 
 def parse_decision_pool(payload: bytes) -> DecisionHeader | None:
-    """解析 s2c:302 code=2 决策阶段候选池。"""
+    """解析 s2c:302 code=2 决策阶段候选池（含 picked_states / order / turn & phase deadline）。"""
     if len(payload) < 19 or payload[1] != 2:
         return None
+    raw_phase_dl = _u64(payload, 3)
+    phase_deadline_epoch_s = None if raw_phase_dl in (0, 0xFFFFFFFFFFFFFFFF) else int(raw_phase_dl)
     player_count = _u16(payload, 11)
     if player_count < 1 or player_count > 8:
         return None
@@ -3276,6 +3300,7 @@ def parse_decision_pool(payload: bytes) -> DecisionHeader | None:
     if opt_count < 1 or opt_count > 12:
         return None
     options: list[str] = []
+    picked_states: list[int] = []
     for i in range(opt_count):
         if off + 2 > len(payload):
             return None
@@ -3296,20 +3321,74 @@ def parse_decision_pool(payload: bytes) -> DecisionHeader | None:
         if idx != i or (picked > 4 and picked != 0xFF):
             return None
         options.append(oid)
+        picked_states.append(int(picked))
+
+    order_pairs: list[tuple[int, int]] = []
     event_id: str | None = None
+    turn_deadline_epoch_s: int | None = None
     if off + 2 <= len(payload):
         order_count = _u16(payload, off)
         after_order = off + 2 + order_count * 2
-        if 1 <= order_count <= 8 and after_order + 2 <= len(payload):
-            ev_len = _u16(payload, after_order)
-            if 3 <= ev_len <= 64 and after_order + 2 + ev_len <= len(payload):
-                try:
-                    ev = payload[after_order + 2 : after_order + 2 + ev_len].decode("ascii")
-                    if _RE_ASCII_IDENT.match(ev):
-                        event_id = ev
-                except UnicodeDecodeError:
-                    pass
-    return DecisionHeader(options=tuple(options), event_id=event_id)
+        if 1 <= order_count <= 8 and after_order <= len(payload):
+            for k in range(order_count):
+                seat_b = payload[off + 2 + k * 2]
+                state_b = payload[off + 2 + k * 2 + 1]
+                order_pairs.append((int(seat_b), int(state_b)))
+            if after_order + 2 <= len(payload):
+                ev_len = _u16(payload, after_order)
+                ev_end = after_order + 2 + ev_len
+                if 3 <= ev_len <= 64 and ev_end <= len(payload):
+                    try:
+                        ev = payload[after_order + 2 : ev_end].decode("ascii")
+                        if _RE_ASCII_IDENT.match(ev):
+                            event_id = ev
+                            if ev_end + 8 <= len(payload):
+                                raw_turn_dl = _u64(payload, ev_end)
+                                if raw_turn_dl not in (0, 0xFFFFFFFFFFFFFFFF):
+                                    turn_deadline_epoch_s = int(raw_turn_dl)
+                    except UnicodeDecodeError:
+                        pass
+    return DecisionHeader(
+        options=tuple(options),
+        event_id=event_id,
+        picked_states=tuple(picked_states),
+        order=tuple(order_pairs),
+        turn_deadline_epoch_s=turn_deadline_epoch_s,
+        phase_deadline_epoch_s=phase_deadline_epoch_s,
+    )
+
+
+def parse_decision_pick_s2c_332(payload: bytes) -> DecisionPickReceipt | None:
+    """解析 s2c:332 决策阶段单步选卡回执：`[seat:u8, opt_idx:u8, next_deadline_epoch_s:u64(!Q), turn_seq:u8]`。"""
+    if len(payload) < 11:
+        return None
+    seat = payload[0]
+    if seat < 1 or seat > 4:
+        return None
+    opt_idx = payload[1]
+    if opt_idx > 15:
+        return None
+    raw_dl = _u64(payload, 2)
+    next_deadline_epoch_s = None if raw_dl in (0, 0xFFFFFFFFFFFFFFFF) else int(raw_dl)
+    turn_seq = payload[10]
+    if turn_seq > 16:
+        return None
+    return DecisionPickReceipt(
+        seat=int(seat),
+        opt_idx=int(opt_idx),
+        next_deadline_epoch_s=next_deadline_epoch_s,
+        turn_seq=int(turn_seq),
+    )
+
+
+def parse_decision_pick_c2s_331(payload: bytes) -> DecisionPickSubmit | None:
+    """解析 c2s:331 决策阶段客户端选卡请求：`[opt_idx:u8]`。"""
+    if len(payload) < 1:
+        return None
+    opt_idx = payload[0]
+    if opt_idx > 15:
+        return None
+    return DecisionPickSubmit(opt_idx=int(opt_idx))
 
 
 def parse_wave(payload: bytes, limit_offset: int, round_num: int) -> list[WaveEntry]:
@@ -3635,7 +3714,7 @@ class StrongholdBinaryDecoder:
     卫戍协议二进制全链路解码器：
       - `feed_tcp_segment(seg)`：直连 `6000-6009`/`6100-6109` 走 `StrongholdFlowTracker`，
         回环 `127.0.0.1` 代理流走 `LocalProxyFlowRouter`，自动切帧并输出标准事件；
-      - `feed_frame(frame)`：直接消费已切分 `ProtoFrame`，精准解码 802/300/302/303/306/354/310/311/328/327；
+      - `feed_frame(frame)`：直接消费已切分 `ProtoFrame`，精准解码 802/300/302/303/306/354/310/311/328/327/331/332；
       - 输出标准 `(kind, payload, ts)` 元组，严格对齐 `PacketMatchState`。
     """
 
@@ -3664,6 +3743,7 @@ class StrongholdBinaryDecoder:
         self.frames_decoded: int = 0
         self.events_emitted: int = 0
         self.my_seat: int | None = None
+        self._seat_confirmed = False
         self.view_seat: int | None = None
         self.room_state: int | None = None
         self.battle_addr: str | None = None
@@ -3704,6 +3784,16 @@ class StrongholdBinaryDecoder:
         self._wave_extra_enemies: list[dict[str, Any]] = []
         self.active_enemy_effects: list[str] = []
         self.enemy_buff_summary: dict[str, Any] = {}
+        self.decision_active: bool = False
+        self.decision_event_id: str | None = None
+        self.decision_options: list[str] = []
+        self.decision_picked: dict[int, int] = {}
+        self.decision_order: list[int] = []
+        self.decision_turn_seq: int = 0
+        self.decision_current_seat: int | None = None
+        self.decision_turn_deadline_s: int | None = None
+        self.decision_phase_deadline_s: int | None = None
+        self.last_decision_submit_opt: int | None = None
         self.unknown_chess_ids: set[int] = set()
         self.unknown_item_ids: set[int] = set()
         self.unknown_bond_ids: set[int | str] = set()
@@ -3722,6 +3812,7 @@ class StrongholdBinaryDecoder:
 
     def _reset_match_state(self) -> None:
         self.my_seat = None
+        self._seat_confirmed = False
         self.view_seat = None
         self.mode_id = ""
         self.map_id = ""
@@ -3759,6 +3850,7 @@ class StrongholdBinaryDecoder:
         self._wave_extra_enemies = []
         self.active_enemy_effects = []
         self.enemy_buff_summary = {}
+        self._clear_decision_state()
         self._diy_map_cache.clear()
         self._banned_core_cache.clear()
         self._banned_add_cache.clear()
@@ -3768,6 +3860,45 @@ class StrongholdBinaryDecoder:
         self.unknown_band_ids.clear()
         self.unknown_enemy_ids.clear()
         self.unknown_enemy_effect_ids.clear()
+
+    def _clear_decision_state(self) -> None:
+        self.decision_active = False
+        self.decision_event_id = None
+        self.decision_options = []
+        self.decision_picked = {}
+        self.decision_order = []
+        self.decision_turn_seq = 0
+        self.decision_current_seat = None
+        self.decision_turn_deadline_s = None
+        self.decision_phase_deadline_s = None
+        self.last_decision_submit_opt = None
+
+    def _activate_decision_state(self, decision: DecisionHeader) -> None:
+        self.decision_active = True
+        self.decision_event_id = decision.event_id
+        self.decision_options = list(decision.options)
+        picked: dict[int, int] = {}
+        order_seats: list[int] = []
+        for seat_val, state_val in decision.order:
+            if 1 <= seat_val <= 4:
+                order_seats.append(int(seat_val))
+                if state_val != 0xFF and 0 <= state_val < len(decision.options):
+                    picked[int(state_val)] = int(seat_val)
+        # 兼容实机未选态 0 与旧/测试未选态 0xFF；1..4 表示已被对应席位选定
+        for opt_idx, pval in enumerate(decision.picked_states):
+            if opt_idx not in picked and pval not in (0, 0xFF) and 1 <= pval <= 4:
+                picked[int(opt_idx)] = int(pval)
+        self.decision_picked = picked
+        self.decision_order = order_seats
+        self.decision_turn_seq = len(picked)
+        self.decision_current_seat = (
+            order_seats[self.decision_turn_seq]
+            if self.decision_turn_seq < len(order_seats)
+            else None
+        )
+        self.decision_turn_deadline_s = decision.turn_deadline_epoch_s
+        self.decision_phase_deadline_s = decision.phase_deadline_epoch_s
+        self.last_decision_submit_opt = None
 
     @staticmethod
     def _format_unknown_ids_dict(
@@ -3884,6 +4015,8 @@ class StrongholdBinaryDecoder:
         return {
             "ts": time.time(),
             "my_seat": self.my_seat,
+            "seat_confirmed": self._seat_confirmed,
+            "view_seat": self.view_seat,
             "mode_id": self.mode_id,
             "map_id": self.map_id,
             "boss_id": self.boss_id,
@@ -3980,6 +4113,8 @@ class StrongholdBinaryDecoder:
             return False
 
         self.my_seat = entry.get("my_seat") if isinstance(entry.get("my_seat"), int) else None
+        self._seat_confirmed = bool(entry.get("seat_confirmed") and self.my_seat)
+        self.view_seat = entry.get("view_seat") if isinstance(entry.get("view_seat"), int) else None
         self.mode_id = str(entry.get("mode_id") or "")
         self.map_id = str(entry.get("map_id") or "")
         self.boss_id = entry.get("boss_id") if isinstance(entry.get("boss_id"), str) else None
@@ -4098,17 +4233,31 @@ class StrongholdBinaryDecoder:
             }
             if self.strategy_id:
                 ban_payload["strategy_id"] = self.strategy_id
+            if self.my_seat is not None:
+                ban_payload["my_seat"] = self.my_seat
+            if self.mode_id:
+                ban_payload["mode_id"] = self.mode_id
             out.append(("ban_sync", ban_payload, ts_sec))
+
+        if self.phase == "spectator":
+            out.append(("round_sync", self._spectator_snapshot(0), ts_sec))
+            return True
 
         if self.round_num is not None or self.roster is not None:
             sync_payload: dict[str, Any] = {
+                "is_decision_phase": False,
                 "is_rest_phase": self.phase in ("idle", "prep"),
                 "is_battle": self.phase in ("battle", "assist"),
                 "is_ready": self.is_ready,
+                "is_question_round": False,
                 "roster_known": bool(self.roster is not None),
                 "restored_from_cache": True,
                 "source_msg": 0,
             }
+            if self.my_seat is not None:
+                sync_payload["my_seat"] = self.my_seat
+            if self.mode_id:
+                sync_payload["mode_id"] = self.mode_id
             if self.round_num is not None:
                 sync_payload["round_num"] = self.round_num
             if self.last_hp is not None:
@@ -4186,6 +4335,10 @@ class StrongholdBinaryDecoder:
         msg = frame.msg
         direction = frame.dir
 
+        # 淘汰后仍会收到被观战者的商店、装备、决策回执。只让开局和回合帧重新核实归属。
+        if self.phase == "spectator" and not (direction == "s2c" and msg in (802, 300, 302)):
+            return out
+
         if direction == "s2c":
             if msg == 802:
                 self._on_802(frame.data, ts_sec, out)
@@ -4203,6 +4356,8 @@ class StrongholdBinaryDecoder:
                 self._on_311(frame.data, ts_sec, out)
             elif msg == 328:
                 self._on_328(frame.data, ts_sec, out)
+            elif msg == 332:
+                self._on_332(frame.data, ts_sec, out)
         else:
             if msg in _C2S_ACTION_LABELS:
                 self._last_c2s_action = _C2S_ACTION_LABELS[msg]
@@ -4210,6 +4365,8 @@ class StrongholdBinaryDecoder:
                 self._on_303(frame.data, ts_sec, out)
             elif msg == 327:
                 self._on_327(frame.data, ts_sec, out)
+            elif msg == 331:
+                self._on_331(frame.data, ts_sec, out)
             elif msg == 311:
                 self._on_311(frame.data, ts_sec, out)
             elif msg == 307:
@@ -4706,6 +4863,8 @@ class StrongholdBinaryDecoder:
         parsed = parse_room_ban_pool(data)
         if parsed is None:
             return
+        if self.phase == "spectator" and parsed.sets:
+            self._reset_match_state()
         self.room_state = parsed.state
         self.mode_id = parsed.mode_id
         if parsed.battle_addr:
@@ -4741,6 +4900,8 @@ class StrongholdBinaryDecoder:
             "ban_sets": ban_sets_payload,
             "source_msg": 802,
         }
+        if self.my_seat is not None:
+            payload["my_seat"] = self.my_seat
         frame_unk = self._record_unknown_ids(bond_ids=unk_bonds)
         if frame_unk:
             payload["unknown_ids"] = frame_unk
@@ -4756,7 +4917,23 @@ class StrongholdBinaryDecoder:
         if header is None and ban_pool is None and not diy_map and not players:
             return
 
+        embedded = parse_chess_sync_tail(data)
+        embedded_phase = parse_game_phase(embedded) if embedded is not None else None
+        # 重连包的内嵌 302 也可能已经切到了队友。仅同局保留已确认的本机座位。
+        same_match = (
+            self._seat_confirmed and self.my_seat is not None
+            and embedded_phase is not None and embedded_phase.round > 1
+            and embedded_phase.round >= (self.round_num or 0)
+            and (not header or (header.mode_id == self.mode_id and self._norm_map(header.map_id) == self.map_id))
+            and all(p.seat in self.player_profiles and self.player_profiles[p.seat].uid == p.uid
+                    for p in players if self.player_profiles)
+        )
+        seat, phase, hp = self.my_seat, self.phase, self.last_hp
         self._reset_match_state()
+        if same_match:
+            self.my_seat, self._seat_confirmed = seat, True
+            if phase == "spectator":
+                self.phase, self.last_hp = phase, hp
         if header is not None:
             self.mode_id = header.mode_id
             self.map_id = self._norm_map(header.map_id)
@@ -4812,14 +4989,15 @@ class StrongholdBinaryDecoder:
         }
         if self.strategy_id:
             payload["strategy_id"] = self.strategy_id
+        if self.my_seat is not None:
+            payload["my_seat"] = self.my_seat
         frame_unk = self._record_unknown_ids(bond_ids=unk_bonds, band_ids=unk_bands)
         if frame_unk:
             payload["unknown_ids"] = frame_unk
         out.append(("ban_sync", payload, ts_sec))
 
         # 断线重连时 s2c:300 尾部内嵌完整 s2c:302 当前回合状态
-        embedded = parse_chess_sync_tail(data)
-        if embedded is not None and parse_game_phase(embedded) is not None:
+        if embedded is not None and embedded_phase is not None:
             self._on_302(embedded, ts_sec, out)
 
     def _on_303(self, data: bytes, ts_sec: float, out: list[tuple[str, dict[str, Any], float]]) -> None:
@@ -4856,9 +5034,11 @@ class StrongholdBinaryDecoder:
             for rnd, lst in sorted(by_round.items())
         }
         payload: dict[str, Any] = {
-            "is_rest_phase": self.phase == "prep",
+            "is_decision_phase": self.decision_active,
+            "is_rest_phase": (self.phase == "prep" and not self.decision_active),
             "is_battle": self.phase in ("battle", "assist"),
             "is_ready": self.is_ready,
+            "is_question_round": False,
             "wave_enemy_key": wave_key,
             "wave_enemies": [*wave_enemies, *self._wave_extra_enemies] if target_round == self.round_num else wave_enemies,
             "spawn_plan": plan_view,
@@ -4866,10 +5046,23 @@ class StrongholdBinaryDecoder:
         }
         if self.round_num is not None:
             payload["round_num"] = self.round_num
+        if self.my_seat is not None:
+            payload["my_seat"] = self.my_seat
+        if self.mode_id:
+            payload["mode_id"] = self.mode_id
         frame_unk = self._record_unknown_ids(enemy_ids=unk_enemies)
         if frame_unk:
             payload["unknown_ids"] = frame_unk
         out.append(("round_sync", payload, ts_sec))
+
+    def _spectator_snapshot(self, source_msg: int) -> dict[str, Any]:
+        # 不投影队友名册、商店、手牌或抉择，保留本机终局信息供结算。
+        return {
+            "phase": "spectator", "is_spectating": True, "source_msg": source_msg,
+            "round_num": self.round_num, "my_seat": self.my_seat, "view_seat": self.view_seat,
+            "hp": self.last_hp, "is_rest_phase": False, "is_battle": False, "is_ready": False,
+            "is_decision_phase": False, "in_promo_pick": False, "roster_known": False,
+        }
 
     def _on_302(self, data: bytes, ts_sec: float, out: list[tuple[str, dict[str, Any], float]]) -> None:
         signal = parse_game_phase(data)
@@ -4904,8 +5097,37 @@ class StrongholdBinaryDecoder:
             segs = parse_team_sync(data, self.catalog.char_ids, self.catalog.item_ids)
 
         if signal is not None and 1 <= data[0] <= 4:
-            self.my_seat = data[0]
+            # 302 首字节是当前视角。首个完整回合帧可校正 306 等临时推断；
+            # 同局后续视角变更不能把队友变成本机，尤其是本人 0 血后的选奖阶段。
+            viewing = data[0]
+            if signal.round == 1 and (self.round_num or 0) > 1:
+                self._reset_match_state()
+            elif self.phase == "spectator" and signal.round < (self.round_num or 0):
+                return
+            if not self._seat_confirmed or self.mode_id.startswith("mode_single"):
+                self.my_seat = viewing
+                self._seat_confirmed = True
+            own = next((s.head for s in segs if s.head and s.head.seat == self.my_seat
+                        and s.head.round == signal.round), None)
+            out_of_play = own is not None and own.hp == 0 and len(segs) > 1
+            if self.phase == "spectator" and self.last_hp == 0 and (own is None or own.hp == 0):
+                out_of_play = True
+            if viewing != self.my_seat or out_of_play:
+                self.view_seat = viewing
+                self.phase = "spectator"
+                self.round_num = signal.round
+                if own is not None:
+                    self.last_hp = own.hp
+                self.is_ready = False
+                self.last_in_promo_pick = False
+                self.last_shop_cards = []
+                self._clear_decision_state()
+                out.append(("round_sync", self._spectator_snapshot(302), ts_sec))
+                return
+            self.view_seat = None
             self._sync_my_diy_fallback()
+        elif self.phase == "spectator":
+            return
         if self.my_seat is None:
             inferred_seat = self._match_seat_by_layout(segs)
             if inferred_seat is not None:
@@ -5028,6 +5250,10 @@ class StrongholdBinaryDecoder:
 
         frame_code = data[1] if len(data) >= 2 else 0
         decision = parse_decision_pool(data) if frame_code == 2 else None
+        if frame_code == 2 and decision is not None:
+            self._activate_decision_state(decision)
+        else:
+            self._clear_decision_state()
         next_phase = signal.phase if signal is not None else (self.phase if self.phase != "idle" else "prep")
         if next_phase == "battle" and prev_phase not in ("battle", "waiting", "assist"):
             self.hp_at_battle_start = self.last_hp
@@ -5061,11 +5287,16 @@ class StrongholdBinaryDecoder:
                 "round_num": round_num,
                 "phase": next_phase,
                 "code": frame_code,
+                "is_decision_phase": False,
                 "is_battle": True,
                 "is_rest_phase": False,
                 "is_ready": True,
                 "source_msg": 302,
             }
+            if self.my_seat is not None:
+                battle_payload["my_seat"] = self.my_seat
+            if self.mode_id:
+                battle_payload["mode_id"] = self.mode_id
             if self.last_hp is not None:
                 battle_payload["hp"] = self.last_hp
             if self.last_gold is not None:
@@ -5104,6 +5335,10 @@ class StrongholdBinaryDecoder:
                 "hp_loss": hp_loss,
                 "source_msg": 302,
             }
+            if self.my_seat is not None:
+                res_payload["my_seat"] = self.my_seat
+            if self.mode_id:
+                res_payload["mode_id"] = self.mode_id
             if self.last_hp is not None:
                 res_payload["hp"] = self.last_hp
             if self.bond_rows:
@@ -5118,14 +5353,19 @@ class StrongholdBinaryDecoder:
             "round_num": round_num,
             "phase": next_phase,
             "code": frame_code,
-            "is_rest_phase": next_phase == "prep",
+            "is_decision_phase": frame_code == 2,
+            "is_rest_phase": (next_phase == "prep" and frame_code != 2),
             "is_battle": False,
             "is_ready": self.is_ready,
-            "is_question_round": frame_code == 2,
+            "is_question_round": False,
             "in_promo_pick": in_promo_pick,
             "roster_known": bool(self.roster is not None),
             "source_msg": 302,
         }
+        if self.my_seat is not None:
+            payload["my_seat"] = self.my_seat
+        if self.mode_id:
+            payload["mode_id"] = self.mode_id
         if self.last_hp is not None:
             payload["hp"] = self.last_hp
         if self.last_gold is not None:
@@ -5155,10 +5395,15 @@ class StrongholdBinaryDecoder:
             payload["equip_bag"] = equip_proj or []
         if cmd_info is not None:
             payload["command"] = cmd_info
-        if decision is not None:
-            payload["decision_options"] = list(decision.options)
-            if decision.event_id:
-                payload["decision_event_id"] = decision.event_id
+        if frame_code == 2 and decision is not None:
+            payload["decision_event_id"] = self.decision_event_id
+            payload["decision_options"] = list(self.decision_options)
+            payload["decision_picked"] = dict(self.decision_picked)
+            payload["decision_order"] = list(self.decision_order)
+            payload["decision_turn_seq"] = self.decision_turn_seq
+            payload["decision_current_seat"] = self.decision_current_seat
+            payload["decision_turn_deadline_s"] = self.decision_turn_deadline_s
+            payload["decision_phase_deadline_s"] = self.decision_phase_deadline_s
         if enemy_eff_ids and enemy_buff_summary is not None:
             payload["enemy_effects"] = list(enemy_eff_ids)
             payload["enemy_buff_summary"] = dict(enemy_buff_summary)
@@ -5252,13 +5497,19 @@ class StrongholdBinaryDecoder:
             "money": self.last_gold,
             "upgrade_cost": self.last_price,
             "shop_capacity": _slots_for_level(self.last_level),
-            "is_rest_phase": self.phase in ("idle", "prep"),
+            "is_decision_phase": self.decision_active,
+            "is_rest_phase": (self.phase in ("idle", "prep") and not self.decision_active),
             "is_battle": self.phase in ("battle", "assist"),
             "is_ready": self.is_ready,
+            "is_question_round": False,
             "in_promo_pick": in_promo_pick,
             "roster_known": bool(self.roster is not None),
             "source_msg": 306,
         }
+        if self.my_seat is not None:
+            payload["my_seat"] = self.my_seat
+        if self.mode_id:
+            payload["mode_id"] = self.mode_id
         if frozen is not None:
             payload["frozen"] = frozen
         if self.map_id:
@@ -5296,6 +5547,8 @@ class StrongholdBinaryDecoder:
             return
         ack_seq = _u32(data, 0)
         seat = data[7]
+        if self._seat_confirmed and 1 <= seat <= 4 and seat != self.my_seat:
+            return
         if self.my_seat is None and 1 <= seat <= 4 and data[8] == 0 and data[9] <= 120:
             self.my_seat = seat
             self._sync_my_diy_fallback()
@@ -5364,7 +5617,7 @@ class StrongholdBinaryDecoder:
             "upgrade_cost": self.last_price,
             "shop_capacity": _slots_for_level(self.last_level),
             "in_promo_pick": in_promo_pick,
-            "is_rest_phase": self.phase in ("idle", "prep"),
+            "is_rest_phase": (self.phase in ("idle", "prep") and not self.decision_active),
             "is_battle": self.phase in ("battle", "assist"),
             "shop_expanded": True,
             "roster_known": bool(self.roster is not None),
@@ -5374,6 +5627,10 @@ class StrongholdBinaryDecoder:
         }
         if self.round_num is not None:
             payload["round_num"] = self.round_num
+        if self.my_seat is not None:
+            payload["my_seat"] = self.my_seat
+        if self.mode_id:
+            payload["mode_id"] = self.mode_id
         if frozen is not None:
             payload["frozen"] = frozen
         if self.strategy_id:
@@ -5431,14 +5688,24 @@ class StrongholdBinaryDecoder:
 
         if not team_list:
             return
+        if (own_rec is not None and own_rec.state == 4) or (
+            own_rec is None and all(r.state == 4 for r in records)
+        ):
+            self._clear_decision_state()
         payload: dict[str, Any] = {
             "team_states": team_list,
-            "is_rest_phase": self.phase == "prep",
+            "is_decision_phase": self.decision_active,
+            "is_rest_phase": (self.phase == "prep" and not self.decision_active),
             "is_battle": self.phase in ("battle", "assist"),
+            "is_question_round": False,
             "source_msg": 310,
         }
         if self.round_num is not None:
             payload["round_num"] = self.round_num
+        if self.my_seat is not None:
+            payload["my_seat"] = self.my_seat
+        if self.mode_id:
+            payload["mode_id"] = self.mode_id
         if own_rec is not None:
             self.last_hp = own_rec.hp
             payload["hp"] = own_rec.hp
@@ -5460,6 +5727,7 @@ class StrongholdBinaryDecoder:
                 self.phase = "battle"
                 payload["is_battle"] = True
                 payload["is_rest_phase"] = False
+                payload["is_decision_phase"] = False
             elif own_rec.state == 5 and self.phase == "battle":
                 self.phase = "waiting"
                 payload["is_battle"] = False
@@ -5486,6 +5754,10 @@ class StrongholdBinaryDecoder:
         }
         if self.last_hp is not None:
             payload["hp"] = self.last_hp
+        if self.my_seat is not None:
+            payload["my_seat"] = self.my_seat
+        if self.mode_id:
+            payload["mode_id"] = self.mode_id
         out.append(("battle_result", payload, ts_sec))
 
     def _on_328(self, data: bytes, ts_sec: float, out: list[tuple[str, dict[str, Any], float]]) -> None:
@@ -5524,7 +5796,7 @@ class StrongholdBinaryDecoder:
         payload: dict[str, Any] = {
             "action": "layout",
             "seat": receipt.seat,
-            "is_rest_phase": self.phase in ("idle", "prep"),
+            "is_rest_phase": (self.phase in ("idle", "prep") and not self.decision_active),
             "is_battle": self.phase in ("battle", "assist"),
             "roster_known": bool(self.roster is not None),
             "incremental": False,
@@ -5532,6 +5804,10 @@ class StrongholdBinaryDecoder:
             "bond_deltas": bond_deltas,
             "source_msg": 328,
         }
+        if self.my_seat is not None:
+            payload["my_seat"] = self.my_seat
+        if self.mode_id:
+            payload["mode_id"] = self.mode_id
         if self.roster is not None or receipt.units:
             units_proj, summons_proj, bench_proj, equip_proj = self._project_layout(self.roster, receipt.units)
             payload["units"] = units_proj
@@ -5573,18 +5849,90 @@ class StrongholdBinaryDecoder:
             )
         )
 
+    def _on_332(self, data: bytes, ts_sec: float, out: list[tuple[str, dict[str, Any], float]]) -> None:
+        parsed = parse_decision_pick_s2c_332(data)
+        if parsed is None:
+            return
+        self.decision_picked[parsed.opt_idx] = parsed.seat
+        self.decision_turn_seq = max(self.decision_turn_seq, parsed.turn_seq)
+        if parsed.next_deadline_epoch_s is not None:
+            self.decision_turn_deadline_s = parsed.next_deadline_epoch_s
+        if self.decision_order:
+            if self.decision_turn_seq < len(self.decision_order):
+                self.decision_current_seat = self.decision_order[self.decision_turn_seq]
+                completed = False
+            else:
+                self.decision_current_seat = None
+                completed = True
+        else:
+            self.decision_current_seat = None
+            completed = False
+
+        payload: dict[str, Any] = {
+            "seat": parsed.seat,
+            "opt_idx": parsed.opt_idx,
+            "next_deadline_epoch_s": parsed.next_deadline_epoch_s,
+            "turn_seq": parsed.turn_seq,
+            "source_msg": 332,
+            "decision_event_id": self.decision_event_id,
+            "decision_options": list(self.decision_options),
+            "decision_picked": dict(self.decision_picked),
+            "decision_order": list(self.decision_order),
+            "decision_turn_seq": self.decision_turn_seq,
+            "decision_current_seat": self.decision_current_seat,
+            "decision_completed": completed,
+            "decision_turn_deadline_s": self.decision_turn_deadline_s,
+            "decision_phase_deadline_s": self.decision_phase_deadline_s,
+        }
+        if self.my_seat is not None:
+            payload["my_seat"] = self.my_seat
+        if self.mode_id:
+            payload["mode_id"] = self.mode_id
+        if self.round_num is not None:
+            payload["round_num"] = self.round_num
+        out.append(("decision_pick", payload, ts_sec))
+
+    def _on_331(self, data: bytes, ts_sec: float, out: list[tuple[str, dict[str, Any], float]]) -> None:
+        parsed = parse_decision_pick_c2s_331(data)
+        if parsed is None:
+            return
+        self.last_decision_submit_opt = parsed.opt_idx
+        payload: dict[str, Any] = {
+            "opt_idx": parsed.opt_idx,
+            "source_msg": 331,
+        }
+        if self.decision_event_id is not None:
+            payload["decision_event_id"] = self.decision_event_id
+        if self.decision_options:
+            payload["decision_options"] = list(self.decision_options)
+            if 0 <= parsed.opt_idx < len(self.decision_options):
+                payload["oid"] = self.decision_options[parsed.opt_idx]
+        if self.my_seat is not None:
+            payload["my_seat"] = self.my_seat
+        if self.mode_id:
+            payload["mode_id"] = self.mode_id
+        if self.round_num is not None:
+            payload["round_num"] = self.round_num
+        out.append(("decision_submit", payload, ts_sec))
+
     def _on_307(self, data: bytes, ts_sec: float, out: list[tuple[str, dict[str, Any], float]]) -> None:
         if len(data) != 1 or data[0] not in (0, 1):
             return
         self.is_ready = data[0] == 1
         payload: dict[str, Any] = {
+            "is_decision_phase": self.decision_active,
             "is_ready": self.is_ready,
-            "is_rest_phase": self.phase in ("idle", "prep"),
+            "is_rest_phase": (self.phase in ("idle", "prep") and not self.decision_active),
             "is_battle": self.phase in ("battle", "assist"),
+            "is_question_round": False,
             "source_msg": 307,
         }
         if self.round_num is not None:
             payload["round_num"] = self.round_num
+        if self.my_seat is not None:
+            payload["my_seat"] = self.my_seat
+        if self.mode_id:
+            payload["mode_id"] = self.mode_id
         out.append(("round_sync", payload, ts_sec))
 
     def _on_319(self, data: bytes, ts_sec: float, out: list[tuple[str, dict[str, Any], float]]) -> None:
@@ -5667,6 +6015,8 @@ __all__ = [
     "ChessPlayerLoadouts",
     "GamePhaseInfo",
     "DecisionHeader",
+    "DecisionPickReceipt",
+    "DecisionPickSubmit",
     "WaveEntry",
     "SpawnPlanEntry",
     "CommandToken",
@@ -5701,6 +6051,8 @@ __all__ = [
     "parse_chess_sync_tail",
     "parse_game_phase",
     "parse_decision_pool",
+    "parse_decision_pick_s2c_332",
+    "parse_decision_pick_c2s_331",
     "parse_wave",
     "parse_spawn_plan",
     "parse_command_tokens",

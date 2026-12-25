@@ -81,6 +81,7 @@ from agent.coop_support import (
     build_coop_strategy_priority,
     coop_turn_budget_status,
     default_coop_fallbacks_for_model,
+    is_coop_spectator_view,
     normalize_play_mode,
     parse_strategy_fallbacks,
 )
@@ -2131,6 +2132,7 @@ class StrongholdAgentController:
         self._last_state_dump_ts: float = 0.0
         self._last_wait_log_ts: float = 0.0
         self._last_pause_log_ts: float = 0.0
+        self._last_reward_wait_log_ts: float = 0.0
         self._skip_shop_requested: bool = False
         self._unattended = False
         self._finish_only_round: int | str | None = None
@@ -7209,7 +7211,23 @@ class StrongholdAgentController:
             raise _AutoInputStopped(f"[安全暂停] {reason}")
         raise _AutoInputStopped(reason)
 
+    def _watching_teammate(self, image: Any = None, *, is_coop: bool | None = None) -> bool:
+        bridge = getattr(self, "_packet_bridge", None)
+        if getattr(bridge, "is_spectating", False) is True:
+            return True
+        if image is None:
+            return False
+        if is_coop is None:
+            is_coop = self._resolve_play_mode() == PLAY_MODE_COOP
+        return is_coop and is_coop_spectator_view(image)
+
     def _check_auto_input(self, setting: str | None = None) -> None:
+        self._check_control_input(setting)
+        if self._watching_teammate():
+            raise _AutoInputStopped("联机观战中，停止局内触控")
+
+    def _check_control_input(self, setting: str | None = None) -> None:
+        """结算与重新匹配仍需检查人工接管，不依赖上一局的观战状态。"""
         mc = self.read_manual_control()
         if mc.get("control_unavailable"):
             raise _AutoInputStopped("暂时无法读取控制设置，下一帧自动复核")
@@ -9163,6 +9181,8 @@ class StrongholdAgentController:
         image = controller.post_screencap().wait().get()
         if image is None or not getattr(image, "size", 0):
             return {"clicked": False, "reason": "empty_frame"}
+        if self._watching_teammate(image):
+            return {"clicked": False, "reason": "spectator"}
         from agent.geometry import PixelPoint
         h, w = image.shape[:2]
         if step == "ready":
@@ -9181,12 +9201,54 @@ class StrongholdAgentController:
         return {"clicked": True}
 
     def detect_reward_decision(self, context: Any, image: Any) -> tuple[bool, dict[str, Any]]:
-        """检测是否弹出「战术决策 / 请选择奖励 / 装备补给 / 悬赏决策」弹窗（单人三选一 / 联机六选项动态识别）。"""
+        """检测是否弹出「战术决策 / 请选择奖励 / 装备补给 / 悬赏决策」弹窗（优先抓包直读，否则单人三选一 / 联机六选项动态识别）。"""
         is_coop = self._resolve_play_mode() == PLAY_MODE_COOP
         self._save_live_preview(image, min_interval=COOP_PREVIEW_MIN_INTERVAL_SEC if is_coop else 1.0)
+        if self._watching_teammate(image):
+            return False, {"source": "spectator"}
         mc = self.read_manual_control()
         if mc["paused"] or not mc["auto_pick_reward"]:
             return False, {}
+        bridge = getattr(self, "_packet_bridge", None)
+        if bridge is not None and hasattr(bridge, "is_decision_active") and bridge.is_decision_active():
+            if image is not None and getattr(image, "shape", None) is not None and len(image.shape) >= 2:
+                if hasattr(bridge, "set_screen_size"):
+                    bridge.set_screen_size(int(image.shape[1]), int(image.shape[0]))
+            dstat = bridge.get_decision_status()
+            if not dstat.get("is_my_turn"):
+                now = time.monotonic()
+                if (now - self._last_reward_wait_log_ts) >= 3.0:
+                    self._last_reward_wait_log_ts = now
+                    cur = dstat.get("current_seat")
+                    me = dstat.get("my_seat")
+                    seq = int(dstat.get("turn_seq") or 0)
+                    total = int(dstat.get("order_len") or len(dstat.get("order") or ()))
+                    ev = dstat.get("event_id") or "-"
+                    _safe_print(
+                        f"[联机选奖等待] 协议确认当前轮到 Seat {cur}（本机 Seat {me}，进度 {seq}/{total}，事件={ev}）"
+                    )
+                return False, {}
+            kind_tag = "reward"
+            avail_opts = list(dstat.get("available_options") or ())
+            if avail_opts:
+                try:
+                    from agent.alphaark_policy import describe_proto_decision_card
+
+                    meta0 = describe_proto_decision_card(avail_opts[0][1], dstat.get("event_id"))
+                    if meta0.get("is_skill_change"):
+                        kind_tag = "skill_change"
+                    elif meta0.get("kind"):
+                        kind_tag = str(meta0["kind"])
+                except Exception:
+                    pass
+            return True, {
+                "source": "packet_fast",
+                "kind": kind_tag,
+                "event_id": dstat.get("event_id"),
+                "layout": "coop_6" if dstat.get("is_coop") else "solo_3",
+                "option_count": int(dstat.get("option_count") or len(avail_opts)),
+                "is_my_turn": True,
+            }
         reading = (
             self.vision.read_reward_decision_screen(context, image, coop_mode=True)
             if is_coop
@@ -9195,6 +9257,20 @@ class StrongholdAgentController:
         if reading is None:
             return False, {}
         if is_coop and (getattr(reading, "waiting_for_others", False) or not reading.options):
+            now = time.monotonic()
+            if (now - self._last_reward_wait_log_ts) >= 3.0:
+                self._last_reward_wait_log_ts = now
+                layout = getattr(reading, "layout", "coop_unknown")
+                skipped = list(getattr(reading, "skipped_reasons", ()))
+                if getattr(reading, "waiting_for_others", False):
+                    _safe_print(
+                        f"[联机选奖等待 · OCR] 当前等待其他博士选择（layout={layout}，skipped={skipped}）"
+                    )
+                else:
+                    _safe_print(
+                        f"[联机选奖跳过 · OCR] 检测到弹窗「{reading.title or reading.kind}」但未识别到可用选项"
+                        f"（layout={layout}，skipped={skipped}）"
+                    )
             return False, {}
         return True, {
             "kind": reading.kind,
@@ -9207,15 +9283,22 @@ class StrongholdAgentController:
 
     @_guarded_action
     def execute_pick_reward(self, context: Any, controller: Any, raw_param: Any) -> dict[str, Any]:
-        """智能评估并自动选择奖励道具/装备补给/悬赏决策弹窗并点击确认（单人保持三选一，联机启用 6 选项动态聚类与置灰/抢选保护）。"""
+        """智能评估并自动选择奖励道具/装备补给/悬赏决策弹窗并点击确认（优先抓包直读，否则单人三选一/联机 6 选项动态聚类）。"""
         cfg = self._parse_param(raw_param)
         dry_run = bool(cfg.get("dry_run", False))
         self._verify_locked_runtime_cfg(cfg, action_name="Stronghold_PickReward", dry_run=dry_run)
+        if self._watching_teammate():
+            return {"picked": None, "reason": "spectator"}
+        bridge = getattr(self, "_packet_bridge", None)
+        if bridge is not None and hasattr(bridge, "is_decision_active") and bridge.is_decision_active():
+            return bridge.execute_reward_decision(context, controller, cfg)
         play_mode = self._resolve_play_mode(cfg)
         is_coop = play_mode == PLAY_MODE_COOP
         image = controller.post_screencap().wait().get()
         if image is None or getattr(image, "size", 0) == 0:
             return {"picked": None, "reason": "empty_frame"}
+        if self._watching_teammate(image, is_coop=is_coop):
+            return {"picked": None, "reason": "spectator"}
         self._save_live_preview(image, min_interval=0.0)
         h, w = image.shape[:2]
 
@@ -9257,7 +9340,15 @@ class StrongholdAgentController:
             except AlphaArkError as exc:
                 if dry_run:
                     raise
-                self._pause_for_verification(str(exc), require_takeover=True)
+                if is_coop or self._is_force_continue():
+                    tag = "联机防超时兜底" if is_coop else "强制继续 · 选奖兜底"
+                    _safe_print(
+                        f"[{tag}] AlphaArk 运行时模型解析异常（{exc}），自动走备选顺位继续"
+                        f"{'（联机 16 秒硬倒计时保护，不白等随机分配）' if is_coop else ''}"
+                    )
+                    eff_model_path = ""
+                else:
+                    self._pause_for_verification(str(exc), require_takeover=True)
 
         def _choose_best(cur_reading: Any, excluded_cols: set[int]) -> Any:
             avail_opts = [o for o in cur_reading.options if o.col_idx not in excluded_cols and getattr(o, "available", True)]
@@ -9278,10 +9369,12 @@ class StrongholdAgentController:
                 except AlphaArkError as exc:
                     if dry_run:
                         raise
-                    if self._is_force_continue():
+                    if is_coop or self._is_force_continue():
                         fb = avail_opts[0]
+                        tag = "联机防超时兜底" if is_coop else "强制继续 · 选奖兜底"
                         _safe_print(
-                            f"[强制继续 · 选奖兜底] AlphaArk 奖励匹配失败（{exc}），自动选择第 1 项「{fb.label}」继续"
+                            f"[{tag}] AlphaArk 奖励匹配失败（{exc}），自动选择可用第 1 项「{fb.label}」继续"
+                            f"{'（联机 16 秒硬倒计时保护，不白等随机分配）' if is_coop else ''}"
                         )
                         return fb
                     self._pause_for_verification(str(exc), require_takeover=True)
@@ -9323,6 +9416,8 @@ class StrongholdAgentController:
             after_img = controller.post_screencap().wait().get()
             if after_img is None or getattr(after_img, "size", 0) == 0:
                 return {"picked": None, "reason": "empty_frame"}
+            if self._watching_teammate(after_img, is_coop=is_coop):
+                return {"picked": None, "reason": "spectator"}
             self._save_live_preview(after_img, min_interval=0.0)
 
             if not is_coop:
@@ -9367,6 +9462,8 @@ class StrongholdAgentController:
             post_img = controller.post_screencap().wait().get()
             if post_img is None or getattr(post_img, "size", 0) == 0:
                 return {"picked": None, "reason": "empty_frame"}
+            if self._watching_teammate(post_img, is_coop=is_coop):
+                return {"picked": None, "reason": "spectator"}
             self._save_live_preview(post_img, min_interval=0.0)
             post_reading = self.vision.read_reward_decision_screen(context, post_img, coop_mode=True)
             if post_reading is None or post_reading.waiting_for_others:
@@ -10977,7 +11074,7 @@ class StrongholdAgentController:
             return {"step": step, "clicked": False, "reason": "empty_frame"}
         self._save_live_preview(image, min_interval=0.0)
         h, w = image.shape[:2]
-        actor = NativeMaaActions(controller, self.geo, w, h, dry_run=dry_run, before_input=self._check_auto_input)
+        actor = NativeMaaActions(controller, self.geo, w, h, dry_run=dry_run, before_input=self._check_control_input)
 
         if step == self._flow_last_step:
             self._flow_repeat += 1
@@ -13115,12 +13212,21 @@ class StrongholdAgentController:
     def check_rest_phase(self, context: Any, image: Any) -> tuple[bool, dict[str, Any]]:
         is_coop = self._resolve_play_mode() == PLAY_MODE_COOP
         self._save_live_preview(image, min_interval=COOP_PREVIEW_MIN_INTERVAL_SEC if is_coop else 1.2)
+        if self._watching_teammate(image):
+            return False, {"is_rest_phase": False, "is_ready": False, "source": "spectator"}
         self.load_pending_memory_override()
         bridge = getattr(self, "_packet_bridge", None)
         if bridge is not None:
             if image is not None and getattr(image, "shape", None) is not None and len(image.shape) >= 2:
                 if hasattr(bridge, "set_screen_size"):
                     bridge.set_screen_size(int(image.shape[1]), int(image.shape[0]))
+            if hasattr(bridge, "is_decision_active") and bridge.is_decision_active():
+                return False, {
+                    "round": bridge.pf.state.round_num,
+                    "is_rest_phase": False,
+                    "is_ready": False,
+                    "source": "packet_fast_decision_active",
+                }
             if image is not None and hasattr(bridge, "clear_stale_ready_if_visible"):
                 bridge.clear_stale_ready_if_visible(image, self.vision)
             if hasattr(bridge, "waiting_for_manual_ready") and bridge.waiting_for_manual_ready() is True:
@@ -13645,6 +13751,8 @@ class StrongholdAgentController:
             action_name="Stronghold_ExecuteRestTurn",
             dry_run=dry_run,
         )
+        if self._watching_teammate():
+            return {"ok": True, "actions": [], "gestures": 0, "ready_clicked": False, "reason": "spectator"}
         bridge = getattr(self, "_packet_bridge", None)
         if bridge is not None:
             pkt_ready, pkt_reason = bridge.is_rest_turn_ready()
@@ -13758,6 +13866,8 @@ class StrongholdAgentController:
             except InputChannelError:
                 raise
             except Exception as exc:
+                if self._watching_teammate():
+                    return {"ok": True, "actions": [], "gestures": 0, "ready_clicked": False, "reason": "spectator"}
                 if self.read_manual_control()["paused"]:
                     raise
                 is_unsupported_entry = getattr(exc, "reason_code", None) == "unsupported_version_entry"
@@ -13899,6 +14009,8 @@ class StrongholdAgentController:
         return result
 
     def _can_force_recover(self, cfg: dict[str, Any]) -> bool:
+        if self._watching_teammate():
+            return False
         mc = self.read_manual_control()
         return bool(cfg.get("auto_ready", True) and not cfg.get("dry_run") and mc["force_continue"]
                     and not (mc["paused"] or mc["pending_commands"] or mc["pause_before_ready"]
@@ -14523,6 +14635,8 @@ class StrongholdAgentController:
             if image is None or getattr(image, "size", 0) == 0:
                 _safe_print("  [截屏异常] 本步未获取到有效游戏画面，跳过当前步以防崩溃")
                 break
+            if self._watching_teammate(image, is_coop=is_coop):
+                return {"ok": True, "actions": [], "gestures": 0, "ready_clicked": False, "reason": "spectator"}
             last_h, last_w = image.shape[:2]
             self._save_live_preview(image, min_interval=COOP_PREVIEW_MIN_INTERVAL_SEC if is_coop else 0.8)
             if actor is None or actor.w != last_w or actor.h != last_h:

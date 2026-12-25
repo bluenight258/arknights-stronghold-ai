@@ -9,10 +9,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from copy import copy, deepcopy
 import json
+from pathlib import Path
 import re
 import time
 import unicodedata
-from typing import Any
+from typing import Any, Sequence
 
 from .alphaark_runtime import (
     AlphaArkError,
@@ -167,6 +168,296 @@ class Choice:
     placement: dict | None = None
 
 
+@dataclass(frozen=True)
+class ProtoRankedCard:
+    opt_idx: int
+    oid: str
+    kind: str  # "bounty" | "tactic" | "item"
+    name: str
+    desc: str
+    coin: int
+    tier: int
+    is_golden: bool
+    logit: float
+    rank: int
+    enemy_key: str = ""
+    payout: str = ""
+
+
+_OFFICIAL_CHOICE_TABLES_CACHE: dict[Path, dict[str, dict[str, Any]]] = {}
+_SKILL_CHANGE_OID_PREFIXES: tuple[str, ...] = (
+    "band_skill",
+    "aceffect_band_",
+    "eff_band",
+    "skill_change",
+)
+
+
+def _resolve_choice_data_root(asset_root: Path | None = None) -> Path:
+    if asset_root is not None:
+        if (asset_root / "data" / "choices.json").is_file() and (asset_root / "data" / "items.json").is_file():
+            return asset_root
+    return ROOT
+
+
+def _load_official_choice_tables(asset_root: Path | None = None) -> dict[str, dict[str, Any]]:
+    """只读加载并缓存官方 choices.json / items.json（及可选 effects.json）索引表。"""
+    root = _resolve_choice_data_root(asset_root)
+    cached = _OFFICIAL_CHOICE_TABLES_CACHE.get(root)
+    if cached is not None:
+        return cached
+    bounty_by_id: dict[str, dict[str, Any]] = {}
+    tactic_by_id: dict[str, dict[str, Any]] = {}
+    event_by_id: dict[str, dict[str, Any]] = {}
+    item_by_id: dict[str, dict[str, Any]] = {}
+    item_by_effect_id: dict[str, str] = {}
+    effect_by_id: dict[str, dict[str, Any]] = {}
+
+    try:
+        choices_path = root / "data" / "choices.json"
+        if choices_path.is_file():
+            raw_choices = json.loads(choices_path.read_bytes())
+            if isinstance(raw_choices, dict):
+                raw_events = raw_choices.get("events")
+                if isinstance(raw_events, dict):
+                    for eid, ev in raw_events.items():
+                        if isinstance(ev, dict):
+                            event_by_id[str(eid)] = dict(ev)
+                raw_cards = raw_choices.get("cards")
+                if isinstance(raw_cards, dict):
+                    for row in raw_cards.get("bounty") or ():
+                        if isinstance(row, dict) and row.get("effectId"):
+                            bounty_by_id[str(row["effectId"])] = dict(row)
+                    for row in raw_cards.get("tactic") or ():
+                        if isinstance(row, dict) and row.get("effectId"):
+                            tactic_by_id[str(row["effectId"])] = dict(row)
+    except Exception:
+        pass
+
+    try:
+        items_path = root / "data" / "items.json"
+        if items_path.is_file():
+            raw_items = json.loads(items_path.read_bytes())
+            if isinstance(raw_items, dict):
+                for item_key, row in raw_items.items():
+                    if not isinstance(row, dict):
+                        continue
+                    cid = str(row.get("id") or item_key).strip()
+                    if not cid:
+                        continue
+                    item_by_id[cid] = dict(row)
+                    eff_id = str(row.get("effectId") or "").strip()
+                    if eff_id:
+                        item_by_effect_id[eff_id] = cid
+                # 对 24 条未直接入 items.json 的冗余 eff_acgarm* 做 eff_acgarm -> eff_acarm 安全回退映射到唯一 chess_item_*
+                for eff_id, cid in list(item_by_effect_id.items()):
+                    if eff_id.startswith("eff_acarm"):
+                        g_eff = "eff_acgarm" + eff_id[len("eff_acarm"):]
+                        if g_eff not in item_by_effect_id:
+                            item_by_effect_id[g_eff] = cid
+    except Exception:
+        pass
+
+    try:
+        effects_path = root / "data" / "effects.json"
+        if effects_path.is_file():
+            raw_effects = json.loads(effects_path.read_bytes())
+            if isinstance(raw_effects, dict):
+                for eff_id, row in raw_effects.items():
+                    if isinstance(row, dict):
+                        effect_by_id[str(eff_id)] = row
+    except Exception:
+        pass
+
+    tables = {
+        "bounty_by_id": bounty_by_id,
+        "tactic_by_id": tactic_by_id,
+        "item_by_id": item_by_id,
+        "item_by_effect_id": item_by_effect_id,
+        "event_by_id": event_by_id,
+        "effect_by_id": effect_by_id,
+    }
+    if bounty_by_id or tactic_by_id or item_by_id or event_by_id:
+        _OFFICIAL_CHOICE_TABLES_CACHE[root] = tables
+    return tables
+
+
+def _is_skill_change_event(event_id: str | None, event_by_id: dict[str, dict[str, Any]]) -> bool:
+    eid = str(event_id or "").strip()
+    if not eid:
+        return False
+    if eid.lower().startswith("skill_change"):
+        return True
+    ev = event_by_id.get(eid)
+    if isinstance(ev, dict):
+        if str(ev.get("choiceType") or "").strip().upper() == "SKILL_CHANGE":
+            return True
+        if str(ev.get("effectType") or "").strip().upper() == "BAND_SKILL":
+            return True
+        if str(ev.get("type") or "").strip().lower() == "skill_change":
+            return True
+    return False
+
+
+def _is_skill_change_oid(oid: str, effect_by_id: dict[str, dict[str, Any]] | None = None) -> bool:
+    low = oid.lower()
+    if low.startswith(_SKILL_CHANGE_OID_PREFIXES):
+        return True
+    if effect_by_id:
+        eff = effect_by_id.get(oid)
+        if isinstance(eff, dict) and str(eff.get("effectType") or "").strip().upper() == "BAND_SKILL":
+            return True
+    return False
+
+
+def _describe_proto_decision_card_from_tables(
+    oid: Any,
+    event_id: str | None,
+    tables: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    clean_oid = str(oid or "").strip()
+    bounty_by_id = tables.get("bounty_by_id") or {}
+    tactic_by_id = tables.get("tactic_by_id") or {}
+    item_by_id = tables.get("item_by_id") or {}
+    item_by_effect_id = tables.get("item_by_effect_id") or {}
+    event_by_id = tables.get("event_by_id") or {}
+    effect_by_id = tables.get("effect_by_id") or {}
+
+    if _is_skill_change_event(event_id, event_by_id) or _is_skill_change_oid(clean_oid, effect_by_id):
+        eff = effect_by_id.get(clean_oid) if clean_oid else None
+        return {
+            "oid": clean_oid,
+            "kind": "skill_change",
+            "card_id": "",
+            "name": str((eff or {}).get("name") or clean_oid),
+            "desc": str((eff or {}).get("desc") or ""),
+            "coin": 0,
+            "tier": 0,
+            "is_golden": False,
+            "enemy_key": "",
+            "payout": "",
+            "supported": False,
+            "is_skill_change": True,
+        }
+
+    if clean_oid in bounty_by_id:
+        row = bounty_by_id[clean_oid]
+        return {
+            "oid": clean_oid,
+            "kind": "bounty",
+            "card_id": str(row.get("effectId") or clean_oid),
+            "name": str(row.get("name") or clean_oid),
+            "desc": str(row.get("desc") or ""),
+            "coin": int(row.get("coin") or 0),
+            "tier": int(row.get("tier") or 1),
+            "is_golden": False,
+            "enemy_key": str(row.get("enemyKey") or ""),
+            "payout": str(row.get("payout") or ""),
+            "supported": True,
+            "is_skill_change": False,
+        }
+
+    if clean_oid in tactic_by_id:
+        row = tactic_by_id[clean_oid]
+        return {
+            "oid": clean_oid,
+            "kind": "tactic",
+            "card_id": str(row.get("effectId") or clean_oid),
+            "name": str(row.get("name") or clean_oid),
+            "desc": str(row.get("desc") or ""),
+            "coin": 0,
+            "tier": int(row.get("tier") or 1),
+            "is_golden": False,
+            "enemy_key": "",
+            "payout": "",
+            "supported": True,
+            "is_skill_change": False,
+        }
+
+    item_id = ""
+    if clean_oid in item_by_id:
+        item_id = clean_oid
+    elif clean_oid in item_by_effect_id:
+        item_id = str(item_by_effect_id[clean_oid] or "")
+    elif clean_oid.startswith("eff_acgarm"):
+        fallback_eff = "eff_acarm" + clean_oid[len("eff_acgarm"):]
+        item_id = str(item_by_effect_id.get(fallback_eff) or "")
+
+    if item_id and item_id in item_by_id:
+        row = item_by_id[item_id]
+        return {
+            "oid": clean_oid,
+            "kind": "item",
+            "card_id": item_id,  # 强制归一为 chess_item_*，严禁把 eff_acarm* 传给 op="card"
+            "name": str(row.get("name") or item_id),
+            "desc": str(row.get("desc") or ""),
+            "coin": 0,
+            "tier": int(row.get("tier") or 1),
+            "is_golden": bool(row.get("isGolden")),
+            "enemy_key": "",
+            "payout": "",
+            "supported": True,
+            "is_skill_change": False,
+        }
+
+    eff = effect_by_id.get(clean_oid) if clean_oid else None
+    return {
+        "oid": clean_oid,
+        "kind": "unknown",
+        "card_id": "",
+        "name": str((eff or {}).get("name") or clean_oid),
+        "desc": str((eff or {}).get("desc") or ""),
+        "coin": 0,
+        "tier": 0,
+        "is_golden": False,
+        "enemy_key": "",
+        "payout": "",
+        "supported": False,
+        "is_skill_change": False,
+    }
+
+
+def describe_proto_decision_card(oid: str, event_id: str | None = None) -> dict[str, Any]:
+    """模块级只读查询：把协议抉择卡 oid 无损翻译为可读元信息（支持非 AlphaArk 大脑直接调用，绝不抛异常）。"""
+    try:
+        tables = _load_official_choice_tables(ROOT)
+        return _describe_proto_decision_card_from_tables(oid, event_id, tables)
+    except Exception:
+        clean_oid = str(oid or "").strip()
+        return {
+            "oid": clean_oid,
+            "kind": "unknown",
+            "card_id": "",
+            "name": clean_oid,
+            "desc": "",
+            "coin": 0,
+            "tier": 0,
+            "is_golden": False,
+            "enemy_key": "",
+            "payout": "",
+            "supported": False,
+            "is_skill_change": False,
+        }
+
+
+def _norm_reward_text(s: str | None) -> str:
+    return re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", str(s or ""))).lower()
+
+
+def _extract_bounty_enemy_core(desc_norm: str) -> str:
+    m = re.search(r"添加\d+只(.+?)(?:将其|若各自|但不获得|$)", desc_norm)
+    return m.group(1) if m else ""
+
+
+def _extract_reward_coin(text_norm: str) -> int | None:
+    m = re.search(r"获得(\d+)资金", text_norm)
+    if m:
+        return int(m.group(1))
+    if "不获得资金" in text_norm:
+        return 0
+    return None
+
+
 class AlphaArkBrain(OnnxStrongholdBrain):
     """Inherit the public OCR ledger and control interface only."""
 
@@ -225,6 +516,13 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         self.gear = frozenset(names["items"])
         self.supported_maps = self._load_supported_maps(names)
         self.diy_names = self._load_diy()
+        choice_tables = _load_official_choice_tables(self._asset_root)
+        self.bounty_by_id: dict[str, dict[str, Any]] = dict(choice_tables["bounty_by_id"])
+        self.tactic_by_id: dict[str, dict[str, Any]] = dict(choice_tables["tactic_by_id"])
+        self.item_by_id: dict[str, dict[str, Any]] = dict(choice_tables["item_by_id"])
+        self.item_by_effect_id: dict[str, str] = dict(choice_tables["item_by_effect_id"])
+        self.event_by_id: dict[str, dict[str, Any]] = dict(choice_tables["event_by_id"])
+        self._effect_by_id: dict[str, dict[str, Any]] = dict(choice_tables["effect_by_id"])
         self._new_round(None)
         self.set_strategy(init_band)
 
@@ -492,6 +790,402 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                     confidence=0, logit=round(self.last_decision["logit"], 4), is_v7=False,
                     native_action=choice.kind)
 
+    def _choice_tables_dict(self) -> dict[str, dict[str, Any]]:
+        return {
+            "bounty_by_id": self.bounty_by_id,
+            "tactic_by_id": self.tactic_by_id,
+            "item_by_id": self.item_by_id,
+            "item_by_effect_id": self.item_by_effect_id,
+            "event_by_id": self.event_by_id,
+            "effect_by_id": self._effect_by_id,
+        }
+
+    class _ProtoCardDescriber:
+        """支持类调用 AlphaArkBrain.describe_proto_decision_card(...) 与实例调用 brain.describe_proto_decision_card(...)。"""
+
+        def __get__(self, instance: Any, owner: Any = None):
+            if instance is None:
+                return describe_proto_decision_card
+
+            def _bound(oid: str, event_id: str | None = None) -> dict[str, Any]:
+                try:
+                    return _describe_proto_decision_card_from_tables(oid, event_id, instance._choice_tables_dict())
+                except Exception:
+                    return describe_proto_decision_card(oid, event_id)
+
+            return _bound
+
+    describe_proto_decision_card = _ProtoCardDescriber()
+
+    def resolve_proto_decision_card(
+        self,
+        oid: str,
+        event_id: str | None = None,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """
+        将协议下发的抉择卡 oid 无损解析为 (card_payload_for_cpu, meta_dict)：
+          - 悬赏（135）-> kind="bounty", id=effectId + 完整 enemyKey/coin/payout/tier；
+          - 战术（31） -> kind="tactic", id=effectId, tacticKind=kind；
+          - 装备（116）-> 强制归一为 chess_item_* 作为 id（绝不把 eff_acarm* 原样传给 op="card"）；
+          - SKILL_CHANGE -> 记录 entry_kind="skill_change" 并抛 AlphaArkUnsupportedEntryError；
+          - 未收录 oid -> 记录 entry_kind="reward" 并抛 AlphaArkUnsupportedEntryError。
+        """
+        clean_oid = str(oid or "").strip()
+        clean_ev = str(event_id or "").strip() or None
+        meta = self.describe_proto_decision_card(clean_oid, clean_ev)
+
+        if meta.get("is_skill_change"):
+            entry_token = clean_oid or clean_ev or "skill_change"
+            raise self._record_unsupported_entry(
+                entry_kind="skill_change",
+                entries=(entry_token,),
+                message=(
+                    f"「更换指令」事件（event_id={clean_ev or '?'}，oid={clean_oid or '?'}）"
+                    f"不在当前 AlphaArk 词表与动作空间支持范围内（reason={UNSUPPORTED_VERSION_REASON_CODE}），"
+                    "已停止自动推理，请人工接管"
+                ),
+                detail={
+                    "oid": clean_oid,
+                    "event_id": clean_ev or "",
+                    "name": meta.get("name", ""),
+                    "is_skill_change": True,
+                },
+            )
+
+        if not meta.get("supported"):
+            entry_token = clean_oid or clean_ev or "unknown_reward"
+            raise self._record_unsupported_entry(
+                entry_kind="reward",
+                entries=(entry_token,),
+                message=(
+                    f"抉择选项「{entry_token}」（event_id={clean_ev or '?'}）未收录于 AlphaArk 官方 "
+                    f"choices/items 词表（reason={UNSUPPORTED_VERSION_REASON_CODE}），"
+                    "已停止自动推理，请人工接管"
+                ),
+                detail={
+                    "oid": clean_oid,
+                    "event_id": clean_ev or "",
+                    "name": meta.get("name", ""),
+                },
+            )
+
+        kind = str(meta["kind"])
+        card_id = str(meta["card_id"])
+        if kind == "bounty":
+            row = self.bounty_by_id[card_id]
+            payload = dict(row, id=str(row["effectId"]), kind="bounty")
+            return payload, meta
+        if kind == "tactic":
+            row = self.tactic_by_id[card_id]
+            payload = dict(row, id=str(row["effectId"]), kind="tactic", tacticKind=row.get("kind"))
+            return payload, meta
+        if kind == "item":
+            if not card_id.startswith("chess_item_") or card_id not in self.item_by_id:
+                raise self._record_unsupported_entry(
+                    entry_kind="reward",
+                    entries=(clean_oid or card_id,),
+                    message=(
+                        f"装备选项「{clean_oid}」无法唯一映射到 chess_item_* 词表"
+                        f"（reason={UNSUPPORTED_VERSION_REASON_CODE}），已停止自动推理"
+                    ),
+                    detail={"oid": clean_oid, "event_id": clean_ev or "", "card_id": card_id},
+                )
+            row = self.item_by_id[card_id]
+            payload = {
+                "kind": "item",
+                "id": card_id,
+                "name": str(row.get("name") or card_id),
+                "tier": int(row.get("tier") or 1),
+                "desc": str(row.get("desc") or ""),
+                "isGolden": bool(row.get("isGolden")),
+            }
+            return payload, meta
+
+        raise self._record_unsupported_entry(
+            entry_kind="reward",
+            entries=(clean_oid or "unknown_reward",),
+            message=f"未知抉择卡类型 {kind!r}（oid={clean_oid!r}，reason={UNSUPPORTED_VERSION_REASON_CODE}）",
+            detail={"oid": clean_oid, "event_id": clean_ev or "", "kind": kind},
+        )
+
+    def _fallback_card_state_from_env(self) -> dict[str, Any]:
+        """当 last_seat 缺失时，从 env 补全 round/level/money/hp/map/band/board/bench/bag，降低空棋盘退化。"""
+        e = self.env
+        rnd = max(1, min(15, int(getattr(e, "round_num", 1) or 1)))
+        lvl = max(1, min(6, int(getattr(e, "level", 1) or 1)))
+        money = max(0, int(getattr(e, "money", 0) or 0))
+        hp = max(0, int(getattr(e, "hp", 30) or 0))
+        band = str(getattr(e, "strategy_id", "") or BAND)
+        if not band.startswith("band_"):
+            band = BAND
+
+        raw_mid = str(getattr(getattr(e, "map_data", None), "map_id", "") or "")
+        mid = self._normalize_map_id(raw_mid)
+        if mid not in self.supported_maps:
+            mid = ""
+
+        board_rows: list[dict[str, Any]] = []
+        used_cells: set[tuple[int, int]] = set()
+        used_uids: set[int] = set()
+
+        def _extract_unit_items(unit_obj: Any) -> list[dict[str, Any]]:
+            out_items: list[dict[str, Any]] = []
+            for eq in getattr(unit_obj, "equips", None) or ():
+                eq_spec = getattr(eq, "spec", None)
+                eq_name = str(getattr(eq_spec, "name", "") or "").strip()
+                if eq_name and eq_name in self.gear:
+                    out_items.append({"name": eq_name, "elite": bool(getattr(eq, "elite", False))})
+            return out_items
+
+        # 优先复用最近一次已确认摆位（含精确格位与朝向）
+        for p in (getattr(self, "_placed", None) or ()):
+            u_obj = getattr(p, "unit", None)
+            u_name = str(getattr(u_obj, "name", "") or "").strip()
+            col = getattr(p, "col", None)
+            row = getattr(p, "row", None)
+            if (
+                not u_name
+                or u_name not in self.ops
+                or col is None
+                or row is None
+                or not (0 <= int(col) <= 6 and 0 <= int(row) <= 3)
+            ):
+                continue
+            cell = (int(col), int(row))
+            if cell in used_cells:
+                continue
+            uid = self.board_uid(cell)
+            if uid in used_uids:
+                continue
+            used_cells.add(cell)
+            used_uids.add(uid)
+            face = str(getattr(p, "facing", "right") or "right").lower()
+            board_rows.append(
+                {
+                    "uid": uid,
+                    "name": u_name,
+                    "elite": bool(getattr(u_obj, "elite", False)),
+                    "items": [],
+                    "cell": [cell[0], cell[1]],
+                    "dir": face if face in FACING else "right",
+                }
+            )
+            if len(board_rows) >= 12:
+                break
+
+        # 若无 _placed 坐标但 env.board 有干员，从地图合法格分配无冲突占位，确保阵容/盟约/装备特征生效
+        if not board_rows and getattr(e, "board", None):
+            mp = getattr(e, "map_data", None)
+            tiles_map = getattr(mp, "tiles", None) if mp is not None else None
+            if isinstance(tiles_map, dict) and tiles_map:
+                high_cells = sorted(c for c, t in tiles_map.items() if getattr(t, "is_high", False) and 0 <= c[0] <= 6 and 0 <= c[1] <= 3)
+                ground_cells = sorted(c for c, t in tiles_map.items() if not getattr(t, "is_high", False) and 0 <= c[0] <= 6 and 0 <= c[1] <= 3)
+            else:
+                high_cells = [(c, r) for r in range(2) for c in range(7)]
+                ground_cells = [(c, r) for r in range(2, 4) for c in range(7)]
+            for u in list(getattr(e, "board", ()) or ())[:12]:
+                spec = getattr(u, "spec", None)
+                u_name = str(getattr(spec, "name", "") or "").strip()
+                if not u_name or u_name not in self.ops:
+                    continue
+                prefer = ground_cells if bool(getattr(spec, "is_melee", True)) else high_cells
+                fallback = high_cells if prefer is ground_cells else ground_cells
+                chosen_cell = next((c for c in prefer if c not in used_cells), None)
+                if chosen_cell is None:
+                    chosen_cell = next((c for c in fallback if c not in used_cells), None)
+                if chosen_cell is None:
+                    break
+                uid = self.board_uid(chosen_cell)
+                used_cells.add(chosen_cell)
+                used_uids.add(uid)
+                board_rows.append(
+                    {
+                        "uid": uid,
+                        "name": u_name,
+                        "elite": bool(getattr(u, "elite", False)),
+                        "items": _extract_unit_items(u),
+                        "cell": [chosen_cell[0], chosen_cell[1]],
+                        "dir": "right",
+                    }
+                )
+
+        bench_rows: list[dict[str, Any]] = []
+        for slot_idx, u in enumerate(list(getattr(e, "bench", ()) or ())[:10]):
+            spec = getattr(u, "spec", None)
+            u_name = str(getattr(spec, "name", "") or "").strip()
+            if not u_name or u_name not in self.ops:
+                continue
+            bench_rows.append(
+                {
+                    "uid": 100 + slot_idx,
+                    "slot": slot_idx,
+                    "name": u_name,
+                    "elite": bool(getattr(u, "elite", False)),
+                    "items": _extract_unit_items(u),
+                }
+            )
+
+        bag_rows: list[dict[str, Any]] = []
+        for slot_idx, eq in enumerate(list(getattr(e, "equip_bag", ()) or ())[:5]):
+            eq_spec = getattr(eq, "spec", None)
+            eq_name = str(getattr(eq_spec, "name", "") or "").strip()
+            if not eq_name or eq_name not in self.gear:
+                continue
+            bag_rows.append(
+                {
+                    "uid": 300 + slot_idx,
+                    "slot": slot_idx,
+                    "name": eq_name,
+                    "elite": bool(getattr(eq, "elite", False)),
+                }
+            )
+
+        raw_cap = int(getattr(e, "deploy_cap", 8) or 8)
+        cap = max(len(board_rows), max(1, min(12, raw_cap)))
+        layers = {
+            str(k): int(v)
+            for k, v in (getattr(e, "layers", None) or {}).items()
+            if int(v or 0) > 0
+        }
+        bans = sorted(
+            (getattr(self, "_match_banned_core", None) or set())
+            | (getattr(self, "_match_banned_add", None) or set())
+        )
+        return {
+            "round": rnd,
+            "level": lvl,
+            "money": money,
+            "hp": hp,
+            "map": mid,
+            "band": band,
+            "cap": cap,
+            "bans": bans,
+            "layers": layers,
+            "board": board_rows,
+            "bench": bench_rows,
+            "bag": bag_rows,
+        }
+
+    def rank_reward_cards_from_proto(
+        self,
+        seat: Any,
+        options_with_idx: Sequence[tuple[int, str]],
+        *,
+        event_id: str | None = None,
+    ) -> list[ProtoRankedCard]:
+        """
+        基于协议直读选项 (opt_idx, oid) 列表调用 AlphaArk `op="card"` 执行无损全量排序。
+        支持 1..=6 个候选；兼容 Seat / dict / None（自动回退 last_seat 或 env 状态）。
+        """
+        opts = [(int(idx), str(oid or "").strip()) for idx, oid in (options_with_idx or ())]
+        if not 1 <= len(opts) <= 6:
+            raise AlphaArkError(f"奖励候选数量必须在 1–6 范围内，当前收到 {len(opts)} 项")
+        if len({idx for idx, _ in opts}) != len(opts):
+            raise AlphaArkError("奖励候选存在重复 opt_idx，无法安全推理")
+
+        cpu_cards: list[dict[str, Any]] = []
+        resolved_metas: list[tuple[int, dict[str, Any]]] = []
+        for opt_idx, oid in opts:
+            payload, meta = self.resolve_proto_decision_card(oid, event_id=event_id)
+            cpu_cards.append(payload)
+            resolved_metas.append((opt_idx, meta))
+
+        if isinstance(seat, Seat):
+            base_state = dict(seat.state)
+        elif isinstance(seat, dict):
+            base_state = dict(seat)
+        elif seat is not None and isinstance(getattr(seat, "state", None), dict):
+            base_state = dict(seat.state)
+        elif self.last_seat is not None:
+            base_state = dict(self.last_seat.state)
+        else:
+            base_state = self._fallback_card_state_from_env()
+
+        q = dict(base_state)
+        raw_mid = str(q.get("map") or "").strip()
+        if raw_mid:
+            norm_mid = self._normalize_map_id(raw_mid)
+            self._validate_supported_map(norm_mid, raw_map_id=raw_mid)
+            q["map"] = norm_mid
+        q["round"] = max(1, min(15, int(q.get("round") or getattr(self.env, "round_num", 1) or 1)))
+        q["level"] = max(1, min(6, int(q.get("level") or getattr(self.env, "level", 1) or 1)))
+        board_len = len(q.get("board") or ())
+        cur_cap = int(q.get("cap") or getattr(self.env, "deploy_cap", 8) or 8)
+        q["cap"] = max(board_len, max(1, min(12, cur_cap)))
+        q.update(cards=cpu_cards, shop=[], promo=False)
+
+        reply = self.runner.request("card", q)
+        raw_ranked = reply.get("ranked") if isinstance(reply, dict) else None
+        if not isinstance(raw_ranked, list) or not raw_ranked:
+            raise AlphaArkError("奖励决策无效，未点击")
+
+        out: list[ProtoRankedCard] = []
+        seen_card_indices: set[int] = set()
+        for row in raw_ranked:
+            if not isinstance(row, dict) or row.get("kind") != "card":
+                continue
+            card_pos = row.get("idx")
+            if not isinstance(card_pos, int) or card_pos not in range(len(opts)) or card_pos in seen_card_indices:
+                continue
+            seen_card_indices.add(card_pos)
+            opt_idx, meta = resolved_metas[card_pos]
+            out.append(
+                ProtoRankedCard(
+                    opt_idx=opt_idx,
+                    oid=str(meta["oid"]),
+                    kind=str(meta["kind"]),
+                    name=str(meta["name"]),
+                    desc=str(meta["desc"]),
+                    coin=int(meta["coin"]),
+                    tier=int(meta["tier"]),
+                    is_golden=bool(meta["is_golden"]),
+                    logit=float(row.get("logit", 0.0)),
+                    rank=len(out),
+                    enemy_key=str(meta.get("enemy_key") or ""),
+                    payout=str(meta.get("payout") or ""),
+                )
+            )
+
+        if not out:
+            raise AlphaArkError("奖励决策无效，未点击")
+
+        # 若兼容测试桩仅返回部分候选，按原序补齐未出现候选，保证覆盖全部传入项
+        for card_pos in range(len(opts)):
+            if card_pos in seen_card_indices:
+                continue
+            opt_idx, meta = resolved_metas[card_pos]
+            out.append(
+                ProtoRankedCard(
+                    opt_idx=opt_idx,
+                    oid=str(meta["oid"]),
+                    kind=str(meta["kind"]),
+                    name=str(meta["name"]),
+                    desc=str(meta["desc"]),
+                    coin=int(meta["coin"]),
+                    tier=int(meta["tier"]),
+                    is_golden=bool(meta["is_golden"]),
+                    logit=float("-inf"),
+                    rank=len(out),
+                    enemy_key=str(meta.get("enemy_key") or ""),
+                    payout=str(meta.get("payout") or ""),
+                )
+            )
+
+        top = out[0]
+        self.last_decision = {
+            "round": q["round"],
+            "action": "card",
+            "label": f"选奖 #{top.opt_idx}「{top.name}」",
+            "reason": f"AlphaArk 协议直读选奖排序（{len(out)} 候选，event={event_id or '-'}）",
+            "rank": 1,
+            "logit": float(top.logit),
+            "value": float(reply.get("value", 0.0)) if isinstance(reply, dict) else 0.0,
+            "phase": "card",
+            "tokens": int(reply.get("tokens", 0)) if isinstance(reply, dict) else 0,
+            "engine": self.variant,
+        }
+        return out
+
     def pick_reward(self, reading):
         # Workbench labels can be ordered by its heuristic. Restore screen order
         # before inferring and never pass its score to the network.
@@ -501,36 +1195,124 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         min_needed = 1 if is_coop_layout else 2
         if len(options) < min_needed or len({o.col_idx for o in options}) != len(options):
             raise AlphaArkError("奖励候选不完整，请手动选择")
-        data_root = self._asset_root if (self._asset_root / "data/choices.json").is_file() else ROOT
-        data = json.loads((data_root / "data/choices.json").read_bytes())["cards"]
         if reading.kind == "bounty":
-            rows = [dict(c, id=c["effectId"], kind="bounty") for c in data["bounty"]]
+            rows = [dict(c, id=c["effectId"], kind="bounty") for c in self.bounty_by_id.values()]
         else:
-            rows = [dict(c, id=c["effectId"], kind="tactic", tacticKind=c.get("kind"))
-                    for c in data["tactic"]]
-            items = json.loads((data_root / "data/items.json").read_bytes())
-            rows.extend(dict(kind="item", id=c["id"], name=c["name"], tier=c.get("tier") or 1,
-                             desc=c.get("desc", "")) for c in items.values() if c.get("name")
-                        and (not c.get("isGolden") or c["name"] != items.get(c["baseId"], {}).get("name")))
+            rows = [
+                dict(c, id=c["effectId"], kind="tactic", tacticKind=c.get("kind"))
+                for c in self.tactic_by_id.values()
+            ]
+            items = self.item_by_id
+            rows.extend(
+                dict(
+                    kind="item",
+                    id=c["id"],
+                    name=c["name"],
+                    tier=c.get("tier") or 1,
+                    desc=c.get("desc", ""),
+                    isGolden=bool(c.get("isGolden")),
+                )
+                for c in items.values()
+                if c.get("name")
+                and (not c.get("isGolden") or c["name"] != items.get(c.get("baseId"), {}).get("name"))
+            )
 
         from difflib import SequenceMatcher
 
-        def norm(s):
-            return re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", s or "")).lower()
+        norm = _norm_reward_text
 
-        def best_by_desc(pool, text):
-            stripped = re.sub(r"^.*?(?=为自身|之后)", "", text)
+        def disambiguate_bounty_pool(pool, text_n):
+            """针对 15 组重名悬赏卡按敌怪核心名、奖励金币与回合词做稳健消歧。"""
+            if len(pool) <= 1:
+                return pool
+            obs_coin = _extract_reward_coin(text_n)
+            obs_core = _extract_bounty_enemy_core(text_n)
+            cands = list(pool)
+            if obs_coin is not None:
+                coin_hits = [r for r in cands if int(r.get("coin", -1)) == obs_coin]
+                if len(coin_hits) == 1:
+                    return coin_hits
+                if coin_hits:
+                    cands = coin_hits
+
+            # 1) 敌怪核心名精确命中（精准区分「萨卡兹枯朽战士」与「萨卡兹枯朽战士组长」等前缀嵌套重名）
+            if obs_core:
+                exact_core = [
+                    r for r in cands
+                    if _extract_bounty_enemy_core(norm(r.get("desc", ""))) == obs_core
+                ]
+                if len(exact_core) == 1:
+                    return exact_core
+
+            # 2) 敌怪核心名子串命中（优先最长匹配，避开前 14 字模板「为自身接下来两场作战添加1只」）
+            sub_hits = []
+            for r in cands:
+                ec = _extract_bounty_enemy_core(norm(r.get("desc", "")))
+                if len(ec) >= 2 and ec in text_n:
+                    sub_hits.append((len(ec), r))
+            if sub_hits:
+                max_len = max(x[0] for x in sub_hits)
+                best_sub = [x[1] for x in sub_hits if x[0] == max_len]
+                if len(best_sub) == 1:
+                    return best_sub
+                cands = best_sub
+
+            # 3) 敌怪核心名相似度 + 回合数线索联合打分（容忍 OCR 单字错认如「无畏盟」vs「无胄盟」）
+            obs_two_rounds = "接下来两场" in text_n
+            obs_one_round = ("下场战斗" in text_n or "下场作战" in text_n) and not obs_two_rounds
+            if obs_core and len(obs_core) >= 2:
+                scored = []
+                for r in cands:
+                    desc_n = norm(r.get("desc", "")).replace("击倒者", "击倒")
+                    ec = _extract_bounty_enemy_core(desc_n)
+                    if not ec:
+                        continue
+                    core_ratio = SequenceMatcher(None, obs_core, ec).ratio()
+                    round_bonus = 0.0
+                    cand_two = "接下来两场" in desc_n
+                    cand_one = ("下场战斗" in desc_n or "下场作战" in desc_n) and not cand_two
+                    if (obs_two_rounds and cand_two) or (obs_one_round and cand_one):
+                        round_bonus = 0.08
+                    elif (obs_two_rounds and cand_one) or (obs_one_round and cand_two):
+                        round_bonus = -0.10
+                    scored.append((core_ratio + round_bonus, core_ratio, r))
+                scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
+                if (
+                    scored
+                    and scored[0][1] >= 0.72
+                    and (len(scored) == 1 or scored[0][0] - scored[1][0] >= 0.12)
+                ):
+                    return [scored[0][2]]
+            return cands
+
+        def best_by_desc(pool, text_n):
+            stripped = re.sub(r"^.*?(?=为自身|之后)", "", text_n)
+            obs_coin = _extract_reward_coin(text_n)
             scored = []
             for r in pool:
                 desc_n = norm(r.get("desc", "")).replace("击倒者", "击倒")
                 if len(desc_n) < 6:
                     continue
+                if reading.kind == "bounty" and obs_coin is not None and int(r.get("coin", -1)) != obs_coin:
+                    continue
                 nm = norm(r.get("name", ""))
-                body = (text.replace(nm, "", 1) if nm and nm in text else stripped).replace("击倒者", "击倒")
-                scored.append((SequenceMatcher(None, body, desc_n).ratio(), r))
+                body = (text_n.replace(nm, "", 1) if nm and nm in text_n else stripped).replace("击倒者", "击倒")
+                ratio = SequenceMatcher(None, body, desc_n).ratio()
+                if reading.kind == "bounty":
+                    obs_core = _extract_bounty_enemy_core(body)
+                    cand_core = _extract_bounty_enemy_core(desc_n)
+                    if obs_core and cand_core:
+                        core_sim = SequenceMatcher(None, obs_core, cand_core).ratio()
+                        if core_sim < 0.60:
+                            continue
+                        ratio = ratio * 0.55 + core_sim * 0.45
+                scored.append((ratio, r))
             scored.sort(key=lambda item: item[0], reverse=True)
-            if (scored and scored[0][0] >= 0.82
-                    and (len(scored) == 1 or scored[0][0] - scored[1][0] >= 0.025)):
+            if (
+                scored
+                and scored[0][0] >= 0.82
+                and (len(scored) == 1 or scored[0][0] - scored[1][0] >= 0.025)
+            ):
                 return [scored[0][1]]
             return []
 
@@ -547,11 +1329,16 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                 if len(desc_only) >= 12 and len(cand_desc) >= 6:
                     if SequenceMatcher(None, desc_only, cand_desc).ratio() < 0.70:
                         matches = []
+            if reading.kind == "bounty" and len(matches) > 1:
+                matches = disambiguate_bounty_pool(matches, text)
             if len(matches) != 1:
-                m14 = [r for r in (matches or rows) if len(norm(r.get("desc"))) >= 6
-                       and norm(r.get("desc"))[:14] in text]
-                if len(m14) == 1:
-                    matches = m14
+                if reading.kind != "bounty":
+                    m14 = [
+                        r for r in (matches or rows)
+                        if len(norm(r.get("desc"))) >= 6 and norm(r.get("desc"))[:14] in text
+                    ]
+                    if len(m14) == 1:
+                        matches = m14
             if len(matches) != 1:
                 hit = best_by_desc(matches, text) if matches else []
                 if not hit:
@@ -594,9 +1381,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                 )
                 raise AlphaArkError(f"奖励第 {opt.col_idx+1} 列无法唯一匹配，未套用工作台评分，请手动选择")
             cards.append(matches[0])
-        q = dict(self.last_seat.state) if self.last_seat is not None else {
-            "round": self.env.round_num, "level": self.env.level, "money": self.env.money, "hp": self.env.hp,
-        }
+        q = dict(self.last_seat.state) if self.last_seat is not None else self._fallback_card_state_from_env()
         q.update(cards=cards, shop=[], promo=False)
         ranked = self.runner.request("card", q)["ranked"]
         if not ranked or ranked[0]["kind"] != "card" or ranked[0]["idx"] not in range(len(options)):
@@ -2120,3 +2905,6 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             # 同一组晋升卡不可选时不能继续尝试牺牲其他干员。
             break
         return None
+
+
+AlphaArkPolicy = AlphaArkBrain
