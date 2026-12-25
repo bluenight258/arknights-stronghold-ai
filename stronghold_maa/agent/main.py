@@ -14318,6 +14318,17 @@ class StrongholdAgentController:
                         )
                     finally:
                         self._unattended = unattended
+                    if (
+                        result.get("empty_board_blocked")
+                        and not result.get("ready_submitted")
+                        and control["force_continue"]
+                        and bridge.recovery_current(turn)
+                    ):
+                        _safe_print(
+                            f"  [抓包恢复] R{turn[1]} 场上未确认有干员且无法直接就绪，本回合交由 OCR 接管采购与部署"
+                        )
+                        ocr_cfg = {**cfg, "_packet_blocked_shop": res.get("blocked_shop", ())}
+                        result = self._execute_rest_turn_ocr_body(context, controller, ocr_cfg)
         finally:
             self._packet_recovery_guard = previous_guard
         if result.get("ready_submitted") or result.get("ready_clicked"):
@@ -14684,6 +14695,7 @@ class StrongholdAgentController:
             self._blocked_recovery_round = None
             if not self._guard_auto_ready(state, image, scale, retry=strict_skip, manual_skip=manual_skip):
                 _safe_print("  [强制继续] 场上未确认有干员且仍可能购买或部署，等待重新识别")
+                result["empty_board_blocked"] = True
                 break
             self._last_live_state = state
             self._last_planned_units = ()

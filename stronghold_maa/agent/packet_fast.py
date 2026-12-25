@@ -2980,6 +2980,7 @@ class PacketFastController:
                 and not detail_open
                 and self.state.round_num is not None
             ):
+                self._sync_live_theme_from_image(img, vis)
                 geo = getattr(owner, "geo", None) or getattr(actor, "geo", None)
                 if geo is not None and hasattr(geo, "update_viewport_from_image"):
                     try:
@@ -3005,6 +3006,17 @@ class PacketFastController:
             return shop_exp, detail_open
         except Exception:
             return None, None
+
+    def _sync_live_theme_from_image(self, img: Any, vis: Any) -> None:
+        """零 OCR 同步界面主题皮肤（terminal/closure/ursus），确保非经典皮肤下商店卡槽与复核坐标一致。"""
+        if img is None or vis is None or not hasattr(vis, "detect_shop_theme"):
+            return
+        try:
+            det = vis.detect_shop_theme(img, default=self.state.theme or "terminal")
+            if isinstance(det, str) and det in ("terminal", "closure", "ursus") and det != self.state.theme:
+                self.state.theme = det
+        except Exception:
+            pass
 
     def _probe_live_shop_expanded(self) -> bool | None:
         """通过实机控制器做一次零 OCR 毫秒级像素采样，判断商店抽屉当前是否真的展开。"""
@@ -7052,6 +7064,7 @@ class BackgroundPacketBridge:
             if ready_vis and shop_vis:
                 self.pf.state.shop_expanded = True
                 self._ui_confirmed_round = rd
+                self.pf._sync_live_theme_from_image(image, vision)
                 geo = getattr(self.owner, "geo", None)
                 if geo is not None and hasattr(geo, "update_viewport_from_image"):
                     try:
@@ -7130,6 +7143,7 @@ class BackgroundPacketBridge:
                         verified_rest = False
                 if verified_rest:
                     self._ui_confirmed_round = rd
+                    self.pf._sync_live_theme_from_image(image, vision)
                     return True, "ui_wait_timeout_fallback"
                 if self.on_status is not None and (now - self._ui_wait_last_log_ts) >= 5.0:
                     self._ui_wait_last_log_ts = now

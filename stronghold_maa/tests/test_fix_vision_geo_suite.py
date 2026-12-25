@@ -1080,3 +1080,51 @@ def test_hotfix01_coop_inline_confirm_tiny_latin_noise_and_short_enemy_two_lines
     vis_short_taken = StrongholdVision(geo, data_dir, ocr_fn=_spatial_ocr(taken_short_boxes))
     loc_taken = vis_short_taken.locate_decision_card_by_meta(None, blank, target_short, coop_mode=True)
     assert loc_taken["matched"] is None
+
+
+# =====================================================================
+# 15. 可露希尔主题皮肤（closure）玫红「准备就绪」快速检测与抓包主题同步
+# =====================================================================
+
+
+def test_closure_pink_ready_button_fast_and_theme_sync():
+    from agent.packet_fast import BackgroundPacketBridge
+
+    data_dir = resolve_data_dir()
+    geo = StrongholdGeometry(data_dir, roi_config_path=None)
+    vis = StrongholdVision(geo, data_dir)
+    img = np.full((720, 1280, 3), 24, dtype=np.uint8)
+
+    # 1) 顶部可露希尔深蓝装饰条 -> detect_shop_theme == "closure"
+    img[10:65, 440:840] = (200, 120, 60)  # BGR: B > R+35, B > G+20
+    assert vis.detect_shop_theme(img) == "closure"
+
+    # 2) 右上角填充实机可露希尔玫红「准备就绪」按钮（BGR ≈ (84, 42, 195), HSV H≈172）
+    pt = geo.ready_btn(1280, 720, 1.0)
+    cv2.rectangle(img, (pt.x - 60, pt.y - 16), (pt.x + 48, pt.y + 16), (84, 42, 195), -1)
+    # 展开商店黄色刷新按钮
+    rp = geo.refresh_btn(1280, 720, 1.0)
+    cv2.rectangle(img, (rp.x - 80, rp.y - 16), (rp.x + 40, rp.y + 18), (30, 210, 240), -1)
+
+    assert vis.has_ready_button_fast(img) is True
+    assert vis.is_rest_ui_ready_fast(img) == (True, True)
+
+    # 3) 纯红色告警色（H≈0, BGR=(20, 20, 220)）不应误判为可露希尔玫红按钮
+    red_img = np.full((720, 1280, 3), 24, dtype=np.uint8)
+    cv2.rectangle(red_img, (pt.x - 60, pt.y - 16), (pt.x + 48, pt.y + 16), (20, 20, 220), -1)
+    assert vis.has_ready_button_fast(red_img) is False
+
+    # 4) 战斗顶栏激活时即使右上角有玫红噪点也不得放行
+    vis._closure_battle_banner = lambda _im: True
+    assert vis.has_ready_button_fast(img) is False
+    vis._closure_battle_banner = lambda _im: False
+
+    # 5) BackgroundPacketBridge.check_client_ui_gate 命中可露希尔帧时同步 state.theme == "closure"
+    src = Mock()
+    owner = Mock(geo=geo)
+    bridge = BackgroundPacketBridge(src, owner=owner)
+    bridge.pf.state.round_num = 1
+    bridge.pf.state.theme = "terminal"
+    ok, reason = bridge.check_client_ui_gate(img, vis, k=1.0)
+    assert ok is True and reason == "ui_and_shop_ready"
+    assert bridge.pf.state.theme == "closure"

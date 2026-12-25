@@ -1265,3 +1265,45 @@ def test_ctrl2_resolve_action_param_merges_attach_over_custom_action_param(env_c
     assert _resolve_action_param(ctrl, SimpleNamespace(get_node_data=lambda _: None), argv)["brain"] == "onnx"
     assert _resolve_action_param(ctrl, SimpleNamespace(get_node_data=lambda _: {"attach": "bad"}), argv)["brain"] == "onnx"
     assert _resolve_action_param(ctrl, None, argv)["brain"] == "onnx"
+
+
+# ── 25. Empty-board observe_aborted force-recovery OCR handoff ──────────────
+
+def test_recover_packet_turn_empty_board_observe_aborted_falls_back_to_ocr(env_ctrl):
+    from contextlib import nullcontext
+
+    ctrl, _, device = env_ctrl
+    ctrl._write_manual_control({**ctrl.read_manual_control(), "force_continue": True, "paused": False})
+    ctrl._force_submit_ready_continue = Mock(return_value={
+        "actions": ["强制继续·等待画面恢复"],
+        "gestures": 0,
+        "recovery": True,
+        "force_continued": True,
+        "clicked": False,
+        "ready_submitted": False,
+        "empty_board_blocked": True,
+    })
+    ctrl._execute_rest_turn_ocr_body = Mock(return_value={
+        "ok": True,
+        "actions": ["买牌", "部署", "准备就绪"],
+        "ready_submitted": True,
+        "ready_clicked": True,
+    })
+    turn = (1, 1)
+    bridge = Mock()
+    bridge.recovery_current.return_value = True
+    bridge.suspend_projection_for_ocr.side_effect = nullcontext
+
+    res = {
+        "recover_turn": turn,
+        "actions": [],
+        "degraded_reason": "observe_aborted",
+        "ocr_turn": False,
+        "blocked_shop": (),
+    }
+    out = ctrl._recover_packet_turn(None, device, {"mode": "auto", "auto_ready": True}, bridge, res)
+    ctrl._force_submit_ready_continue.assert_called_once()
+    ctrl._execute_rest_turn_ocr_body.assert_called_once()
+    bridge.recovery_ready.assert_called_once_with(turn)
+    assert out["ready_submitted"] is True
+    assert "买牌" in out["actions"]
