@@ -590,6 +590,7 @@ def run_task(
     packet_engine: str = "native",
     packet_ref_root: str | None = None,
     auto_next: bool = True,
+    farm_badges: bool = False,
     perception_mode: str = "ocr",
     packet_source: str = "",
     on_tasker_created: Any = None,
@@ -600,6 +601,10 @@ def run_task(
         raise ValueError(f"不支持的感知模式：{perception_mode}")
     if mode not in ("check", "dry", "single", "auto", "advisor"):
         raise ValueError(f"不支持的运行模式：{mode}")
+    if farm_badges and mode != "auto":
+        raise ValueError("自动刷角标需要自动托管模式")
+    if farm_badges and lock_strategy and strategy_id and strategy_id.lower() not in ("auto", "default"):
+        raise ValueError("自动刷角标需要在刷满后切换策略，请先解除手选锁定")
 
     use_node = eff_perception_mode == "packet_fast" and packet_engine == "node"
     use_native = eff_perception_mode == "packet_fast" and not use_node
@@ -672,6 +677,8 @@ def run_task(
     print(f"🐱 StrongholdMAA 实机助手 | 感知: {perc_tag} | 玩法: {mode_tag} | 决策大脑: {brain.active_engine_name} (配置={cfg_desc})", flush=True)
     eff_lock_strategy = bool(lock_strategy and strategy_id and str(strategy_id).strip().lower() not in ("auto", "default"))
     strat_desc = (f"{strategy_id} (已锁定)" if eff_lock_strategy else strategy_id) if strategy_id else "默认"
+    if farm_badges:
+        print("[自动刷角标] 已开启，每局按实机角标选策，彩标换下一项，金标继续刷", flush=True)
     print(
         f"   任务: {mode} | 策略: {strat_desc} | 备选: {eff_fallbacks or '默认'} | 地图: {map_id or '自动识别'} | "
         f"自动避开: {sorted(brain.avoid_covenants) or '无'} | 快捷键: {prefer_hotkeys} | UI缩放: {int(ui_scale * 100)}% | 自动连开下一局: {auto_next}",
@@ -730,6 +737,7 @@ def run_task(
         "strategy_id": strategy_id,
         "lock_strategy": eff_lock_strategy,
         "strategy_fallbacks": eff_fallbacks,
+        "farm_badges": bool(farm_badges),
         "allow_model_handoff": bool(allow_model_handoff),
         "map_id": map_id,
         "avoid_covenants": avoid_list,
@@ -1118,6 +1126,7 @@ def main() -> int:
         help=argparse.SUPPRESS,
     )
     parser.add_argument("--no-auto-next", action="store_true", help="关闭打完自动返回主页并连开下一局")
+    parser.add_argument("--farm-badges", action="store_true", help="自动托管时跳过彩标策略，金标和无标继续刷")
     parser.add_argument("--packet-engine", choices=["native", "node"], default="native", help="抓包加速后端，默认原生。node 为可选 Node.js 实验后端")
     parser.add_argument("--packet-ref-root", default=None, help="参考仓 arknights-live-ref 根目录（需含 data/ 协议映射表，也可用环境变量 STRONGHOLD_REF_ROOT）")
     args = parser.parse_args()
@@ -1174,6 +1183,7 @@ def main() -> int:
         model_path=args.model,
         focus_faction=args.focus_faction,
         auto_next=not args.no_auto_next,
+        farm_badges=args.farm_badges,
         perception_mode=args.perception_mode,
         packet_source=args.packet_source,
         packet_engine=args.packet_engine,

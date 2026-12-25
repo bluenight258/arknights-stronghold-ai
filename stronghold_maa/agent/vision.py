@@ -28,6 +28,7 @@ import numpy as np
 
 from . import classic_shop
 from .geometry import BoardHomography, BoardSampling, PixelPoint, PixelRect, StrongholdGeometry
+from .strategy_badges import Badge, read_badge
 from .strategy_catalog import (
     build_strategy_alias_map,
     load_strategy_catalog,
@@ -157,6 +158,7 @@ class StrategyCandidateReading:
     score: float = 1.0
     source: str = "ocr"  # "portrait" | "ocr"
     taken: bool = False  # 联机被队友选走（「已被选择」红标/详情已占用）
+    badge: Badge = "unknown"  # 仅头像网格可定位角标，文字和截断行不能推断未满级
 
 
 @dataclass(frozen=True)
@@ -1828,6 +1830,18 @@ class StrongholdVision:
                             rk = _cand_rank(sc, mg)
                             if rk > best_rk:
                                 best_sid, best_sc, best_mg, best_rk = sid, sc, mg, rk
+                    # 亮角标（包括 NEW）与头像相连时，整行、整列的中心均会偏右上。
+                    # 只复核低置信头像，右侧裁切列另补一次横向校正，点击坐标不变。
+                    if best_sid and (best_rk[0] == 0 or best_sc < 0.86):
+                        offset = round(col_pitch * 0.03)
+                        shifts = (offset, 2 * offset) if roi_x1 - cx < col_pitch * 0.5 else (offset,)
+                        for shift in shifts:
+                            sid, sc, mg = self._match_strategy_portrait_circle(
+                                img, cx - shift, cy + offset, rad_base, bank,
+                            )
+                            rk = _cand_rank(sc, mg)
+                            if sid is not None and rk > best_rk:
+                                best_sid, best_sc, best_mg, best_rk = sid, sc, mg, rk
                     # 临界分值做一次极轻 ±4px 中心微调，提升暗色/边缘头像稳定度
                     if best_sid is not None and best_rk[0] == 0 and best_sc >= 0.48:
                         jit = max(2, int(round(4 * s_k)))
@@ -1855,6 +1869,7 @@ class StrongholdVision:
                         score=round(best_sc, 4),
                         source="portrait",
                         taken=is_taken,
+                        badge=read_badge(img, cx, cy, col_pitch, grid_top=roi_y0),
                     )
                     prev = best_by_id.get(best_sid)
                     if prev is None or best_sc > prev[0]:

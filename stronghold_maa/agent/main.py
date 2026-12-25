@@ -85,6 +85,7 @@ from agent.coop_support import (
     parse_strategy_fallbacks,
 )
 from agent.strategy_preferences import opening_preferences
+from agent.strategy_badges import BadgeScan
 from agent.preset_store import (
     PRIORITY_DEPLOY_BONUS,
     RESERVE_DEPLOY_BONUS,
@@ -2162,6 +2163,7 @@ class StrongholdAgentController:
         self._flow_last_step: str = ""
         self._flow_repeat: int = 0
         self._strategy_attempts: int = 0
+        self._badge_retry_after = 0.0
         self._boss_push_done_round: int | None = None
         self._closeout_used_round: int = 0
         self._closeout_cost: int = 9
@@ -9489,6 +9491,7 @@ class StrongholdAgentController:
         model_path = self._effective_model_path(brain_mode, model_path, focus_faction)
         cfg_strategy = str(cfg.get("strategy_id") or "").strip()
         lock_strategy = bool(cfg.get("lock_strategy", False)) and cfg_strategy.lower() not in ("", "auto", "default")
+        farm_badges = cfg.get("farm_badges") is True
         is_alphaark_orig = model_path in ("alphaark", "alphaark_stable")
         is_alphaark_bw = model_path == "alphaark_bloodwolf"
         is_alphaark_dm = model_path == "alphaark_damaztic"
@@ -9506,6 +9509,11 @@ class StrongholdAgentController:
         )
         # 人工锁定策略或自定义备选列表属于硬限制，即使只剩未启用的候选也不能走模型兜底。
         restrict_coop = is_coop and (lock_strategy or bool(custom_fallbacks))
+        if (farm_badges and is_coop and not lock_strategy
+                and custom_fallbacks == default_coop_fallbacks_for_model(model_path)):
+            # The UI also sends the default ranking. Once those are complete,
+            # allow the remaining strategies. Explicit custom lists stay strict.
+            restrict_coop = False
         if (not lock_strategy) and restrict_coop and cfg_strategy not in coop_priority:
             cfg_strategy = ""
         if is_alphaark_dm and not lock_strategy:
@@ -9596,6 +9604,13 @@ class StrongholdAgentController:
         mc_strat = self.read_manual_control()
         if mc_strat["paused"] or not mc_strat["auto_pick_strategy"]:
             return {"picked": None, "reason": "paused"}
+        if farm_badges and (not is_page or not any(getattr(c, "source", "") == "portrait" for c in cands or ())):
+            # The generic confirm button and OCR text cannot prove the badge
+            # state of the selected card. Never confirm from these alone.
+            if is_page and not dry_run and time.monotonic() >= self._badge_retry_after:
+                self._badge_retry_after = time.monotonic() + 1.0
+                _safe_print("[自动刷角标] 还没看清策略头像和角标，等待画面稳定后再识别")
+            return {"picked": None, "confirmed": False, "reason": "badge_unverified"}
         if restrict_coop and not coop_priority:
             missing_alphaark_strategy("联机备选中没有当前模型支持的策略，请调整备选或手动选择")
 
@@ -9625,6 +9640,8 @@ class StrongholdAgentController:
                 brain.set_banned_covenants(self.match_banned_core, self.match_banned_add)
             _safe_print("[新局兜底重置] 检测到新一局选策页，已自动清空上局残留状态（保留本局 Ban）")
 
+        if farm_badges and not dry_run and time.monotonic() < self._badge_retry_after:
+            return {"picked": None, "confirmed": False, "reason": "badge_wait"}
         self._strategy_attempts += 1
         attempt = self._strategy_attempts
         if fallback_box is not None and (attempt == 1 or attempt >= 3):
@@ -9663,6 +9680,23 @@ class StrongholdAgentController:
                     if repeat_sid not in STRAT_META:
                         repeat_sid = ""
         scan_strategy = explicit_strategy or repeat_sid
+        badges = None
+        if farm_badges:
+            last_sid = previous[1] if previous and previous[0] == play_mode else ""
+            priority = (explicit_strategy, last_sid if not restrict_coop else "")
+            badges = BadgeScan(preferred=tuple(dict.fromkeys(s for s in priority if s)))
+            if lock_strategy:
+                badges.restrict([explicit_strategy])
+            if restrict_coop:
+                badges.restrict(coop_priority)
+            if is_alphaark_dm:
+                badges.restrict(["band_damaztic"])
+            if model_only and not is_alphaark:
+                from env import STRAT_META
+
+                badges.restrict(STRAT_META)
+            badges.observe(cands)
+            cands = [c for c in cands if c.source == "portrait"]
 
         preferred_ids = () if model_only else opening_preferences(
             model_path if brain_mode == "onnx" else "", eff_fac,
@@ -9673,6 +9707,11 @@ class StrongholdAgentController:
             """在当前可用候选池内按「人工锁定 -> 联机顺位 -> 人工显式指定 -> 专精T0 -> 规则/ONNX大脑评分」挑出最优策略。"""
             picked = None
             score_v = 0.0
+            if badges:
+                for sid in badges.preferred:
+                    match = next((c for c in pool if c.strategy_id == sid), None)
+                    if match is not None:
+                        return match, 0.0
             if lock_strategy and explicit_strategy:
                 picked = next((c for c in pool if c.strategy_id == explicit_strategy), None)
                 if picked is None:
@@ -9687,7 +9726,7 @@ class StrongholdAgentController:
                         return hit, 0.0
                 if restrict_coop:
                     missing_alphaark_strategy("联机已启用且兼容当前模型的策略均不可选，请手动选择")
-            if explicit_strategy:
+            if explicit_strategy and not badges:
                 picked = next((c for c in pool if c.strategy_id == explicit_strategy), None)
                 if picked is not None:
                     return picked, 0.0
@@ -9730,6 +9769,9 @@ class StrongholdAgentController:
                         )
                         return pool[0], 0.0
                     missing_alphaark_strategy(str(exc))
+                if badges and all(c.strategy_id != best_id for c in pool):
+                    _safe_print("[自动刷角标] 引擎返回了候选外的策略，改用已核实的未满级策略")
+                    return pool[0], 0.0
                 return next(c for c in pool if c.strategy_id == best_id), value
             if model_only:
                 try:
@@ -9745,6 +9787,9 @@ class StrongholdAgentController:
                         )
                         return pool[0], 0.0
                     self._pause_for_verification(str(exc), require_takeover=True)
+                if badges and all(c.strategy_id != best_id for c in pool):
+                    _safe_print("[自动刷角标] 模型返回了候选外的策略，改用已核实的未满级策略")
+                    return pool[0], 0.0
                 return next(c for c in pool if c.strategy_id == best_id), value
             if picked is None and is_auto_strategy and is_yan_ai and not yan_blocked:
                 picked = next(
@@ -9900,7 +9945,7 @@ class StrongholdAgentController:
 
         # 联机预选列表滚回快速闭环：仅当最高顺位目标不在当前可见网格（如切轮后左侧自动滚回第一页），
         # 且右侧详情栏已准确核实为该目标并亮起确认键时直接确认，避免重复翻页或无谓暂停
-        if is_coop and confirm_pt is not None:
+        if is_coop and confirm_pt is not None and not badges:
             pre_sids = _preselected_expected_sids()
             target_visible_in_grid = any(
                 c.strategy_id in pre_sids and not getattr(c, "taken", False)
@@ -9984,6 +10029,8 @@ class StrongholdAgentController:
                         res = self.vision.scan_strategy_grid_portraits(frame_img, detail_expanded=prefer_expanded)
                         if not res:
                             res = self.vision.scan_strategy_grid_portraits(frame_img, detail_expanded=not prefer_expanded)
+                if badges:
+                    badges.observe(res or [])
                 if is_coop:
                     for _ci in res or ():
                         if getattr(_ci, "taken", False):
@@ -9991,6 +10038,10 @@ class StrongholdAgentController:
                 return res or []
 
             def _has_fast_targets() -> bool:
+                if badges:
+                    return badges.can_finish_scan(
+                        (c for _, c in all_by_id.values()), self._unavailable_strategies, urgent=tight_coop_budget,
+                    )
                 avail_ids = set(all_by_id.keys()) - self._unavailable_strategies
                 if model_only and not scan_strategy and not is_coop:
                     from env import STRAT_META
@@ -10097,6 +10148,8 @@ class StrongholdAgentController:
                 if nxt:
                     cur_page_cands = nxt
                     for c_n in nxt:
+                        if badges and getattr(c_n, "badge", "unknown") == "unknown" and c_n.strategy_id in all_by_id:
+                            continue
                         all_by_id[c_n.strategy_id] = (cur_page_idx, c_n)
                 return nxt, nxt_ids
 
@@ -10145,19 +10198,26 @@ class StrongholdAgentController:
             self._last_strategy_cands = [f"{c.name}({c.strategy_id})" for c in all_pool]
 
             tried_in_call: set[str] = set()
+
+            def _available_cards() -> list[Any]:
+                return [
+                    c for c in all_pool
+                    if c.strategy_id not in self._unavailable_strategies and c.strategy_id not in tried_in_call
+                    and (not badges or badges.eligible(c))
+                ]
+
             max_pick_tries = 1 if dry_run else 6
             confirmed_pick = False
             for pick_try in range(max_pick_tries):
-                avail_pool = [
-                    c for c in all_pool
-                    if c.strategy_id not in self._unavailable_strategies and c.strategy_id not in tried_in_call
-                ]
+                avail_pool = _available_cards()
                 avail_ids_now = {c.strategy_id for c in avail_pool}
                 # 快停按需补扫（联机与单人通用）：高顺位/首屏目标不可用或当前无可用候选时，按需继续下翻（及必要时回顶）补扫
                 need_more_scan = False
                 top_need = ""
                 need_fast_only = False
-                if not dry_run:
+                if badges:
+                    need_more_scan = not dry_run and not avail_pool
+                elif not dry_run:
                     if is_coop and coop_priority:
                         rem_prio_now = [
                             sid for sid in coop_priority
@@ -10234,6 +10294,8 @@ class StrongholdAgentController:
                                 need_fast_only = True
 
                 def _more_scan_satisfied() -> bool:
+                    if badges:
+                        return bool(avail_pool)
                     if top_need:
                         return top_need in avail_ids_now
                     if model_only and not scan_strategy and not is_coop:
@@ -10255,10 +10317,7 @@ class StrongholdAgentController:
                         )
                         if nxt_more:
                             all_pool = [item[1] for item in all_by_id.values()]
-                            avail_pool = [
-                                c for c in all_pool
-                                if c.strategy_id not in self._unavailable_strategies and c.strategy_id not in tried_in_call
-                            ]
+                            avail_pool = _available_cards()
                             avail_ids_now = {c.strategy_id for c in avail_pool}
                         if _more_scan_satisfied():
                             break
@@ -10280,10 +10339,7 @@ class StrongholdAgentController:
                             )
                             if nxt_up:
                                 all_pool = [item[1] for item in all_by_id.values()]
-                                avail_pool = [
-                                    c for c in all_pool
-                                    if c.strategy_id not in self._unavailable_strategies and c.strategy_id not in tried_in_call
-                                ]
+                                avail_pool = _available_cards()
                                 avail_ids_now = {c.strategy_id for c in avail_pool}
                             if _more_scan_satisfied():
                                 break
@@ -10295,6 +10351,12 @@ class StrongholdAgentController:
                             if up_scrolls_done >= max_scroll_pages:
                                 reached_top = True
 
+                if badges and not avail_pool:
+                    if not dry_run:
+                        self._badge_retry_after = time.monotonic() + 4.0
+                    _safe_print(f"[自动刷角标] {badges.summary()}，未找到可确认的未满级策略，保留本页等待复核或手选")
+                    return {"picked": None, "confirmed": False, "reason": "no_unfinished_strategy",
+                            "scrolls": scrolls_done, "full_badges": list(badges.full)}
                 if not avail_pool and not (
                     (lock_strategy and explicit_strategy)
                     or (is_coop and restrict_coop)
@@ -10333,6 +10395,8 @@ class StrongholdAgentController:
                                 break
                             prev_nav_ids = bk_ids
 
+                if badges and (cur_hit is None or not badges.eligible(cur_hit)):
+                    continue
                 if cur_hit is not None:
                     chosen_cand = cur_hit
                 else:
@@ -10354,6 +10418,26 @@ class StrongholdAgentController:
                         missing_alphaark_strategy()
                     elif model_only and not dry_run:
                         self._pause_for_verification("无法复核模型选择的策略位置，未点击", require_takeover=True)
+                if badges:
+                    if not dry_run:
+                        # Never use the remembered position after a scroll, page
+                        # animation or a teammate's choice.
+                        live = controller.post_screencap().wait().get()
+                        ok, visible, _ = self.vision.read_strategy_pick_screen(context, live, coop_mode=is_coop)
+                        if not ok:
+                            return {"picked": None, "confirmed": False, "reason": "badge_page_changed"}
+                        badges.observe(visible)
+                        cur_page_cands = [c for c in visible if c.source == "portrait"]
+                        for fresh in cur_page_cands:
+                            all_by_id[fresh.strategy_id] = (cur_page_idx, fresh)
+                        all_pool = [item[1] for item in all_by_id.values()]
+                        current = next((c for c in cur_page_cands if c.strategy_id == chosen_cand.strategy_id), None)
+                        if current is None or not badges.eligible(current):
+                            continue
+                        chosen_cand = current
+                    level = "金标，继续刷" if chosen_cand.badge == "gold" else "尚无彩标"
+                    _safe_print(f"[自动刷角标] {badges.summary()}，选择策略「{chosen_cand.name}」"
+                                f"（{chosen_cand.initiator}，{level}）")
                 tap_x, tap_y = chosen_cand.tap_point
                 _safe_print(
                     f"[StrongholdMAA 自动选策·头像识图] 扫描 {len(all_pool)} 策略(翻页 {scrolls_done} 次) -> "
@@ -10370,6 +10454,40 @@ class StrongholdAgentController:
                 after_img = controller.post_screencap().wait().get()
                 self._save_live_preview(after_img, min_interval=0.0)
                 detail_sid, detail_confirm_pt, confirm_lit = self.vision.read_strategy_detail_panel(context, after_img)
+                if badges:
+                    # Selecting a portrait slides the whole grid left. A new
+                    # rainbow marker or a stale detail panel vetoes confirmation.
+                    sid = chosen_cand.strategy_id
+                    for check in range(2):
+                        if check:
+                            # Single extra frame for a sliding panel. Never tap twice.
+                            actor._sleep(150)
+                            after_img = controller.post_screencap().wait().get()
+                            detail_sid, detail_confirm_pt, confirm_lit = self.vision.read_strategy_detail_panel(context, after_img)
+                        if is_coop:
+                            our_turn, visible, _ = self.vision.read_strategy_pick_screen(context, after_img, coop_mode=True)
+                            if not our_turn:
+                                return {"picked": None, "confirmed": False, "reason": "badge_page_changed"}
+                            badges.observe(visible)
+                        else:
+                            visible = _scan_grid_compat(after_img, prefer_expanded=True)
+                        current = next((c for c in visible if c.strategy_id == sid), None)
+                        verified = (
+                            detail_sid == sid and confirm_lit and detail_confirm_pt is not None
+                            and 0 < detail_confirm_pt[0] < w and 0 < detail_confirm_pt[1] < h
+                            and sid not in badges.full and (current is None or badges.eligible(current))
+                        )
+                        if verified or sid in badges.full or (current and current.taken):
+                            break
+                    if not verified:
+                        if (current and current.taken) or (detail_sid == sid and detail_confirm_pt and not confirm_lit):
+                            self._unavailable_strategies.add(sid)
+                        _safe_print(f"[自动刷角标] 「{chosen_cand.name}」详情或角标未通过复核，未确认，重新选策")
+                        cur_page_cands = visible
+                        for fresh in visible:
+                            all_by_id[fresh.strategy_id] = (cur_page_idx, fresh)
+                        all_pool = [item[1] for item in all_by_id.values()]
+                        continue
                 if lock_strategy and explicit_strategy and (
                     not detail_sid
                     or detail_sid != explicit_strategy
@@ -10381,7 +10499,7 @@ class StrongholdAgentController:
                 if is_alphaark_dm and ((detail_sid and detail_sid != "band_damaztic")
                                        or (detail_confirm_pt is not None and not confirm_lit)):
                     missing_alphaark_strategy()
-                if (not is_coop) and explicit_strategy and detail_sid and detail_sid != explicit_strategy:
+                if not badges and not is_coop and explicit_strategy and detail_sid and detail_sid != explicit_strategy:
                     self._unavailable_strategies.add(chosen_cand.strategy_id)
                     if not self._is_force_continue():
                         missing_alphaark_strategy(
@@ -10474,6 +10592,8 @@ class StrongholdAgentController:
                             )
                             self._unavailable_strategies.add(chosen_cand.strategy_id)
                             if v_cands:
+                                if badges:
+                                    badges.observe(v_cands)
                                 cur_page_cands = v_cands
                                 for c_v in v_cands:
                                     if getattr(c_v, "taken", False):
@@ -10776,6 +10896,7 @@ class StrongholdAgentController:
         self._bounty_selected_at = 0.0
         self._ban_hit_once = False
         self._strategy_attempts = 0
+        self._badge_retry_after = 0.0
         self._boss_push_done_round = None
         self._closeout_used_round = 0
         self._closeout_cost = 9
