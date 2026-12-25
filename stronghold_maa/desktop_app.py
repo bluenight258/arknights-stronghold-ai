@@ -236,11 +236,16 @@ class OverlayProcessManager:
 
 
 def _shutdown_server_safely(server: Any, srv_thread: threading.Thread | None = None) -> None:
-    """确定性停止后台任务并释放 HTTP 监听端口，防止端口残留与僵尸进程。"""
+    """确定性停止后台任务与悬浮窗并释放 HTTP 监听端口，防止端口残留与僵尸进程。"""
     ctrl = getattr(server, "controller", None)
     if ctrl is not None:
         try:
             ctrl.stop_task()
+        except Exception:
+            pass
+        try:
+            if hasattr(ctrl, "stop_overlay"):
+                ctrl.stop_overlay()
         except Exception:
             pass
     try:
@@ -354,15 +359,14 @@ def main(argv: list[str] | None = None) -> int:
     app = QApplication.instance() or QApplication(sys.argv)
     connect_host = _connect_host_for_bind(args.host)
     url = f"http://{connect_host}:{actual_port}/"
-    overlay_mgr = OverlayProcessManager(root_dir=_ROOT)
-    atexit.register(overlay_mgr.stop)
+    api_base = url.rstrip("/")
+    atexit.register(ctrl.stop_overlay)
 
     class _StrongholdMainWindow(QMainWindow):
         def __init__(self) -> None:
             super().__init__()
             self._cleaned_up = False
             self._page_frozen = False
-            self.overlay_manager = overlay_mgr
             self.setWindowTitle("卫戍协议 · 作战台 | StrongholdMAA")
             self.resize(1380, 900)
             self.view = QWebEngineView(self)
@@ -370,22 +374,31 @@ def main(argv: list[str] | None = None) -> int:
             self.view.load(QUrl(url))
 
         def start_overlay(self, *, offset_x: int = 0, offset_y: int = 0, target_filter: str = "") -> bool:
-            return self.overlay_manager.start(
-                url,
-                offset_x=offset_x,
-                offset_y=offset_y,
-                target_filter=target_filter,
-                headless=bool(args.headless),
-            )
+            if bool(args.headless):
+                return False
+            cfg_patch: dict[str, Any] = {}
+            if offset_x:
+                cfg_patch["offset_x"] = int(offset_x)
+            if offset_y:
+                cfg_patch["offset_y"] = int(offset_y)
+            if target_filter:
+                cfg_patch["target_filter"] = str(target_filter)
+            if cfg_patch:
+                try:
+                    ctrl.update_overlay_config(cfg_patch)
+                except Exception:
+                    pass
+            ok, _code, _resp = ctrl.toggle_overlay({"enabled": True}, api_url=api_base)
+            return bool(ok)
 
         def stop_overlay(self) -> None:
-            self.overlay_manager.stop()
+            ctrl.stop_overlay()
 
         def toggle_overlay(self) -> bool:
-            if self.overlay_manager.running:
-                self.stop_overlay()
+            if bool(args.headless):
                 return False
-            return self.start_overlay()
+            ok, _code, resp = ctrl.toggle_overlay({}, api_url=api_base)
+            return bool(ok and isinstance(resp, dict) and resp.get("running"))
 
         def _set_page_frozen(self, frozen: bool) -> None:
             """最小化/隐藏时冻结 QtWebEngine 渲染生命周期（不影响后台 HTTP 服务与 run_live 托管）。"""
@@ -433,7 +446,6 @@ def main(argv: list[str] | None = None) -> int:
             if self._cleaned_up:
                 return
             self._cleaned_up = True
-            self.overlay_manager.stop()
             _shutdown_server_safely(server, srv_thread)
             try:
                 if getattr(self, "view", None) is not None:

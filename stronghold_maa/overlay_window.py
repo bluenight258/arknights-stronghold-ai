@@ -24,6 +24,7 @@ import logging
 import math
 from pathlib import Path
 import sys
+import threading
 import time
 from typing import Any, Protocol
 import urllib.error
@@ -104,6 +105,7 @@ try:
         QRectF,
         QTimer,
         Qt,
+        Signal,
     )
     from PySide6.QtGui import (
         QColor,
@@ -132,6 +134,7 @@ except Exception:  # pragma: no cover - 无 PySide6 环境降级
     QRectF = Any  # type: ignore[assignment,misc]
     QTimer = Any  # type: ignore[assignment,misc]
     Qt = Any  # type: ignore[assignment,misc]
+    Signal = None  # type: ignore[assignment,misc]
     QColor = Any  # type: ignore[assignment,misc]
     QFont = Any  # type: ignore[assignment,misc]
     QFontMetricsF = Any  # type: ignore[assignment,misc]
@@ -1107,6 +1110,9 @@ class _HotkeyNativeEventFilter(QAbstractNativeEventFilter):
 class StrongholdOverlayWindow(QWidget):
     """PySide6 原生无边框透明点击穿透战术悬浮窗。"""
 
+    if PYSIDE6_AVAILABLE and Signal is not None:
+        _poll_result_ready = Signal(bool, object, str)
+
     def __init__(
         self,
         *,
@@ -1144,6 +1150,11 @@ class StrongholdOverlayWindow(QWidget):
         self._connection_error: str = ""
         self._poll_failures: int = 0
         self._next_poll_ts: float = 0.0
+        self._poll_in_flight: bool = False
+        self._poll_closed: bool = False
+        self._poll_thread: threading.Thread | None = None
+        if hasattr(self, "_poll_result_ready"):
+            self._poll_result_ready.connect(self._on_poll_result)
 
         self._boss_key: tuple | None = None
         self._boss_hint = ""
@@ -1188,7 +1199,7 @@ class StrongholdOverlayWindow(QWidget):
         if enable_timers:
             self._poll_timer = QTimer(self)
             self._poll_timer.setInterval(max(100, int(poll_ms)))
-            self._poll_timer.timeout.connect(self.poll_once)
+            self._poll_timer.timeout.connect(self.poll_async)
             self._poll_timer.start()
 
             self._track_timer = QTimer(self)
@@ -1525,23 +1536,59 @@ class StrongholdOverlayWindow(QWidget):
         self.update()
         return match
 
-    def poll_once(self) -> bool:
-        now = time.monotonic()
-        if now < self._next_poll_ts:
-            return False
-        ok, payload, err = self._api_client.fetch_overlay_state()
+    def _on_poll_result(self, ok: bool, payload: Any, err: str) -> None:
+        self._poll_in_flight = False
+        if self._poll_closed:
+            return
         if ok:
             self._poll_failures = 0
             self._next_poll_ts = 0.0
             self.set_overlay_state(payload, connection_ok=True, error="")
-            return True
+            return
         self._poll_failures += 1
         backoff = min(2.0, 0.35 * (1.5 ** min(4, self._poll_failures)))
-        self._next_poll_ts = now + backoff
+        self._next_poll_ts = time.monotonic() + backoff
         self._connection_ok = False
-        self._connection_error = err
+        self._connection_error = str(err or "")
         self.update()
-        return False
+
+    def _poll_worker(self) -> None:
+        try:
+            ok, payload, err = self._api_client.fetch_overlay_state()
+        except Exception as exc:
+            ok, payload, err = False, default_overlay_state(), str(exc)
+        if self._poll_closed:
+            self._poll_in_flight = False
+            return
+        try:
+            self._poll_result_ready.emit(bool(ok), payload, str(err or ""))
+        except RuntimeError:
+            self._poll_in_flight = False
+
+    def poll_async(self) -> bool:
+        """在后台线程拉取 /api/overlay-state 并经 Qt Signal 回传主线程刷新 UI，绝不阻塞 GUI 事件循环。"""
+        if self._poll_closed or self._poll_in_flight:
+            return False
+        now = time.monotonic()
+        if now < self._next_poll_ts:
+            return False
+        self._poll_in_flight = True
+        th = threading.Thread(target=self._poll_worker, name="overlay-poll", daemon=True)
+        self._poll_thread = th
+        th.start()
+        return True
+
+    def poll_once(self, *, blocking: bool | None = None) -> bool:
+        if blocking is None:
+            blocking = self._poll_timer is None
+        if not blocking:
+            return self.poll_async()
+        now = time.monotonic()
+        if now < self._next_poll_ts:
+            return False
+        ok, payload, err = self._api_client.fetch_overlay_state()
+        self._on_poll_result(ok, payload, err)
+        return bool(ok)
 
     # ── 解锁态拖拽微调与生命周期事件 ──────────────────────────────────────────
     def mousePressEvent(self, event: Any) -> None:  # noqa: N802
@@ -1581,6 +1628,7 @@ class StrongholdOverlayWindow(QWidget):
             self.register_global_hotkeys()
 
     def closeEvent(self, event: Any) -> None:  # noqa: N802
+        self._poll_closed = True
         if self._poll_timer is not None:
             self._poll_timer.stop()
         if self._track_timer is not None:
@@ -2103,7 +2151,7 @@ def main(argv: list[str] | None = None) -> int:
         track_ms=args.track_ms,
         status_path=_ROOT / "debug" / "overlay_runtime.json",
     )
-    win.poll_once()
+    win.poll_async()
     win.sync_to_target_window()
     return int(app.exec())
 

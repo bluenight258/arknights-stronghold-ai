@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
+import copy
 from dataclasses import asdict, dataclass, fields, is_dataclass, replace
 import math
 from pathlib import Path
@@ -76,6 +77,178 @@ from env import (  # noqa: E402
     UnitInst,
     cap_round_hp_damage,
 )
+
+
+# 统一禁止购买与穿戴的破坏性装备（投机骰子会替换开局策略并卡死自动托管）
+BANNED_EQUIPS: frozenset[str] = frozenset({"投机骰子"})
+
+
+def _parse_entry_to_unit_and_geom(
+    env: Any,
+    col: int,
+    row: int,
+    entry: Any,
+    *,
+    map_data: MapData | None = None,
+) -> tuple[Any, str, CombatUnitSpec | UnitInst] | None:
+    mp: MapData | None = map_data if map_data is not None else getattr(env, "map_data", None)
+    if mp is None:
+        return None
+    tile = mp.tiles.get((int(col), int(row)))
+    if tile is None:
+        return None
+    facing = "right"
+    parsed: CombatUnitSpec | UnitInst | None = None
+    if isinstance(entry, CombatUnitSpec):
+        parsed = entry
+    elif isinstance(entry, UnitInst):
+        parsed = entry
+    elif isinstance(entry, str):
+        op = env.catalog.operators.get(entry.strip())
+        if op is not None:
+            parsed = UnitInst(op)
+    elif isinstance(entry, Mapping):
+        facing = _normalize_facing(entry.get("facing", "right"))
+        if isinstance(entry.get("unit"), CombatUnitSpec):
+            parsed = entry["unit"]
+        elif isinstance(entry.get("unit_inst"), UnitInst):
+            parsed = entry["unit_inst"]
+        else:
+            name = str(entry.get("name") or "").strip()
+            op = env.catalog.operators.get(name)
+            if op is not None:
+                elite = bool(entry.get("elite", False))
+                max_eq = 6 if name == "暴躁铁皮" else MAX_EQUIPS_PER_UNIT
+                eq_list: list[EquipInst] = []
+                raw_eqs = entry.get("equip_items") or entry.get("equips") or ()
+                for raw_eq in raw_eqs:
+                    eq_name = raw_eq.get("name") if isinstance(raw_eq, Mapping) else str(raw_eq)
+                    eq_elite = bool(raw_eq.get("elite", False)) if isinstance(raw_eq, Mapping) else False
+                    eq_name = str(eq_name or "").strip()
+                    if eq_name.endswith("★"):
+                        eq_name = eq_name[:-1].strip()
+                        eq_elite = True
+                    eq_spec = env.catalog.equipments.get(eq_name)
+                    if eq_spec is not None and len(eq_list) < max_eq:
+                        eq_list.append(EquipInst(eq_spec, elite=eq_elite))
+                parsed = UnitInst(op, elite=elite, equips=eq_list)
+    if parsed is None:
+        return None
+    return tile, facing, parsed
+
+
+def _make_placed_from_spec(tile: Any, facing: str, unit_spec: CombatUnitSpec) -> PlacedUnit:
+    atk_cells = compute_attack_cells(tile.col, tile.row, unit_spec.range_offsets, facing)
+    sk_offs = getattr(unit_spec, "skill_range_offsets", ()) or ()
+    sk_cells = compute_attack_cells(tile.col, tile.row, sk_offs, facing) if sk_offs else frozenset()
+    return PlacedUnit(
+        unit=unit_spec,
+        col=tile.col,
+        row=tile.row,
+        facing=facing,
+        is_high=tile.is_high,
+        attack_cells=atk_cells,
+        is_sealed_ground=tile.is_sealed_ground,
+        special_terrain=tile.special_terrain,
+        skill_attack_cells=sk_cells,
+    )
+
+
+def build_buffed_combat_specs(
+    env: Any,
+    units: Sequence[UnitInst],
+    *,
+    bench: Sequence[UnitInst] | None = None,
+    layers: Mapping[str, int] | None = None,
+    strategy_id: str | None = None,
+) -> list[CombatUnitSpec]:
+    """基于 env 浅拷贝只读调用 env._build_buffed_combat_units()，结算完整技能、盟约、光环、策略与装备效果。"""
+    unit_list = list(units)
+    if not unit_list:
+        return []
+    if env is None or not hasattr(env, "_build_buffed_combat_units"):
+        return [u.to_combat_spec() for u in unit_list]
+    try:
+        view = copy.copy(env)
+        view.board = unit_list
+        if bench is not None:
+            view.bench = list(bench)
+        if layers is not None:
+            view.layers = {str(k): int(v) for k, v in layers.items() if int(v or 0) > 0}
+        if strategy_id is not None:
+            view.strategy_id = str(strategy_id)
+        return list(view._build_buffed_combat_units())
+    except Exception:
+        return [u.to_combat_spec() for u in unit_list]
+
+
+def build_buffed_placed_units(
+    env: Any,
+    entries: Mapping[tuple[int, int], Any] | Sequence[Any],
+    *,
+    map_data: MapData | None = None,
+    bench: Sequence[UnitInst] | None = None,
+    layers: Mapping[str, int] | None = None,
+    strategy_id: str | None = None,
+) -> tuple[PlacedUnit, ...]:
+    """将整盘棋盘条目批量构造为带完整实战增益的 PlacedUnit 元组（供 BattleAdvisor / packet_fast / AlphaArk 复用）。"""
+    if not entries:
+        return ()
+    slots: list[tuple[str, Any]] = []
+    unit_insts: list[UnitInst] = []
+    inst_positions: list[tuple[int, Any, str]] = []
+
+    if isinstance(entries, Mapping):
+        raw_items: list[tuple[int, int, Any]] = [
+            (int(cell[0]), int(cell[1]), entry) for cell, entry in sorted(entries.items())
+        ]
+        for col, row, entry in raw_items:
+            if isinstance(entry, PlacedUnit):
+                slots.append(("placed", entry))
+                continue
+            parsed = _parse_entry_to_unit_and_geom(env, col, row, entry, map_data=map_data)
+            if parsed is None:
+                continue
+            tile, facing, obj = parsed
+            if isinstance(obj, CombatUnitSpec):
+                slots.append(("placed", _make_placed_from_spec(tile, facing, obj)))
+            else:
+                slot_idx = len(slots)
+                slots.append(("pending", None))
+                inst_positions.append((slot_idx, tile, facing))
+                unit_insts.append(obj)
+    else:
+        for item in entries:
+            if isinstance(item, PlacedUnit):
+                slots.append(("placed", item))
+                continue
+            if isinstance(item, Mapping):
+                col = int(item.get("col", 0))
+                row = int(item.get("row", 0))
+                parsed = _parse_entry_to_unit_and_geom(env, col, row, item, map_data=map_data)
+                if parsed is None:
+                    continue
+                tile, facing, obj = parsed
+                if isinstance(obj, CombatUnitSpec):
+                    slots.append(("placed", _make_placed_from_spec(tile, facing, obj)))
+                else:
+                    slot_idx = len(slots)
+                    slots.append(("pending", None))
+                    inst_positions.append((slot_idx, tile, facing))
+                    unit_insts.append(obj)
+
+    if unit_insts:
+        buffed_specs = build_buffed_combat_specs(
+            env,
+            unit_insts,
+            bench=bench,
+            layers=layers,
+            strategy_id=strategy_id,
+        )
+        for (slot_idx, tile, facing), spec in zip(inst_positions, buffed_specs):
+            slots[slot_idx] = ("placed", _make_placed_from_spec(tile, facing, spec))
+
+    return tuple(obj for kind, obj in slots if kind == "placed" and isinstance(obj, PlacedUnit))
 
 
 # ---------------------------------------------------------------------------
@@ -503,6 +676,8 @@ class BattleAdvisor:
     # 1. 战斗结果预测（BattlePrediction）
     # ------------------------------------------------------------------
 
+    build_buffed_placed_units = staticmethod(build_buffed_placed_units)
+
     def _coerce_placed_units(
         self,
         env: Any,
@@ -521,13 +696,7 @@ class BattleAdvisor:
             return ()
 
         if isinstance(placed_units, Mapping):
-            items: list[tuple[tuple[int, int], Any]] = sorted(placed_units.items())
-            out: list[PlacedUnit] = []
-            for cell, entry in items:
-                pu = self._entry_to_placed(env, cell[0], cell[1], entry)
-                if pu is not None:
-                    out.append(pu)
-            return tuple(out)
+            return build_buffed_placed_units(env, placed_units)
 
         seq = list(placed_units)
         if not seq:
@@ -535,73 +704,47 @@ class BattleAdvisor:
         if all(isinstance(x, PlacedUnit) for x in seq):
             return tuple(seq)  # type: ignore[arg-type]
 
-        out = []
-        for item in seq:
-            if isinstance(item, PlacedUnit):
-                out.append(item)
-            elif isinstance(item, Mapping):
-                col = int(item.get("col", 0))
-                row = int(item.get("row", 0))
-                pu = self._entry_to_placed(env, col, row, item)
-                if pu is not None:
-                    out.append(pu)
-        return tuple(out)
+        return build_buffed_placed_units(env, seq)
 
     @staticmethod
     def _entry_to_placed(env: Any, col: int, row: int, entry: Any) -> PlacedUnit | None:
-        map_data: MapData = env.map_data
-        tile = map_data.tiles.get((int(col), int(row)))
-        if tile is None:
+        parsed = _parse_entry_to_unit_and_geom(env, col, row, entry)
+        if parsed is None:
             return None
-        facing = "right"
-        unit_spec: CombatUnitSpec | None = None
-        if isinstance(entry, CombatUnitSpec):
-            unit_spec = entry
-        elif isinstance(entry, UnitInst):
-            unit_spec = entry.to_combat_spec()
-        elif isinstance(entry, str):
-            op = env.catalog.operators.get(entry.strip())
-            if op is not None:
-                unit_spec = UnitInst(op).to_combat_spec()
-        elif isinstance(entry, Mapping):
-            facing = _normalize_facing(entry.get("facing", "right"))
-            if isinstance(entry.get("unit"), CombatUnitSpec):
-                unit_spec = entry["unit"]
-            elif isinstance(entry.get("unit_inst"), UnitInst):
-                unit_spec = entry["unit_inst"].to_combat_spec()
+        tile, facing, obj = parsed
+        if isinstance(obj, CombatUnitSpec):
+            return _make_placed_from_spec(tile, facing, obj)
+        existing_board = list(getattr(env, "board", None) or ())
+        if existing_board and hasattr(env, "_build_buffed_combat_units"):
+            eq_sig = [(e.spec.name, bool(e.elite)) for e in obj.equips]
+            match_idx = next(
+                (
+                    idx
+                    for idx, bu in enumerate(existing_board)
+                    if bu.spec.name == obj.spec.name
+                    and bool(bu.elite) == bool(obj.elite)
+                    and [(e.spec.name, bool(e.elite)) for e in bu.equips] == eq_sig
+                ),
+                None,
+            )
+            if match_idx is None:
+                match_idx = next(
+                    (idx for idx, bu in enumerate(existing_board) if bu.spec.name == obj.spec.name),
+                    None,
+                )
+            board_units = list(existing_board)
+            if match_idx is not None:
+                board_units[match_idx] = obj
+                target_idx = match_idx
             else:
-                name = str(entry.get("name") or "").strip()
-                op = env.catalog.operators.get(name)
-                if op is not None:
-                    elite = bool(entry.get("elite", False))
-                    eq_list: list[EquipInst] = []
-                    for raw_eq in entry.get("equips") or ():
-                        eq_name = raw_eq.get("name") if isinstance(raw_eq, Mapping) else str(raw_eq)
-                        eq_elite = bool(raw_eq.get("elite", False)) if isinstance(raw_eq, Mapping) else False
-                        eq_name = str(eq_name or "").strip()
-                        if eq_name.endswith("★"):
-                            eq_name = eq_name[:-1].strip()
-                            eq_elite = True
-                        eq_spec = env.catalog.equipments.get(eq_name)
-                        if eq_spec is not None and len(eq_list) < MAX_EQUIPS_PER_UNIT:
-                            eq_list.append(EquipInst(eq_spec, elite=eq_elite))
-                    unit_spec = UnitInst(op, elite=elite, equips=eq_list).to_combat_spec()
-        if unit_spec is None:
-            return None
-        atk_cells = compute_attack_cells(tile.col, tile.row, unit_spec.range_offsets, facing)
-        sk_offs = getattr(unit_spec, "skill_range_offsets", ()) or ()
-        sk_cells = compute_attack_cells(tile.col, tile.row, sk_offs, facing) if sk_offs else frozenset()
-        return PlacedUnit(
-            unit=unit_spec,
-            col=tile.col,
-            row=tile.row,
-            facing=facing,
-            is_high=tile.is_high,
-            attack_cells=atk_cells,
-            is_sealed_ground=tile.is_sealed_ground,
-            special_terrain=tile.special_terrain,
-            skill_attack_cells=sk_cells,
-        )
+                target_idx = len(board_units)
+                board_units.append(obj)
+            specs = build_buffed_combat_specs(env, board_units)
+            unit_spec = specs[target_idx] if target_idx < len(specs) else obj.to_combat_spec()
+        else:
+            specs = build_buffed_combat_specs(env, [obj])
+            unit_spec = specs[0] if specs else obj.to_combat_spec()
+        return _make_placed_from_spec(tile, facing, unit_spec)
 
     @staticmethod
     def _build_combat_kwargs_safe(env: Any, r: int, cur_hp: float) -> dict[str, Any]:
@@ -1917,6 +2060,14 @@ class BattleAdvisor:
             links=[list(v) for v in sorted(links.items())],
             **counts,
         )
+        if rnd >= 14 and hasattr(brain, "_resolve_boss_id"):
+            boss_id = brain._resolve_boss_id(
+                rnd,
+                getattr(st, "wave_enemy_key", None),
+                getattr(st, "wave_enemies", None),
+            )
+            if boss_id:
+                q["boss"] = boss_id
         seat = Seat(q)
         locked = set(view["locked_fields"])
         ops_set = getattr(brain, "ops", frozenset())
@@ -2075,7 +2226,7 @@ class BattleAdvisor:
                 layout_reply = brain.runner.request("layout", dict(q))
                 layout_cache[None] = layout_reply
                 mp = brain.env.catalog.maps.get(q["map"])
-                planned_units: list[PlacedUnit] = []
+                plan_entries: list[dict[str, Any]] = []
                 for p in layout_reply.get("plan") or ():
                     uid = p.get("uid")
                     cell = tuple(p.get("cell") or ())
@@ -2083,30 +2234,41 @@ class BattleAdvisor:
                     if uid not in seat.pieces or len(cell) != 2 or mp is None or cell not in mp.tiles:
                         continue
                     piece = seat.pieces[uid]
-                    op = brain.env.catalog.operators.get(piece["name"])
-                    if op is None:
+                    if piece["name"] not in brain.env.catalog.operators:
                         continue
-                    eqs = [
-                        EquipInst(brain.env.catalog.equipments[it["name"]], elite=bool(it.get("elite")))
-                        for it in piece.get("items") or ()
-                        if it.get("name") in brain.env.catalog.equipments
-                    ]
-                    cs = UnitInst(op, elite=bool(piece.get("elite")), equips=eqs).to_combat_spec()
-                    tile = mp.tiles[cell]
-                    sk_offs = getattr(cs, "skill_range_offsets", ()) or ()
-                    planned_units.append(
-                        PlacedUnit(
-                            unit=cs,
-                            col=cell[0],
-                            row=cell[1],
-                            facing=face,
-                            is_high=tile.is_high,
-                            attack_cells=compute_attack_cells(cell[0], cell[1], cs.range_offsets, face),
-                            is_sealed_ground=tile.is_sealed_ground,
-                            special_terrain=tile.special_terrain,
-                            skill_attack_cells=compute_attack_cells(cell[0], cell[1], sk_offs, face) if sk_offs else frozenset(),
-                        )
+                    plan_entries.append(
+                        {
+                            "col": int(cell[0]),
+                            "row": int(cell[1]),
+                            "name": piece["name"],
+                            "elite": bool(piece.get("elite")),
+                            "facing": face,
+                            "equip_items": list(piece.get("items") or ()),
+                        }
                     )
+                bench_insts = [
+                    UnitInst(
+                        brain.env.catalog.operators[bp["name"]],
+                        elite=bool(bp.get("elite")),
+                        equips=[
+                            EquipInst(brain.env.catalog.equipments[it["name"]], elite=bool(it.get("elite")))
+                            for it in bp.get("items") or ()
+                            if it.get("name") in brain.env.catalog.equipments
+                        ],
+                    )
+                    for bp in q.get("bench") or ()
+                    if isinstance(bp, Mapping) and bp.get("name") in brain.env.catalog.operators
+                ]
+                planned_units = list(
+                    build_buffed_placed_units(
+                        brain.env,
+                        plan_entries,
+                        map_data=mp,
+                        bench=bench_insts,
+                        layers=q.get("layers"),
+                        strategy_id=q.get("band"),
+                    )
+                )
                 rec_placements, move_arrows = self._diff_placements(
                     view["board_unit_records"],
                     view["board_unit_meta"],
@@ -2153,8 +2315,9 @@ class BattleAdvisor:
                         continue
                     if "bench" in locked:
                         continue
-                if card.kind == "equipment" and "equip_bag" in locked:
-                    continue
+                if card.kind == "equipment":
+                    if card.name in BANNED_EQUIPS or "equip_bag" in locked:
+                        continue
                 price = int(row.get("price", 0)) if kind == "buy" else 0
                 if price < 0 or price > q["money"]:
                     continue
@@ -2243,6 +2406,8 @@ class BattleAdvisor:
                     continue
                 eq = seat.pieces[it_uid]
                 tgt = seat.pieces[tgt_uid]
+                if eq.get("name") in BANNED_EQUIPS:
+                    continue
                 if not auto_equip or "equip_bag" in locked or ({"board"} if "cell" in tgt else {"bench"}) & locked:
                     continue
                 to_cell = tuple(tgt["cell"]) if "cell" in tgt else None
@@ -2255,6 +2420,8 @@ class BattleAdvisor:
                     )
                 )
             elif kind == "link":
+                if getattr(brain, "variant", None) in ("alphaark_bloodwolf", "alphaark_stable"):
+                    continue
                 s_uid, t_uid = row.get("source"), row.get("target")
                 if s_uid not in seat.pieces or t_uid not in seat.pieces:
                     continue
@@ -2464,17 +2631,19 @@ class BattleAdvisor:
         win_prob_delta: float | None = None
         if move_arrows and view["board_unit_records"]:
             try:
-                cur_entries = [
-                    {
-                        "col": c[0],
-                        "row": c[1],
-                        "name": nm,
-                        "elite": bool((view["board_unit_meta"].get(c) or {}).get("elite", False)),
-                        "facing": (view["board_unit_meta"].get(c) or {}).get("facing", "right"),
-                        "equips": (view["board_unit_meta"].get(c) or {}).get("equips") or (),
-                    }
-                    for c, nm in sorted(view["board_unit_records"].items())
-                ]
+                cur_entries = []
+                for c, nm in sorted(view["board_unit_records"].items()):
+                    meta_c = view["board_unit_meta"].get(c) or {}
+                    cur_entries.append(
+                        {
+                            "col": c[0],
+                            "row": c[1],
+                            "name": nm,
+                            "elite": bool(meta_c.get("elite", False)),
+                            "facing": meta_c.get("facing", "right"),
+                            "equip_items": meta_c.get("equip_items") or meta_c.get("equips") or (),
+                        }
+                    )
                 before_pred = self.predict_battle(
                     preview_brain.env,
                     cur_entries,
@@ -2540,6 +2709,8 @@ class BattleAdvisor:
                 return score, ("，".join(reasons) or f"补充 {op.tier} 阶战力「{op.name}」")
             if card.kind == "equipment" and card.eq_spec is not None:
                 eq = card.eq_spec
+                if eq.name in BANNED_EQUIPS:
+                    return -999.0, "投机骰子会替换当前策略，已禁止购买"
                 score = max(eq.offensive_score(False), eq.defensive_score(False)) * 0.5
                 if eq.is_coin:
                     score += 1.8

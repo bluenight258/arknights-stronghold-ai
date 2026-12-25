@@ -185,6 +185,8 @@ class ProtoRankedCard:
 
 
 _OFFICIAL_CHOICE_TABLES_CACHE: dict[Path, dict[str, dict[str, Any]]] = {}
+_OFFICIAL_BOSS_TABLES_CACHE: dict[Path, dict[str, Any]] = {}
+_BANNED_EQUIPS: frozenset[str] = frozenset({"投机骰子"})
 _SKILL_CHANGE_OID_PREFIXES: tuple[str, ...] = (
     "band_skill",
     "aceffect_band_",
@@ -279,6 +281,65 @@ def _load_official_choice_tables(asset_root: Path | None = None) -> dict[str, di
     }
     if bounty_by_id or tactic_by_id or item_by_id or event_by_id:
         _OFFICIAL_CHOICE_TABLES_CACHE[root] = tables
+    return tables
+
+
+def _load_official_boss_tables(asset_root: Path | None = None) -> dict[str, Any]:
+    """只读加载并缓存官方 data/bosses.json 的全部 16 名首领映射索引。"""
+    root = ROOT
+    if asset_root is not None and (asset_root / "data" / "bosses.json").is_file():
+        root = asset_root
+    cached = _OFFICIAL_BOSS_TABLES_CACHE.get(root)
+    if cached is not None:
+        return cached
+    boss_by_id: dict[str, dict[str, Any]] = {}
+    by_enemy_key: dict[str, str] = {}
+    by_handbook: dict[tuple[str, bool], str] = {}
+    by_handbook_any: dict[str, str] = {}
+    by_part: dict[tuple[str, bool], str] = {}
+    by_name: dict[tuple[str, bool], str] = {}
+    by_name_any: dict[str, str] = {}
+    try:
+        bosses_path = root / "data" / "bosses.json"
+        if bosses_path.is_file():
+            raw = json.loads(bosses_path.read_bytes())
+            if isinstance(raw, dict):
+                for key, row in raw.items():
+                    if not isinstance(row, dict):
+                        continue
+                    bid = str(row.get("bossId") or key).strip()
+                    if not bid.startswith("boss_"):
+                        continue
+                    hidden = bool(row.get("hidden", False))
+                    boss_by_id[bid] = dict(row)
+                    ek = str(row.get("enemyKey") or "").strip()
+                    if ek:
+                        by_enemy_key[ek] = bid
+                    hb = str(row.get("handbookId") or "").strip()
+                    if hb:
+                        by_handbook[(hb, hidden)] = bid
+                        by_handbook_any.setdefault(hb, bid)
+                    for part in row.get("parts") or ():
+                        pk = str(part or "").strip()
+                        if pk:
+                            by_part[(pk, hidden)] = bid
+                    nm = str(row.get("name") or "").strip()
+                    if nm:
+                        by_name[(nm, hidden)] = bid
+                        by_name_any.setdefault(nm, bid)
+    except Exception:
+        pass
+    tables = {
+        "boss_by_id": boss_by_id,
+        "by_enemy_key": by_enemy_key,
+        "by_handbook": by_handbook,
+        "by_handbook_any": by_handbook_any,
+        "by_part": by_part,
+        "by_name": by_name,
+        "by_name_any": by_name_any,
+    }
+    if boss_by_id:
+        _OFFICIAL_BOSS_TABLES_CACHE[root] = tables
     return tables
 
 
@@ -523,8 +584,88 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         self.item_by_effect_id: dict[str, str] = dict(choice_tables["item_by_effect_id"])
         self.event_by_id: dict[str, dict[str, Any]] = dict(choice_tables["event_by_id"])
         self._effect_by_id: dict[str, dict[str, Any]] = dict(choice_tables["effect_by_id"])
+        self._boss_tables: dict[str, Any] = _load_official_boss_tables(self._asset_root)
         self._new_round(None)
         self.set_strategy(init_band)
+
+    def _resolve_boss_id(
+        self,
+        round_num: int | None,
+        wave_enemy_key: str | None = None,
+        wave_enemies: Sequence[Any] | None = None,
+    ) -> str | None:
+        """按 data/bosses.json 将 R14/R15 的波次首领键或敌人列表完整映射至全部 16 个 boss_* ID。"""
+        if round_num is None or int(round_num) < 14:
+            return None
+        tables = getattr(self, "_boss_tables", None) or _load_official_boss_tables(getattr(self, "_asset_root", None))
+        boss_by_id: dict[str, dict[str, Any]] = tables.get("boss_by_id") or {}
+        if not boss_by_id:
+            return None
+        by_enemy_key: dict[str, str] = tables.get("by_enemy_key") or {}
+        by_handbook: dict[tuple[str, bool], str] = tables.get("by_handbook") or {}
+        by_handbook_any: dict[str, str] = tables.get("by_handbook_any") or {}
+        by_part: dict[tuple[str, bool], str] = tables.get("by_part") or {}
+        by_name: dict[tuple[str, bool], str] = tables.get("by_name") or {}
+        by_name_any: dict[str, str] = tables.get("by_name_any") or {}
+        want_hidden = int(round_num) >= 15
+
+        tokens: list[str] = []
+        seen_toks: set[str] = set()
+
+        def _push(val: Any) -> None:
+            s = str(val or "").strip()
+            if s and s not in seen_toks:
+                seen_toks.add(s)
+                tokens.append(s)
+
+        _push(wave_enemy_key)
+        for item in wave_enemies or ():
+            if isinstance(item, dict):
+                _push(item.get("bossId") or item.get("boss"))
+                _push(item.get("enemyKey") or item.get("id") or item.get("enemy"))
+                _push(item.get("name"))
+            elif isinstance(item, str):
+                _push(item)
+
+        if not tokens:
+            return None
+
+        # Pass 1: 直接 boss_* ID 或精确 enemyKey（R15 遇无 _2 基础键时自动升级至对应隐藏形态）
+        for tok in tokens:
+            if tok in boss_by_id:
+                return tok
+            if want_hidden and f"{tok}_2" in by_enemy_key:
+                return by_enemy_key[f"{tok}_2"]
+            if tok in by_enemy_key:
+                bid = by_enemy_key[tok]
+                if want_hidden and not bool(boss_by_id[bid].get("hidden", False)):
+                    hb = str(boss_by_id[bid].get("handbookId") or "")
+                    if hb and (hb, True) in by_handbook:
+                        return by_handbook[(hb, True)]
+                return bid
+
+        # Pass 2: handbookId（涵盖 boss_6/boss_7 异名图鉴键及 R15 隐藏首领共享图鉴键）
+        for tok in tokens:
+            if (tok, want_hidden) in by_handbook:
+                return by_handbook[(tok, want_hidden)]
+        for tok in tokens:
+            if tok in by_handbook_any:
+                return by_handbook_any[tok]
+
+        # Pass 3: R15 隐藏首领部件键（如 enemy_9014_acstma -> boss_8）
+        for tok in tokens:
+            if (tok, want_hidden) in by_part:
+                return by_part[(tok, want_hidden)]
+
+        # Pass 4: 首领中文名（按回合区分 R14 非隐藏与 R15 隐藏同名首领）
+        for tok in tokens:
+            if (tok, want_hidden) in by_name:
+                return by_name[(tok, want_hidden)]
+        for tok in tokens:
+            if tok in by_name_any:
+                return by_name_any[tok]
+
+        return None
 
     @staticmethod
     def _normalize_map_id(raw_map_id: str | None) -> str:
@@ -1741,6 +1882,10 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                  cap=int(e.deploy_cap), bans=sorted(self._match_banned_core | self._match_banned_add),
                  layers={k: int(v) for k, v in e.layers.items() if v > 0}, seed=1009 * rnd + self.counts["steps"],
                  promo=bool(st.in_promo_pick), board=[], bench=[], bag=[], shop=[], **self.counts)
+        if rnd >= 14:
+            boss_id = self._resolve_boss_id(rnd, wave_key, wave_enemies)
+            if boss_id:
+                q["boss"] = boss_id
         seat = Seat(q)
         seat.layout_control = LayoutControl(
             read_control=getattr(owner, "read_manual_control", None),
@@ -1762,10 +1907,92 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             for p in plan_rows
         ))
 
+    def _layout_env_view(self, q: dict[str, Any], *, mp=None):
+        """构造与 seat.state 对齐的只读浅拷贝 env 视图，确保 _build_buffed_combat_units 与 build_combat_kwargs 口径一致。"""
+        view = copy(self.env)
+        board_rows = q.get("board")
+        if isinstance(board_rows, list) and board_rows:
+            board_units = []
+            for row in board_rows:
+                if isinstance(row, dict) and row.get("name") in self.env.catalog.operators:
+                    board_units.append(self._mirror_unit(row))
+            if board_units:
+                view.board = board_units
+        bench_rows = q.get("bench")
+        if isinstance(bench_rows, list):
+            bench_units = []
+            for row in bench_rows:
+                if isinstance(row, dict) and row.get("name") in self.env.catalog.operators:
+                    bench_units.append(self._mirror_unit(row))
+            view.bench = bench_units
+        layers_q = q.get("layers")
+        if isinstance(layers_q, dict):
+            view.layers = {str(k): int(v) for k, v in layers_q.items() if int(v or 0) > 0}
+        band_q = q.get("band")
+        if isinstance(band_q, str) and band_q.strip():
+            view.strategy_id = band_q.strip()
+        if mp is not None:
+            view.map_data = mp
+        elif isinstance(q.get("map"), str) and q["map"] in self.env.catalog.maps:
+            view.map_data = self.env.catalog.maps[q["map"]]
+        return view
+
+    def _build_layout_unit_cache(self, seat: Seat, expected_uids) -> dict[int, Any]:
+        """按 seat 完整盘面/备战席/层数/策略一次性结算带技能与全部增益的 CombatUnitSpec 缓存。"""
+        from .battle_advisor import build_buffed_combat_specs
+
+        q = seat.state if isinstance(getattr(seat, "state", None), dict) else {}
+        board_rows = [row for row in (q.get("board") or ()) if isinstance(row, dict) and "uid" in row]
+        ordered_uids: list[int] = []
+        board_insts: list[UnitInst] = []
+        seen_uids: set[int] = set()
+
+        for row in board_rows:
+            uid = int(row["uid"])
+            if uid in seen_uids or row.get("name") not in self.env.catalog.operators:
+                continue
+            seen_uids.add(uid)
+            ordered_uids.append(uid)
+            board_insts.append(self._mirror_unit(row))
+
+        for raw_uid in expected_uids or ():
+            uid = int(raw_uid)
+            if uid in seen_uids:
+                continue
+            row = seat.identity(uid)
+            if row.get("name") not in self.env.catalog.operators:
+                continue
+            seen_uids.add(uid)
+            ordered_uids.append(uid)
+            board_insts.append(self._mirror_unit(row))
+
+        bench_insts: list[UnitInst] = []
+        for row in q.get("bench") or ():
+            if not isinstance(row, dict) or "uid" not in row:
+                continue
+            buid = int(row["uid"])
+            if buid in seen_uids or row.get("name") not in self.env.catalog.operators:
+                continue
+            bench_insts.append(self._mirror_unit(row))
+
+        layers_q = q.get("layers") if isinstance(q.get("layers"), dict) else None
+        band_q = q.get("band") if isinstance(q.get("band"), str) and q.get("band") else None
+        specs = build_buffed_combat_specs(
+            self.env,
+            board_insts,
+            bench=bench_insts,
+            layers=layers_q,
+            strategy_id=band_q,
+        )
+        return dict(zip(ordered_uids, specs))
+
     def _layout_candidate_placed(self, seat, plan_rows, mp, expected, allowed, unit_cache):
         remain = set(expected)
         occupied: set[tuple[int, int]] = set()
         placed = []
+        missing_uids = [uid for uid in remain if uid not in unit_cache]
+        if missing_uids:
+            unit_cache.update(self._build_layout_unit_cache(seat, remain))
         for raw in plan_rows:
             if not isinstance(raw, dict):
                 raise AlphaArkError("候选摆位格式无效")
@@ -1823,7 +2050,8 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         summary = live.get("enemy_buff_summary") or None
         if summary:
             kwargs["enemy_buff_summary"] = summary
-        return advisor.predict_battle(self.env, placed, **kwargs)
+        env_view = self._layout_env_view(q) if isinstance(q, dict) else self.env
+        return advisor.predict_battle(env_view, placed, **kwargs)
 
     @staticmethod
     def _layout_current_board_plan(seat, allowed):
@@ -2263,7 +2491,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         if baseline_entry is None:
             return {"used": False, "reason": "original_candidate_missing"}
         baseline_entry["baseline"] = True
-        unit_cache: dict[int, Any] = {}
+        unit_cache: dict[int, Any] = self._build_layout_unit_cache(seat, expected)
         evaluated = []
         errors = 0
         first_error = ""
@@ -2731,6 +2959,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             if meta is not None:
                 self.last_layout_rerank = meta
                 reply["sim_rerank"] = meta
+        layout_unit_cache = self._build_layout_unit_cache(seat, expected)
         placed = []
         for p in reply["plan"]:
             cell = tuple(p["cell"])
@@ -2740,7 +2969,9 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                 raise AlphaArkError("摆位含有未确认的身份、格子或朝向")
             expected.remove(uid)
             occupied.add(cell)
-            unit = self._mirror_unit(seat.identity(uid)).to_combat_spec()
+            unit = layout_unit_cache.get(uid)
+            if unit is None:
+                unit = self._mirror_unit(seat.identity(uid)).to_combat_spec()
             tile = mp.tiles[cell]
             placed.append(PlacedUnit(
                 unit=unit, col=cell[0], row=cell[1], facing=face, is_high=tile.is_high,
@@ -2775,6 +3006,8 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                 if kind == "buy" and (len(q["bench"]) + len(q["unknown_bench"]) >= 10 or bool(getattr(st, "hand_full", False))):
                     return "整备区已满（含召唤物占位），无法购买干员"
             if card.kind == "equipment":
+                if card.name in _BANNED_EQUIPS:
+                    return "投机骰子会替换当前策略，已禁止购买"
                 if "equip_bag" in locked:
                     return "装备栏已锁定"
                 if kind == "buy" and len(q["bag"]) + len(q["unknown_bag"]) >= 5:
@@ -2825,7 +3058,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             raise AlphaArkError("上场或撤回来源不匹配")
         if kind == "equip":
             eq, tgt = seat.identity(row["item"]), seat.identity(row["target"])
-            if eq["name"] == "投机骰子":
+            if eq["name"] in _BANNED_EQUIPS:
                 return "投机骰子会替换当前策略，已禁止装备"
             if not auto_equip or "equip_bag" in locked or ({"board"} if "cell" in tgt else {"bench"}) & locked:
                 return "穿装关闭或目标已锁定"
@@ -2836,6 +3069,8 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             loc = str(tgt["cell"]) if "cell" in tgt else f"整备 #{tgt['slot']}"
             return Choice(kind, f"使用装备 #{eq['slot']}「{eq['name']}」→「{tgt['name']}」{loc}", row, slot=eq["slot"])
         if kind == "link":
+            if self.variant == BLOODWOLF_ID or (self.variant == STABLE_ID and STABLE_NO_LINK):
+                return "当前版本已禁用摆位关联"
             src, dst = seat.identity(row["source"]), seat.identity(row["target"])
             if self.links.get(row["source"]) == row["target"]:
                 return "该摆位关联已建立"

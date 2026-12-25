@@ -140,6 +140,14 @@ except ImportError:
 
 # 动态转型接力虚拟模型标识（非真实 .onnx 文件，按局内核心锚点自动热切对应阵营专精模型）
 VIRTUAL_PIVOT_MODEL_KEYS: tuple[str, str] = ("pivot_coop", "pivot_solo")
+# 统一禁止购买与穿戴的装备（投机骰子会替换策略卡死全自动托管）及尾款兜底需过滤的毒装
+BANNED_EQUIPS: frozenset[str] = frozenset({"投机骰子"})
+TOXIC_RESCUE_EQUIPS: frozenset[str] = frozenset({
+    "投机骰子",
+    "虹彩活血饮料",
+    "雪祀之衣",
+    "不屈弹射器",
+})
 
 
 def _load_facing_policy_cls() -> Any:
@@ -1443,6 +1451,8 @@ class OnnxStrongholdBrain:
                     self.env.freeze_toggles_this_shop = 0
                 if hasattr(self.env, "_closeout_used_this_round"):
                     self.env._closeout_used_this_round = False
+                if hasattr(self.env, "_kjerag_discounted_this_round"):
+                    self.env._kjerag_discounted_this_round = False
                 return
             self.clear_memory_override()
 
@@ -1485,6 +1495,8 @@ class OnnxStrongholdBrain:
             self.env.freeze_toggles_this_shop = 0
         if hasattr(self.env, "_closeout_used_this_round"):
             self.env._closeout_used_this_round = False
+        if hasattr(self.env, "_kjerag_discounted_this_round"):
+            self.env._kjerag_discounted_this_round = False
         if r_in is not None and "round" not in self._override_locked_fields:
             self._last_synced_round = r_in
             self._refresh_wave_preview(r_in)
@@ -1706,6 +1718,7 @@ class OnnxStrongholdBrain:
                 if cov_name in self.env.catalog.cov_index and cnt_val is not None:
                     self.env.layers[cov_name] = max(0, cnt_val)
             self._override_locked_fields.add("layers")
+            self._sync_layer_milestones()
 
         # 7. board（不调用 _auto_select_roster，直接重建 env.board 与 env.last_placement）
         _facing_alias = {
@@ -1944,6 +1957,23 @@ class OnnxStrongholdBrain:
             "override_round": self._override_round,
         }
 
+    def _sync_layer_milestones(self) -> None:
+        """同步盟约层数里程碑（远见80/150减费、奇迹100保底等），且不向实机装备袋虚构合成随机装备。"""
+        env = self.env
+        if not hasattr(env, "_update_layer_milestones"):
+            return
+        if hasattr(env, "_victoria_hammers_given"):
+            env._victoria_hammers_given = max(
+                int(getattr(env, "_victoria_hammers_given", 0) or 0),
+                int(env.layers.get("维多利亚", 0) or 0) // 25,
+            )
+        if hasattr(env, "_kjerag_ices_given"):
+            env._kjerag_ices_given = max(
+                int(getattr(env, "_kjerag_ices_given", 0) or 0),
+                int(env.layers.get("谢拉格", 0) or 0) // 100,
+            )
+        env._update_layer_milestones()
+
     def _advance_shadow_layers(self, rounds_elapsed: int) -> None:
         """实机进入下一回合时，按影子阵容估算上回合休整与战斗产生的盟约层数增量。"""
         if "layers" in self._override_locked_fields:
@@ -1968,6 +1998,7 @@ class OnnxStrongholdBrain:
                         conv += (2 if u.elite else 1) * max(1, ursus_cnt)
                 if conv > 0:
                     self.env.layers["乌萨斯"] = self.env.layers.get("乌萨斯", 0) + min(24, conv)
+        self._sync_layer_milestones()
 
     def sync_live_state(
         self,
@@ -1977,8 +2008,13 @@ class OnnxStrongholdBrain:
         banned_add: set[str] | None = None,
     ) -> None:
         """将实机识别到的回合/资金/等级/冻结/Ban 阵营/商店 6 卡同步到影子环境（尊重同回合手动覆盖锁）。"""
-        if self._override_round is not None and state.round_num is not None:
-            r_in = max(1, min(15, int(state.round_num)))
+        eff_round = (
+            15
+            if getattr(state, "is_question_round", False) and state.round_num is None
+            else state.round_num
+        )
+        if self._override_round is not None and eff_round is not None:
+            r_in = max(1, min(15, int(eff_round)))
             if "round" not in self._override_locked_fields:
                 if r_in != self._override_round:
                     self.clear_memory_override()
@@ -1991,8 +2027,8 @@ class OnnxStrongholdBrain:
                         self._override_ocr_round = self._override_round
                 elif r_in > unlock_ceil:
                     self.clear_memory_override()
-        if state.round_num is not None:
-            r_live_in = max(1, min(15, int(state.round_num)))
+        if eff_round is not None:
+            r_live_in = max(1, min(15, int(eff_round)))
             if "round" in self._override_locked_fields:
                 self._last_live_ocr_round = max(self._last_live_ocr_round, r_live_in)
             else:
@@ -2012,11 +2048,17 @@ class OnnxStrongholdBrain:
             self.set_banned_covenants(use_bc, use_ba)
         if map_id and map_id in self.env.catalog.maps and "map_id" not in self._override_locked_fields:
             self.env.map_data = self.env.catalog.maps[map_id]
-        if state.round_num is not None and "round" not in self._override_locked_fields:
-            if state.round_num != self._last_synced_round:
-                self.begin_rest_turn(state.round_num)
-            self.env.round_num = max(1, min(15, state.round_num))
+        if eff_round is not None and "round" not in self._override_locked_fields:
+            if eff_round != self._last_synced_round:
+                self.begin_rest_turn(eff_round)
+            self.env.round_num = max(1, min(15, int(eff_round)))
             self._refresh_wave_preview(self.env.round_num, getattr(state, "wave_enemy_key", None))
+        live_layers = getattr(state, "covenant_layers", None)
+        if isinstance(live_layers, dict) and live_layers and "layers" not in self._override_locked_fields:
+            for cov_k, cov_v in live_layers.items():
+                if cov_k in self.env.catalog.cov_index:
+                    self.env.layers[cov_k] = max(0, int(cov_v))
+        self._sync_layer_milestones()
         # 防御性兜底：影子环境永远不因单回合未调 ACT_END 而在实机中后期被 45 步上限锁死
         self.env.done = False
         if self.env.steps_this_round >= 38:
@@ -2130,6 +2172,19 @@ class OnnxStrongholdBrain:
                     cores = card.op_spec.core_covenants
                     if cores and all(c in self.avoid_covenants for c in cores):
                         filtered[act] = False
+        # 统一禁止购买与穿戴「投机骰子」（会替换开局策略并卡死自动托管）
+        if not self.env.in_promo_shop:
+            for s in range(min(SHOP_SLOTS, len(self.env.shop))):
+                act = ACT_BUY_START + s
+                if act < filtered.shape[0] and filtered[act]:
+                    card = self.env.shop[s]
+                    if card.kind == "equipment" and card.name in BANNED_EQUIPS:
+                        filtered[act] = False
+        if self.env.equip_bag and all(e.spec.name in BANNED_EQUIPS for e in self.env.equip_bag):
+            if ACT_EQUIP_DPS < filtered.shape[0]:
+                filtered[ACT_EQUIP_DPS] = False
+            if ACT_EQUIP_TANK < filtered.shape[0]:
+                filtered[ACT_EQUIP_TANK] = False
         if self.env.frozen and not self.env.in_promo_shop:
             filtered[ACT_REFRESH] = False
         # 实机去噪：屏蔽无意义的冻结开关（商店无未买卡、已冻结防重复解冻、或手里资金 >= 4 仍在大买特刷时冻了马上会被刷掉）
@@ -2318,12 +2373,25 @@ class OnnxStrongholdBrain:
                 u = UnitInst(spec=spec, elite=bool(want_elite) if want_elite is not None else False)
             elif not existing_only and want_elite is not None:
                 u.elite = bool(want_elite)
-            raw_eqs = meta.get("equips") or []
-            if not existing_only and raw_eqs and not u.equips:
-                for eq_raw in raw_eqs:
-                    eq_obj = self._parse_equip_item(eq_raw)
-                    if eq_obj is not None and len(u.equips) < MAX_EQUIPS_PER_UNIT:
-                        u.equips.append(eq_obj)
+            raw_eqs = meta.get("equip_items") or meta.get("equips") or []
+            if not existing_only:
+                max_eq = 6 if u.spec.name == "暴躁铁皮" else MAX_EQUIPS_PER_UNIT
+                if raw_eqs:
+                    parsed_eqs: list[EquipInst] = []
+                    for eq_raw in raw_eqs:
+                        eq_obj = self._parse_equip_item(eq_raw)
+                        if eq_obj is not None and len(parsed_eqs) < max_eq:
+                            parsed_eqs.append(eq_obj)
+                    if parsed_eqs:
+                        cur_sig = [(e.spec.name, bool(e.elite)) for e in u.equips]
+                        new_sig = [(e.spec.name, bool(e.elite)) for e in parsed_eqs]
+                        if cur_sig != new_sig:
+                            u.equips = parsed_eqs
+                elif meta.get("source") == "packet" and (
+                    "equip_items" in meta or "equips" in meta
+                ):
+                    if u.equips:
+                        u.equips = []
             new_board.append(u)
             tile = self.env.map_data.tiles.get((col, row))
             if tile is not None:
@@ -2356,6 +2424,7 @@ class OnnxStrongholdBrain:
 
         self.env.board = new_board
         self.env.bench = rem_bench
+        self._sync_layer_milestones()
         if placed_units:
             self.env.last_placement = TacticalPlacer.summarize_placements(self.env.map_data, placed_units)
         return True
@@ -2418,7 +2487,19 @@ class OnnxStrongholdBrain:
                 env.action_mask = previous
 
     def _model_action(self, *, blocked=(), stage: str = "采购") -> tuple[int, float]:
-        raw_mask = self.env.action_mask()
+        raw_mask = self.env.action_mask().copy()
+        if not self.env.in_promo_shop:
+            for s in range(min(SHOP_SLOTS, len(self.env.shop))):
+                act_b = ACT_BUY_START + s
+                if act_b < len(raw_mask) and raw_mask[act_b]:
+                    card = self.env.shop[s]
+                    if card.kind == "equipment" and card.name in BANNED_EQUIPS:
+                        raw_mask[act_b] = False
+        if self.env.equip_bag and all(e.spec.name in BANNED_EQUIPS for e in self.env.equip_bag):
+            if ACT_EQUIP_DPS < len(raw_mask):
+                raw_mask[ACT_EQUIP_DPS] = False
+            if ACT_EQUIP_TANK < len(raw_mask):
+                raw_mask[ACT_EQUIP_TANK] = False
         if (
             stage == "采购"
             and self.env.in_promo_shop
@@ -2430,7 +2511,6 @@ class OnnxStrongholdBrain:
         ):
             # 实机手牌已满但影子环境仍有空位时，对齐 env.action_mask 的晋升满手牌语义，
             # 开放待部署区售出动作交由模型自行挑人腾位，不代选也不报无合法动作。
-            raw_mask = raw_mask.copy()
             for i in range(len(self.env.bench)):
                 act_sell = ACT_SELL_START + i
                 if act_sell < len(raw_mask):
@@ -2440,6 +2520,7 @@ class OnnxStrongholdBrain:
 
     def predict_action(self, *, blocked=()) -> tuple[int, float]:
         """Record the actual decision. Only assisted mode may run the teacher."""
+        self._sync_layer_milestones()
         if self.model_only:
             excluded = set(blocked)
             if self.upgrade_blocked_round == self.env.round_num:
@@ -2498,15 +2579,19 @@ class OnnxStrongholdBrain:
             self.last_preset_action_note = "[预设阵容·禁卖保护] 无可安全出售的替补，暂停采购"
             return ACT_END_BALANCED
 
-        # 非法购买有可能只是差钱，不能全部隐藏。只有明确避开的卡不参与选阵与凑钱。
+        # 非法购买有可能只是差钱，不能全部隐藏。只有明确避开的卡与禁用装备不参与选阵与凑钱。
         hidden = []
-        if self.avoid_covenants and not env.in_promo_shop:
+        if not env.in_promo_shop:
             for card in env.shop:
-                if card.bought or card.op_spec is None:
+                if card.bought:
                     continue
-                cores = card.op_spec.core_covenants
-                if cores and all(c in self.avoid_covenants for c in cores):
+                if card.kind == "equipment" and card.name in BANNED_EQUIPS:
                     hidden.append(card)
+                    continue
+                if self.avoid_covenants and card.op_spec is not None:
+                    cores = card.op_spec.core_covenants
+                    if cores and all(c in self.avoid_covenants for c in cores):
+                        hidden.append(card)
         previous = env.__dict__.get("action_mask")
         env.action_mask = legal.copy
         try:
@@ -3141,13 +3226,21 @@ class OnnxStrongholdBrain:
         if self.env.in_promo_shop or self.env.steps_this_round >= 38:
             return None
 
-        # 1. 背包未穿装备优先穿给主力
+        # 1. 背包未穿装备优先穿给主力（过滤投机骰子与毒装）
         if self.env.equip_bag:
+            equippable_bag = [
+                e
+                for e in self.env.equip_bag
+                if e.spec.name not in TOXIC_RESCUE_EQUIPS
+                and not getattr(e.spec, "n_no_heal", False)
+                and getattr(e.spec, "n_block", 0) >= 0
+                and getattr(e.spec, "n_hp", 0) >= 0
+            ]
             can_dps = ACT_EQUIP_DPS < mask.shape[0] and bool(mask[ACT_EQUIP_DPS])
             can_tank = ACT_EQUIP_TANK < mask.shape[0] and bool(mask[ACT_EQUIP_TANK])
-            if can_dps or can_tank:
-                best_off = max(e.spec.offensive_score(e.elite) for e in self.env.equip_bag)
-                best_def = max(e.spec.defensive_score(e.elite) for e in self.env.equip_bag)
+            if equippable_bag and (can_dps or can_tank):
+                best_off = max(e.spec.offensive_score(e.elite) for e in equippable_bag)
+                best_def = max(e.spec.defensive_score(e.elite) for e in equippable_bag)
                 if best_def > best_off + 0.05 and can_tank:
                     return ACT_EQUIP_TANK
                 return ACT_EQUIP_DPS if can_dps else ACT_EQUIP_TANK
@@ -3217,8 +3310,10 @@ class OnnxStrongholdBrain:
             print(note, flush=True)
             return buy_act
 
-        # 2d. 决赛回合 (R13+) 且场上还有装备空位 -> 用尾款购入最高阶装备提升即战力
-        if self.env.round_num >= 13 and any(len(u.equips) < MAX_EQUIPS_PER_UNIT for u in self.env.board):
+        # 2d. 决赛回合 (R13+) 且场上还有装备空位 -> 用尾款购入最高阶装备提升即战力（过滤投机骰子与毒装）
+        if self.env.round_num >= 13 and any(
+            len(u.equips) < (6 if u.spec.name == "暴躁铁皮" else MAX_EQUIPS_PER_UNIT) for u in self.env.board
+        ):
             best_eq_act = -1
             best_eq_tier = -1
             for s in range(min(SHOP_SLOTS, len(self.env.shop))):
@@ -3226,7 +3321,17 @@ class OnnxStrongholdBrain:
                 if a_id >= mask.shape[0] or not bool(mask[a_id]):
                     continue
                 card = self.env.shop[s]
+                if card.bought:
+                    continue
                 if card.kind == "equipment" and card.eq_spec is not None and card.tier > best_eq_tier:
+                    if card.name in TOXIC_RESCUE_EQUIPS:
+                        continue
+                    if (
+                        getattr(card.eq_spec, "n_no_heal", False)
+                        or getattr(card.eq_spec, "n_block", 0) < 0
+                        or getattr(card.eq_spec, "n_hp", 0) < 0
+                    ):
+                        continue
                     if use_model_items and card.name in RECRUITMENT_ITEMS:
                         continue
                     best_eq_tier = card.tier
@@ -3916,10 +4021,10 @@ class OnnxStrongholdBrain:
         self.last_facing_note = ""
         board, bench, original_map = self.env.board, self.env.bench, self.env.map_data
         try:
-            # V7/V8 只输出格子，朝向由摆位器或配套自主朝向策略决定。用本回合公开预览补齐
-            # 驻场首领受击格；未识别敌人时只按回合预测，不读抽样波次。
+            # 首领波（R14/R15）无论模型类型（V7/V8、V6、Pivot/Rule、Astra、Nana）一律补齐驻场首领受击格，
+            # 仅基于本回合公开预告或回合预测，不窥探抽样波次。
             rnd = self.env.round_num
-            if self.session is not None and self.is_v7_tile_model and rnd >= BOSS_ROUND_START:
+            if rnd >= BOSS_ROUND_START:
                 if self._preview_round == rnd and self._enemy_preview_known:
                     spawns = self.env.current_spawns
                 else:

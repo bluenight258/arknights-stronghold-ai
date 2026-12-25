@@ -286,11 +286,12 @@ def _clean_text(text: str) -> str:
     for wrong, right in OCR_TEXT_CORRECTIONS.items():
         if wrong in text:
             text = text.replace(wrong, right)
-    return re.sub(
-        r"[\s\u00b7\u2022\u30fb\-_\u2014:：,，、。!！?？'\"\u201c\u201d\u2018\u2019【】\[\]()（）<>《》「」『』]+",
+    cleaned = re.sub(
+        r"[\s.\uff0e\u00b7\u2022\u30fb\-_\u2014:：,，、。!！?？'\"\u201c\u201d\u2018\u2019【】\[\]()（）<>《》「」『』]+",
         "",
         text,
     ).strip()
+    return cleaned.lower()
 
 
 def _clean_covenant_text(text: str) -> str:
@@ -1079,44 +1080,66 @@ class StrongholdVision:
             return None, True
         if token in ("", "1", "7") and classic_shop.first_round_badge(img, label.x, label.cy, scale):
             return 1, False
-        match = re.match(r"^(\d{1,2})(?![\d/])", token)
+        # 拒绝后随字母，防止 "1O"/"1l"/"1I"/"1S" 被截成第 1 回合绕过放大徽章重读并清空中盘记忆
+        match = re.match(r"^(\d{1,2})(?![\d/A-Za-z])", token)
         if match and 1 <= int(match[1]) <= 20:
             return int(match[1]), False
 
+        def _parse_confusable_two_digit(raw_tok: str) -> int | None:
+            m_two = re.match(r"^([0-9OoQDIliZzSsBbgq]{2})(?![\d/A-Za-z])", raw_tok)
+            if not m_two:
+                return None
+            pair = m_two[1]
+            # 至少含 1 位真实数字（如 1O/1l/1I/1S/I0/l5），排除纯英文短词（IS/ID/IQ 等）
+            if not any(ch.isdigit() for ch in pair):
+                return None
+            fixed = "".join(OCR_DIGIT_CORRECTIONS.get(ch, ch) for ch in pair)
+            if fixed.isdigit() and 10 <= int(fixed) <= 20:
+                return int(fixed)
+            return None
+
         # 只放大紧邻「回合」的数字牌。PC 的浅色主题没有高饱和度青底。
-        if context is None and self._custom_ocr_fn is None:
-            return None, False
-        x = max(0, min(edge, label.x + round(38 * scale)) - round(4 * scale))
-        y = max(0, round(label.cy - 17 * scale))
-        patch = img[y:y + round(34 * scale), x:x + round(53 * scale)]
-        if not patch.size:
-            return None, False
-        mask = cv2.inRange(cv2.cvtColor(patch, cv2.COLOR_BGR2HSV), (80, 145, 110), (103, 255, 255))
-        if cv2.countNonZero(mask) < 100 * scale * scale:
-            # 不取整个横幅中的数字。浅底必须连续、横向成牌且内有深色笔画。
-            gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY)
-            light = cv2.inRange(gray, 135, 255)
-            contours, _ = cv2.findContours(light, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-            if not contours:
-                return None, False
-            bx, by, bw, bh = cv2.boundingRect(max(contours, key=cv2.contourArea))
-            if (bw < 20 * scale or bh < 10 * scale or not 1.1 <= bw / bh <= 3.5
-                    or light[by:by + bh, bx:bx + bw].mean() < 150
-                    or gray[by:by + bh, bx:bx + bw].min() > 105):
-                return None, False
-        else:
-            bx, by, bw, bh = cv2.boundingRect(mask)
-        pad = max(1, round(3 * scale))
-        badge = img[max(0, y + by - pad):y + by + bh + pad, max(0, x + bx - pad):x + bx + bw + pad]
-        zoom = cv2.resize(badge, None, fx=3 / scale, fy=3 / scale, interpolation=cv2.INTER_CUBIC)
-        extra = self._run_ocr(context, zoom, PixelRect(0, 0, zoom.shape[1], zoom.shape[0]))
-        number = "".join(b.text.strip() for b in sorted(extra, key=lambda b: b.x))
-        if re.fullmatch(r"[?？﹖]\s*[?？﹖]", number):
-            return 15, True
-        if re.fullmatch(r"[?？﹖]", number):
-            return None, True
-        if re.fullmatch(r"\d{1,2}", number) and 1 <= int(number) <= 20:
-            return int(number), False
+        if context is not None or self._custom_ocr_fn is not None:
+            x = max(0, min(edge, label.x + round(38 * scale)) - round(4 * scale))
+            y = max(0, round(label.cy - 17 * scale))
+            patch = img[y:y + round(34 * scale), x:x + round(53 * scale)]
+            badge_box: tuple[int, int, int, int] | None = None
+            if patch.size:
+                mask = cv2.inRange(cv2.cvtColor(patch, cv2.COLOR_BGR2HSV), (80, 145, 110), (103, 255, 255))
+                if cv2.countNonZero(mask) < 100 * scale * scale:
+                    # 不取整个横幅中的数字。浅底必须连续、横向成牌且内有深色笔画。
+                    gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY)
+                    light = cv2.inRange(gray, 135, 255)
+                    contours, _ = cv2.findContours(light, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+                    if contours:
+                        bx, by, bw, bh = cv2.boundingRect(max(contours, key=cv2.contourArea))
+                        if (bw >= 20 * scale and bh >= 10 * scale and 1.1 <= bw / bh <= 3.5
+                                and light[by:by + bh, bx:bx + bw].mean() >= 150
+                                and gray[by:by + bh, bx:bx + bw].min() <= 105):
+                            badge_box = (bx, by, bw, bh)
+                else:
+                    badge_box = cv2.boundingRect(mask)
+            if badge_box is not None:
+                bx, by, bw, bh = badge_box
+                pad = max(1, round(3 * scale))
+                badge = img[max(0, y + by - pad):y + by + bh + pad, max(0, x + bx - pad):x + bx + bw + pad]
+                zoom = cv2.resize(badge, None, fx=3 / scale, fy=3 / scale, interpolation=cv2.INTER_CUBIC)
+                extra = self._run_ocr(context, zoom, PixelRect(0, 0, zoom.shape[1], zoom.shape[0]))
+                number = "".join(b.text.strip() for b in sorted(extra, key=lambda b: b.x))
+                if re.fullmatch(r"[?？﹖]\s*[?？﹖]", number):
+                    return 15, True
+                if re.fullmatch(r"[?？﹖]", number):
+                    return None, True
+                if re.fullmatch(r"\d{1,2}", number) and 1 <= int(number) <= 20:
+                    return int(number), False
+                zoom_fixed = _parse_confusable_two_digit(number)
+                if zoom_fixed is not None:
+                    return zoom_fixed, False
+
+        # 放大重读不可用或未检出底牌时，对完整双字符易错串（如 1O/1l/1I/1S）做兜底纠错，绝不截为 1
+        token_fixed = _parse_confusable_two_digit(token)
+        if token_fixed is not None:
+            return token_fixed, False
         return None, False
 
     def _opening_labels(
@@ -1715,17 +1738,20 @@ class StrongholdVision:
         h, w = img.shape[:2]
         if w < 320 or h < 180:
             return []
+        vx, vy, vw, vh = self.geo.resolve_viewport(w, h)
+        if vw < 320 or vh < 180:
+            return []
 
         def _scan_one(expanded: bool) -> list[StrategyCandidateReading]:
-            roi_x0 = int(w * (0.25 if expanded else 0.45))
-            roi_x1 = int(w * (0.76 if expanded else 0.945))
-            roi_y0 = int(h * 0.16)
-            roi_y1 = int(h * 0.995)
+            roi_x0 = max(0, min(w - 1, vx + int(vw * (0.25 if expanded else 0.45))))
+            roi_x1 = max(roi_x0 + 1, min(w, vx + int(vw * (0.76 if expanded else 0.945))))
+            roi_y0 = max(0, min(h - 1, vy + int(vh * 0.16)))
+            roi_y1 = max(roi_y0 + 1, min(h, vy + int(vh * 0.995)))
             roi_bgr = img[roi_y0:roi_y1, roi_x0:roi_x1]
             if roi_bgr.size == 0:
                 return []
 
-            s_k = max(0.5, w / 1280.0)
+            s_k = max(0.5, vw / 1280.0)
             ko = max(5, int(round(9 * s_k)) | 1)
             kc = max(9, int(round(15 * s_k)) | 1)
             val_ch = roi_bgr.max(axis=2)
@@ -1734,8 +1760,8 @@ class StrongholdVision:
             bw_mask = cv2.morphologyEx(bw_mask, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kc, kc)))
 
             num_lbl, _labels, stats, _centroids = cv2.connectedComponentsWithStats(bw_mask)
-            min_d = max(18, int(w * 0.042))
-            max_d = max(min_d + 20, int(w * 0.145))
+            min_d = max(18, int(vw * 0.042))
+            max_d = max(min_d + 20, int(vw * 0.145))
             blobs: list[tuple[float, float, int, int, int, int]] = []  # cx, cy, bw, bh, by_rel, y_bot_rel
             roi_h = roi_bgr.shape[0]
             for i in range(1, num_lbl):
@@ -1761,7 +1787,7 @@ class StrongholdVision:
                             groups.append([idx])
                 return groups
 
-            col_groups = _cluster_1d([b[0] for b in blobs], tol=w * 0.036)
+            col_groups = _cluster_1d([b[0] for b in blobs], tol=vw * 0.036)
             # 优先保留至少命中 2 行的稳定网格列（排除标题栏/滚动条零星亮点）
             stable_cols = [g for g in col_groups if len(g) >= 2]
             if len(stable_cols) >= 3:
@@ -1772,16 +1798,16 @@ class StrongholdVision:
                 return []
 
             if len(col_xs) >= 2:
-                diffs_x = [col_xs[i + 1] - col_xs[i] for i in range(len(col_xs) - 1) if w * 0.075 <= (col_xs[i + 1] - col_xs[i]) <= w * 0.16]
-                col_pitch = float(np.median(diffs_x)) if diffs_x else (w * 0.108)
+                diffs_x = [col_xs[i + 1] - col_xs[i] for i in range(len(col_xs) - 1) if vw * 0.075 <= (col_xs[i + 1] - col_xs[i]) <= vw * 0.16]
+                col_pitch = float(np.median(diffs_x)) if diffs_x else (vw * 0.108)
             else:
-                col_pitch = w * 0.108
+                col_pitch = vw * 0.108
 
             # 仅保留属于主网格列的连通域再聚类行中心，避免标题栏文字干扰行距
-            grid_blobs = [b for b in blobs if any(abs(b[0] - cx) <= w * 0.038 for cx in col_xs)]
+            grid_blobs = [b for b in blobs if any(abs(b[0] - cx) <= vw * 0.038 for cx in col_xs)]
             if not grid_blobs:
                 return []
-            row_groups = _cluster_1d([b[1] for b in grid_blobs], tol=h * 0.055)
+            row_groups = _cluster_1d([b[1] for b in grid_blobs], tol=vh * 0.055)
             full_bhs = [b[3] for b in grid_blobs if b[4] > 6 and b[5] < roi_h - 6]
             med_bh = float(np.median(full_bhs)) if full_bhs else float(np.median([b[3] for b in grid_blobs]))
 
@@ -1798,7 +1824,7 @@ class StrongholdVision:
             diffs_y = [
                 unclipped_ys[i + 1] - unclipped_ys[i]
                 for i in range(len(unclipped_ys) - 1)
-                if h * 0.12 <= (unclipped_ys[i + 1] - unclipped_ys[i]) <= h * 0.28
+                if vh * 0.12 <= (unclipped_ys[i + 1] - unclipped_ys[i]) <= vh * 0.28
             ]
             row_pitch = float(np.median(diffs_y)) if diffs_y else (col_pitch * 0.975)
 
@@ -1855,8 +1881,8 @@ class StrongholdVision:
                     if best_sid is None or best_rk[0] == 0:
                         continue
                     sname, sinit, shp = self.strategies_meta.get(best_sid, (best_sid, "", 25))
-                    tap_x = max(int(w * 0.05), min(int(w * 0.95), int(round(cx))))
-                    tap_y = max(int(h * 0.18), min(int(h * 0.94), int(round(cy))))
+                    tap_x = max(vx + int(vw * 0.05), min(vx + int(vw * 0.95), int(round(cx))))
+                    tap_y = max(vy + int(vh * 0.18), min(vy + int(vh * 0.94), int(round(cy))))
                     is_taken = bool(
                         detect_taken
                         and self._is_strategy_cell_red_taken(img, cx, cy, col_pitch, row_pitch)
@@ -1893,18 +1919,19 @@ class StrongholdVision:
         *,
         ui_scale: float = 1.0,
     ) -> tuple[str | None, float, float]:
-        """利用同一套 61 策略头像库，在休整期右上角（1920x1080 锚点 x=w-124s, y=259s, size=112s）秒认本局当前生效策略。"""
+        """利用同一套 61 策略头像库，在休整期右上角（按有效视口 1920x1080 锚点）秒认本局当前生效策略。"""
         img = _normalize_bgr_uint8(image)
         bank = self._load_strategy_portrait_bank()
         if img is None or bank is None:
             return None, 0.0, 0.0
         h, w = img.shape[:2]
-        base_s = min(w / 1920.0, h / 1080.0)
+        vx, vy, vw, vh = self.geo.resolve_viewport(w, h)
+        base_s = self.geo.base_scale(vw, vh)
         best: tuple[str | None, float, float] = (None, 0.0, 0.0)
         for k in (ui_scale, 1.0, 100.0 / 90.0):
             s = base_s * k
-            cx = w - (124.0 - 56.0) * s
-            cy = (259.0 + 56.0) * s
+            cx = vx + vw - (124.0 - 56.0) * s
+            cy = vy + (259.0 + 56.0) * s
             for r_mult in (0.95, 1.04, 1.12):
                 sid, sc, mg = self._match_strategy_portrait_circle(img, cx, cy, 56.0 * s * r_mult, bank)
                 if sid is not None and sc > best[1]:
@@ -2031,7 +2058,8 @@ class StrongholdVision:
         if img is None:
             return None
         h, w = img.shape[:2]
-        roi = PixelRect(int(w * 0.85), int(h * 0.01), int(w * 0.12), int(h * 0.14))
+        vx, vy, vw, vh = self.geo.resolve_viewport(w, h)
+        roi = PixelRect(vx + int(vw * 0.85), vy + int(vh * 0.01), int(vw * 0.12), int(vh * 0.14))
         boxes = self._run_ocr(context, img, roi)
         for b in sorted(boxes, key=lambda x: x.x):
             m = re.search(r"\b(\d{1,2})\b", b.text.replace(" ", ""))
@@ -2059,8 +2087,9 @@ class StrongholdVision:
         if img is None:
             return False, [], None
         h, w = img.shape[:2]
+        vx, vy, vw, vh = self.geo.resolve_viewport(w, h)
         top_roi = (
-            PixelRect(int(w * 0.24), 0, int(w * 0.74), int(h * 0.12))
+            PixelRect(vx + int(vw * 0.24), vy, int(vw * 0.74), int(vh * 0.12))
             if coop_mode
             else self.geo.roi_top_banner(w, h)
         )
@@ -2080,7 +2109,7 @@ class StrongholdVision:
         if (not header_my_turn) and any(tok in header for tok in COOP_STRATEGY_WAIT_HEADER_TOKENS):
             return False, [], None
 
-        body_boxes = self._run_ocr(context, img, PixelRect(0, int(h * 0.14), w, int(h * 0.84)))
+        body_boxes = self._run_ocr(context, img, PixelRect(vx, vy + int(vh * 0.14), vw, int(vh * 0.84)))
         found_by_id: dict[str, StrategyCandidateReading] = {}
         confirm_pt: tuple[int, int] | None = None
         detail_expanded = False
@@ -2094,25 +2123,25 @@ class StrongholdVision:
                 return False, [], None
             if (
                 not header_my_turn
-                and b.cx >= w * 0.55
+                and b.cx >= vx + vw * 0.55
                 and any(tok in txt for tok in COOP_WAIT_OTHER_TOKENS)
             ):
                 return False, [], None
             if "已被选择" in txt or "已被选" in txt:
                 taken_ocr_pts.append((float(b.cx), float(b.cy)))
                 continue
-            if b.cx >= w * 0.64 and any(tok in txt for tok in ("初始生命值", "被动效果", "主动效果", "主动指令", "查看详情")):
+            if b.cx >= vx + vw * 0.64 and any(tok in txt for tok in ("初始生命值", "被动效果", "主动效果", "主动指令", "查看详情")):
                 detail_expanded = True
             # 排除顶部「跳过选择」等按钮，仅识别下半屏独立确认按钮
-            if b.cy >= h * 0.72 and re.fullmatch(r"(确认|确认选择|确定|选定|选择|开始模拟|进入模拟)", txt):
+            if b.cy >= vy + vh * 0.72 and re.fullmatch(r"(确认|确认选择|确定|选定|选择|开始模拟|进入模拟)", txt):
                 confirm_pt = (int(round(b.cx)), int(round(b.cy)))
                 continue
-            if b.cy < h * 0.18 or b.cy > h * 0.84:
+            if b.cy < vy + vh * 0.18 or b.cy > vy + vh * 0.84:
                 continue
             sid = self.match_strategy_text(txt)
             if sid and sid not in found_by_id:
                 sname, sinit, shp = self.strategies_meta.get(sid, (sid, "", 25))
-                tap_y = max(int(h * 0.30), min(int(h * 0.68), int(round(b.cy))))
+                tap_y = max(vy + int(vh * 0.30), min(vy + int(vh * 0.68), int(round(b.cy))))
                 found_by_id[sid] = StrategyCandidateReading(
                     strategy_id=sid,
                     name=sname,
@@ -2137,7 +2166,7 @@ class StrongholdVision:
                 updated: list[StrategyCandidateReading] = []
                 for c in portrait_cands:
                     if not c.taken and any(
-                        abs(ox - c.tap_point[0]) <= w * 0.055 and 0.0 <= (oy - c.tap_point[1]) <= h * 0.10
+                        abs(ox - c.tap_point[0]) <= vw * 0.055 and 0.0 <= (oy - c.tap_point[1]) <= vh * 0.10
                         for ox, oy in taken_ocr_pts
                     ):
                         c = replace(c, taken=True)
@@ -2165,14 +2194,15 @@ class StrongholdVision:
         if img is None:
             return None
         h, w = img.shape[:2]
+        vx, vy, vw, vh = self.geo.resolve_viewport(w, h)
         top_roi = (
-            PixelRect(int(w * 0.08), 0, int(w * 0.90), int(h * 0.14))
+            PixelRect(vx + int(vw * 0.08), vy, int(vw * 0.90), int(vh * 0.14))
             if coop_mode
-            else PixelRect(int(w * 0.08), 0, int(w * 0.48), int(h * 0.14))
+            else PixelRect(vx + int(vw * 0.08), vy, int(vw * 0.48), int(vh * 0.14))
         )
         top_boxes = self._run_ocr(context, img, top_roi)
-        top_left_boxes = [b for b in top_boxes if b.cx < w * 0.56] if coop_mode else top_boxes
-        top_right_boxes = [b for b in top_boxes if b.cx >= w * 0.56] if coop_mode else []
+        top_left_boxes = [b for b in top_boxes if b.cx < vx + vw * 0.56] if coop_mode else top_boxes
+        top_right_boxes = [b for b in top_boxes if b.cx >= vx + vw * 0.56] if coop_mode else []
         tl_txt = "".join(b.text.replace(" ", "") for b in sorted(top_left_boxes, key=lambda b: b.x))
 
         reward_keys = (
@@ -2222,7 +2252,7 @@ class StrongholdVision:
             body_boxes = self._run_ocr(
                 context,
                 img,
-                PixelRect(int(w * 0.03), int(h * 0.14), int(w * 0.90), int(h * 0.78)),
+                PixelRect(vx + int(vw * 0.03), vy + int(vh * 0.14), int(vw * 0.90), int(vh * 0.78)),
             )
             res = cluster_coop_reward_options(
                 img,
@@ -2232,6 +2262,7 @@ class StrongholdVision:
                 equip_tiers=self._equip_tiers,
                 option_cls=RewardOptionReading,
                 header_boxes=top_right_boxes,
+                viewport=(vx, vy, vw, vh),
             )
             return RewardDecisionReading(
                 kind=kind,
@@ -2246,7 +2277,11 @@ class StrongholdVision:
             )
 
         # 单人默认路径：命中奖励/决策弹窗：扫中下部识别 3 张候选卡与确认选择按钮（实机确认按钮约在 x=626, y=470 @ 1280x720）
-        body_boxes = self._run_ocr(context, img, PixelRect(int(w * 0.06), int(h * 0.16), int(w * 0.88), int(h * 0.72)))
+        body_boxes = self._run_ocr(
+            context,
+            img,
+            PixelRect(vx + int(vw * 0.06), vy + int(vh * 0.16), int(vw * 0.88), int(vh * 0.72)),
+        )
         confirm_pt: tuple[int, int] | None = None
         cols_texts: dict[int, list[OcrBox]] = {0: [], 1: [], 2: []}
 
@@ -2254,29 +2289,29 @@ class StrongholdVision:
             txt = b.text.replace(" ", "").strip()
             if not txt:
                 continue
-            if b.cy >= h * 0.56 and re.fullmatch(r"(确认选择|确认|确定|选定|领取|领取奖励|选择)", txt):
+            if b.cy >= vy + vh * 0.56 and re.fullmatch(r"(确认选择|确认|确定|选定|领取|领取奖励|选择)", txt):
                 confirm_pt = (int(round(b.cx)), int(round(b.cy)))
                 continue
-            if not (h * 0.18 <= b.cy <= h * 0.70):
+            if not (vy + vh * 0.18 <= b.cy <= vy + vh * 0.70):
                 continue
             if txt in ("当前选择", "已选择", "已选定"):
                 continue
-            col_idx = 0 if b.cx < w * 0.38 else (1 if b.cx <= w * 0.647 else 2)
+            col_idx = 0 if b.cx < vx + vw * 0.38 else (1 if b.cx <= vx + vw * 0.647 else 2)
             cols_texts[col_idx].append(b)
 
-        default_x = (int(w * 0.27), int(w * 0.50), int(w * 0.73))
-        default_y = int(h * 0.44)
+        default_x = (vx + int(vw * 0.27), vx + int(vw * 0.50), vx + int(vw * 0.73))
+        default_y = vy + int(vh * 0.44)
         options: list[RewardOptionReading] = []
 
         for col_idx in range(3):
             boxes_c = sorted(
                 cols_texts[col_idx],
-                key=lambda b: (round(b.cy / max(12.0, h * 0.025)), b.x),
+                key=lambda b: (round(b.cy / max(12.0, vh * 0.025)), b.x),
             )
             joined = " ".join(b.text.strip() for b in boxes_c)
             if boxes_c:
                 avg_x = int(round(sum(b.cx for b in boxes_c) / len(boxes_c)))
-                avg_y = max(int(h * 0.30), min(int(h * 0.54), int(round(sum(b.cy for b in boxes_c) / len(boxes_c)))))
+                avg_y = max(vy + int(vh * 0.30), min(vy + int(vh * 0.54), int(round(sum(b.cy for b in boxes_c) / len(boxes_c)))))
                 tap_pt = (avg_x, avg_y)
             else:
                 tap_pt = (default_x[col_idx], default_y)
@@ -2321,10 +2356,11 @@ class StrongholdVision:
         return RewardDecisionReading(kind=kind, title=title, options=options, confirm_point=confirm_pt)
 
     def solo_reward_card_point(self, opt_idx: int, w: int, h: int) -> tuple[int, int]:
-        """单人 3选1 实证正序几何坐标（opt_idx 0/1/2 -> 0.27w / 0.50w / 0.73w, y=0.44h，越界 clamp 到 0..2）。"""
+        """单人 3选1 实证正序几何坐标（opt_idx 0/1/2 -> vx + 0.27/0.50/0.73*vw, vy + 0.44*vh，越界 clamp 到 0..2）。"""
         idx = max(0, min(2, int(opt_idx)))
+        vx, vy, vw, vh = self.geo.resolve_viewport(w, h)
         xs = (0.27, 0.50, 0.73)
-        return (int(round(w * xs[idx])), int(round(h * 0.44)))
+        return (vx + int(round(vw * xs[idx])), vy + int(round(vh * 0.44)))
 
     @staticmethod
     def _norm_decision_text(text: str) -> str:
@@ -2418,8 +2454,8 @@ class StrongholdVision:
     ) -> dict[str, Any]:
         """
         轻量单卡目标定位（供抓包直读模式使用，不依赖全屏 6 簇严苛聚类）：
-          - 对屏幕主体区 (x∈[0.03w, 0.97w], y∈[0.14h, 0.88h]) 仅执行一次 OCR；
-          - 提取底部确认按钮 confirm_point（正则匹配，不依赖绿灯阈值）；
+          - 对屏幕主体区执行一次 OCR，联机需覆盖下排卡片底部的完整确认键；
+          - 提取选中卡片上的确认按钮 confirm_point（正则匹配，不依赖绿灯阈值）；
           - 按 target_cards 优先级逐卡匹配名称，同屏重名卡结合下方/周边邻域
             (|dx| <= 0.16w, dy ∈ [-0.04h, +0.26h]) 的 coin 与 desc 关键词打分消歧。
         """
@@ -2430,8 +2466,22 @@ class StrongholdVision:
         if w <= 0 or h <= 0:
             return {"matched": None, "all_matches": [], "confirm_point": None, "ocr_box_count": 0}
 
-        roi = PixelRect(int(w * 0.03), int(h * 0.14), int(w * 0.94), int(h * 0.74))
+        from agent.coop_support import (
+            COOP_REWARD_TAKEN_TOKENS,
+            _sample_card_coop_visual_stats,
+            is_coop_inline_confirm,
+        )
+
+        vx, vy, vw, vh = self.geo.resolve_viewport(w, h)
+        eff_vp = (vx, vy, vw, vh)
+        # 实机 720p 下排确认键中心约在 y=634，原先 88% 的下边界会拦腰截断文字。
+        if coop_mode:
+            roi = PixelRect(vx + int(vw * 0.03), vy + int(vh * 0.11), int(vw * 0.94), int(vh * 0.84))
+        else:
+            roi = PixelRect(vx + int(vw * 0.03), vy + int(vh * 0.14), int(vw * 0.94), int(vh * 0.74))
         boxes = self._run_ocr(context, img, roi)
+        roi_crop = self._crop_rect(img, roi)
+        has_visual_content = bool(roi_crop.size > 0 and (int(roi_crop.max()) - int(roi_crop.min())) >= 16)
 
         confirm_re = re.compile(r"^(确认选择|确认|确定|选定|领取|领取奖励)$")
         hud_ignore = frozenset(
@@ -2450,12 +2500,17 @@ class StrongholdVision:
         confirm_pt: tuple[int, int] | None = None
         confirm_y = -1.0
         card_boxes: list[tuple[int, OcrBox, str]] = []
+        taken_boxes: list[OcrBox] = []
 
         for idx, b in enumerate(boxes):
             compact = str(getattr(b, "text", "") or "").replace(" ", "").strip()
             if not compact:
                 continue
-            if b.cy >= h * 0.56 and confirm_re.fullmatch(compact):
+            if any(tok in compact for tok in COOP_REWARD_TAKEN_TOKENS):
+                taken_boxes.append(b)
+                continue
+            if ((coop_mode and is_coop_inline_confirm(compact, b.cy, vh, top=vy))
+                    or (b.cy >= vy + vh * 0.56 and confirm_re.fullmatch(compact))):
                 if b.cy > confirm_y:
                     confirm_y = float(b.cy)
                     confirm_pt = (int(round(b.cx)), int(round(b.cy)))
@@ -2467,9 +2522,9 @@ class StrongholdVision:
 
         def _neighborhood_for(anchor: OcrBox, sibling_anchors: list[OcrBox]) -> tuple[list[OcrBox], str]:
             neigh: list[OcrBox] = []
-            max_dx = w * 0.16
-            min_dy = -h * 0.04
-            max_dy = h * 0.26
+            max_dx = vw * 0.16
+            min_dy = -vh * 0.04
+            max_dy = vh * 0.26
             for _, nb, _ in card_boxes:
                 dx = abs(nb.cx - anchor.cx)
                 dy = nb.cy - anchor.cy
@@ -2487,9 +2542,93 @@ class StrongholdVision:
                     ):
                         continue
                 neigh.append(nb)
-            neigh.sort(key=lambda item: (round(item.cy / max(12.0, h * 0.02)), item.x))
+            neigh.sort(key=lambda item: (round(item.cy / max(12.0, vh * 0.02)), item.x))
             joined_norm = self._norm_decision_text("".join(str(item.text or "") for item in neigh)).replace("击倒者", "击倒")
             return neigh, joined_norm
+
+        def _candidate_tap_boxes(anchor: OcrBox, neigh_boxes: list[OcrBox]) -> list[OcrBox]:
+            return [anchor] + [
+                nb for nb in neigh_boxes
+                if nb is not anchor
+                and abs(nb.cx - anchor.cx) <= vw * 0.14
+                and -vh * 0.02 <= (nb.cy - anchor.cy) <= vh * 0.20
+            ]
+
+        def _boxes_bbox(bxs: list[OcrBox]) -> tuple[int, int, int, int]:
+            return (
+                min(item.x for item in bxs),
+                min(item.y for item in bxs),
+                max(item.x + item.w for item in bxs),
+                max(item.y + item.h for item in bxs),
+            )
+
+        def _has_taken_label(anchor: OcrBox, tap_boxes: list[OcrBox]) -> bool:
+            if not taken_boxes:
+                return False
+            x0, y0, x1, y1 = _boxes_bbox(tap_boxes)
+            pad_x = vw * 0.03
+            own_ids = {id(item) for item in tap_boxes}
+            for tb in taken_boxes:
+                dy_top = tb.cy - y0
+                dy_anc = tb.cy - anchor.cy
+                if not (-vh * 0.12 <= dy_top <= (y1 - y0) + vh * 0.10 or -vh * 0.12 <= dy_anc <= vh * 0.24):
+                    continue
+                in_x_span = (x0 - pad_x) <= tb.cx <= (x1 + pad_x) or abs(tb.cx - anchor.cx) <= vw * 0.085
+                if not in_x_span:
+                    continue
+                my_dist = abs(tb.cx - anchor.cx) + abs(tb.cy - anchor.cy) * 0.35
+                closer_other = any(
+                    id(cb) not in own_ids
+                    and not ((x0 - pad_x) <= cb.cx <= (x1 + pad_x) and (y0 - vh * 0.04) <= cb.cy <= (y1 + vh * 0.06))
+                    and abs(tb.cx - cb.cx) <= vw * 0.10
+                    and -vh * 0.12 <= (tb.cy - cb.cy) <= vh * 0.24
+                    and (abs(tb.cx - cb.cx) + abs(tb.cy - cb.cy) * 0.35) + vw * 0.03 < my_dist
+                    for _, cb, _ in card_boxes
+                )
+                if not closer_other:
+                    return True
+            return False
+
+        def _is_light_taken(vstat: tuple[float, float, float, float, float, float, float]) -> bool:
+            _p90, _mean, _sat_hi, med_v, lgray, avatar_col, _bright = vstat
+            return bool(
+                (lgray >= 0.42 and med_v >= 100.0)
+                or (lgray >= 0.35 and med_v >= 95.0 and avatar_col >= 0.045)
+            )
+
+        screen_ref_p90 = 0.0
+        screen_ref_mean = 0.0
+        if has_visual_content and card_boxes:
+            sampled_anchors: list[OcrBox] = []
+            for _, cb, _ in card_boxes:
+                if any(abs(cb.cx - sa.cx) <= vw * 0.10 and abs(cb.cy - sa.cy) <= vh * 0.12 for sa in sampled_anchors):
+                    continue
+                sampled_anchors.append(cb)
+                nb_s, _ = _neighborhood_for(cb, [])
+                tb_s = _candidate_tap_boxes(cb, nb_s)
+                vs_s = _sample_card_coop_visual_stats(img, _boxes_bbox(tb_s), viewport=eff_vp)
+                if not _is_light_taken(vs_s):
+                    if vs_s[0] > screen_ref_p90:
+                        screen_ref_p90 = vs_s[0]
+                    if vs_s[1] > screen_ref_mean:
+                        screen_ref_mean = vs_s[1]
+
+        def _is_visually_taken(
+            bbox: tuple[int, int, int, int],
+            ref_p90: float = screen_ref_p90,
+            ref_mean: float = screen_ref_mean,
+        ) -> bool:
+            if not has_visual_content:
+                return False
+            vstat = _sample_card_coop_visual_stats(img, bbox, viewport=eff_vp)
+            if _is_light_taken(vstat):
+                return True
+            p90_v, mean_v, sat_hi, _med_v, _lgray, _avatar, bright = vstat
+            dim_without_highlights = p90_v < 145.0 and sat_hi < 0.01 and bright < 0.005
+            dim_by_comparison = (
+                ref_p90 >= 145.0 and p90_v <= ref_p90 * 0.62 and mean_v <= ref_mean * 0.72
+            )
+            return bool(dim_without_highlights or dim_by_comparison)
 
         def _score_neighborhood(
             neigh_norm: str,
@@ -2498,18 +2637,22 @@ class StrongholdVision:
             target_coin: int | None,
             target_kind: str,
         ) -> tuple[float, bool]:
-            """返回 (邻域加分, 是否存在明确的敌怪矛盾)。"""
+            """返回 (邻域加分, 是否存在明确的金币/敌怪矛盾)。"""
             if not neigh_norm:
                 return 0.0, False
             score = 0.0
             contradictory = False
 
-            # 1) 金币核对
+            # 1) 金币核对（金币数明确冲突必须标记 contradictory=True，防模糊名/重名悬赏错点）
             if target_coin is not None and (target_coin > 0 or target_kind == "bounty"):
                 m_coin = re.search(r"获得(\d+)资金", neigh_norm)
                 obs_coin: int | None = int(m_coin.group(1)) if m_coin else (0 if "不获得资金" in neigh_norm else None)
                 if obs_coin is not None:
-                    score += 0.35 if obs_coin == target_coin else -0.45
+                    if obs_coin == target_coin:
+                        score += 0.35
+                    else:
+                        score -= 0.45
+                        contradictory = True
 
             # 2) 描述独特关键词（敌怪名 / 效果词 / 数值）消歧
             if target_desc:
@@ -2565,7 +2708,7 @@ class StrongholdVision:
             if not target_norm:
                 continue
 
-            # 收集全部名称匹配的候选框（跳过已被更高优先级卡认领的同框，但若仅剩 1 框仍可进入核对）
+            # 收集全部名称匹配的候选框（跳过已被更高优先级卡认领的同框，且在聚类阶段过滤已被选择/置灰卡）
             title_cands: list[tuple[int, OcrBox, float, str]] = []
             for box_id, b, bn in card_boxes:
                 if box_id in used_box_ids:
@@ -2578,59 +2721,85 @@ class StrongholdVision:
             if title_cands:
                 sibling_anchors = [item[1] for item in title_cands]
                 scored_cands: list[tuple[float, float, int, OcrBox, list[OcrBox], str, bool]] = []
+                cand_ref_p90 = screen_ref_p90
+                cand_ref_mean = screen_ref_mean
+                cand_entries: list[tuple[int, OcrBox, float, str, list[OcrBox], str, list[OcrBox], tuple[int, int, int, int]]] = []
                 for box_id, b, base_conf, mode in title_cands:
                     neigh_boxes, neigh_norm = _neighborhood_for(b, sibling_anchors)
+                    tap_boxes_c = _candidate_tap_boxes(b, neigh_boxes)
+                    if _has_taken_label(b, tap_boxes_c):
+                        continue
+                    bbox_c = _boxes_bbox(tap_boxes_c)
+                    if has_visual_content:
+                        vs_c = _sample_card_coop_visual_stats(img, bbox_c, viewport=eff_vp)
+                        if not _is_light_taken(vs_c):
+                            cand_ref_p90 = max(cand_ref_p90, vs_c[0])
+                            cand_ref_mean = max(cand_ref_mean, vs_c[1])
+                    cand_entries.append((box_id, b, base_conf, mode, neigh_boxes, neigh_norm, tap_boxes_c, bbox_c))
+                for box_id, b, base_conf, mode, neigh_boxes, neigh_norm, _tap_c, bbox_c in cand_entries:
+                    if _is_visually_taken(bbox_c, cand_ref_p90, cand_ref_mean):
+                        continue
                     nb_score, contradictory = _score_neighborhood(neigh_norm, target_norm, desc, coin, kind)
+                    if contradictory:
+                        continue
                     eff_mode = f"{mode}+disambig" if (len(title_cands) > 1 and nb_score != 0.0) else mode
                     eff_conf = max(0.05, min(1.0, base_conf + (0.04 if nb_score > 0.3 else 0.0)))
                     scored_cands.append((nb_score, eff_conf, box_id, b, neigh_boxes, eff_mode, contradictory))
-                scored_cands.sort(key=lambda x: (x[0], x[1]), reverse=True)
-                top_nb_score, top_conf, top_id, top_box, top_neigh, top_mode, top_contradict = scored_cands[0]
-                if not (len(scored_cands) == 1 and top_contradict):
+                if scored_cands:
+                    scored_cands.sort(key=lambda x: (x[0], x[1]), reverse=True)
+                    _top_nb_score, top_conf, top_id, top_box, top_neigh, top_mode, _top_contradict = scored_cands[0]
                     chosen = (top_id, top_box, top_neigh, top_conf, top_mode)
-            else:
-                # 标题被漏扫时的兜底：仅凭高独特度敌怪核心名（长度 >= 3）在正文框中定位
+            if chosen is None:
+                # 标题被漏扫时的兜底：仅凭高独特度敌怪核心名（长度 >= 3）在正文框中定位（同样拦截已选/置灰/金币冲突）
                 enemy_core, _ = self._extract_decision_desc_keywords(desc)
                 if len(enemy_core) >= 3:
                     for box_id, b, bn in card_boxes:
                         if box_id in used_box_ids:
                             continue
                         if enemy_core in bn:
+                            nb_d, nb_d_norm = _neighborhood_for(b, [])
+                            tb_d = _candidate_tap_boxes(b, nb_d)
+                            if _has_taken_label(b, tb_d) or _is_visually_taken(_boxes_bbox(tb_d)):
+                                continue
+                            _, d_contra = _score_neighborhood(nb_d_norm, target_norm, desc, coin, kind)
+                            if d_contra:
+                                continue
                             chosen = (box_id, b, [b], 0.80, "desc_core")
                             break
 
-                    # 联机悬赏可能把「飞行Ⅱ」读成「飞行Ⅰ」，同时把「开天 / 汽水瓶」截成两行。
-                    # 保留阶数校验，仅当同列相邻两行唯一、完整匹配协议描述和报酬时用正文定位。
-                    if chosen is None and coop_mode and kind == "bounty" and coin is not None:
-                        expected = self._norm_decision_text(desc)
-                        pairs = [
-                            (first_id, first, second_id, second)
-                            for first_id, first, a in card_boxes
-                            if first_id not in used_box_ids and expected.startswith(a) and "添加" in a
-                            for second_id, second, b in card_boxes
-                            if second_id not in used_box_ids and first_id != second_id
-                            and abs(first.x - second.x) <= w * 0.025
-                            and 0 < second.cy - first.cy <= h * 0.055
-                            and a + b == expected and f"获得{coin}资金" in b
-                        ]
-                        if len(pairs) == 1:
-                            top_id, first, second_id, second = pairs[0]
-                            used_box_ids.add(second_id)
-                            chosen = (top_id, first, [first, second], 0.90, "desc_two_lines")
+                # 「频次Ⅱ」「损伤Ⅱ」会被读成Ⅲ。新硎、灼藤等短名不能单独命中，
+                # 但同列相邻两行唯一、完整匹配协议描述和报酬时，证据与长名一样充分。
+                if chosen is None and coop_mode and kind == "bounty" and coin is not None and enemy_core:
+                    expected = self._norm_decision_text(desc)
+                    pairs = []
+                    for first_id, first, a in card_boxes:
+                        if first_id in used_box_ids or not (expected.startswith(a) and "添加" in a):
+                            continue
+                        for second_id, second, b in card_boxes:
+                            if (
+                                second_id in used_box_ids
+                                or first_id == second_id
+                                or abs(first.x - second.x) > vw * 0.025
+                                or not (0 < second.cy - first.cy <= vh * 0.055)
+                                or not (a + b == expected and f"获得{coin}资金" in b)
+                            ):
+                                continue
+                            pair_boxes = [first, second]
+                            if _has_taken_label(first, pair_boxes) or _is_visually_taken(_boxes_bbox(pair_boxes)):
+                                continue
+                            pairs.append((first_id, first, second_id, second))
+                    if len(pairs) == 1:
+                        top_id, first, second_id, second = pairs[0]
+                        used_box_ids.add(second_id)
+                        chosen = (top_id, first, [first, second], 0.90, "desc_two_lines")
 
             if chosen is None:
                 continue
 
             top_id, top_box, top_neigh, top_conf, top_mode = chosen
             used_box_ids.add(top_id)
-            tap_boxes = [top_box] + [
-                nb for nb in top_neigh
-                if nb is not top_box and abs(nb.cx - top_box.cx) <= w * 0.14 and -h * 0.02 <= (nb.cy - top_box.cy) <= h * 0.20
-            ]
-            x0 = min(item.x for item in tap_boxes)
-            y0 = min(item.y for item in tap_boxes)
-            x1 = max(item.x + item.w for item in tap_boxes)
-            y1 = max(item.y + item.h for item in tap_boxes)
+            tap_boxes = _candidate_tap_boxes(top_box, top_neigh)
+            x0, y0, x1, y1 = _boxes_bbox(tap_boxes)
             tx = max(0, min(w - 1, int(round((x0 + x1) * 0.5))))
             ty = max(0, min(h - 1, int(round((y0 + y1) * 0.5))))
             all_matches.append(
@@ -2792,16 +2961,17 @@ class StrongholdVision:
         if img is None:
             return []
         h, w = img.shape[:2]
-        scale = self.geo.base_scale(w, h)
+        vx, vy, vw, vh = self.geo.resolve_viewport(w, h)
+        scale = self.geo.base_scale(vw, vh)
         if scale <= 0:
             return []
 
-        y_start = max(0, int(round(580.0 * scale)))
-        y_end = h
-        x_l1 = max(0, int(round(34.0 * scale)))
-        x_l2 = min(w, int(round(46.0 * scale)) + 1)
-        x_r1 = max(0, int(round(120.0 * scale)))
-        x_r2 = min(w, int(round(144.0 * scale)) + 1)
+        y_start = max(vy, int(round(vy + 580.0 * scale)))
+        y_end = min(h, vy + vh)
+        x_l1 = max(0, int(round(vx + 34.0 * scale)))
+        x_l2 = min(w, int(round(vx + 46.0 * scale)) + 1)
+        x_r1 = max(0, int(round(vx + 120.0 * scale)))
+        x_r2 = min(w, int(round(vx + 144.0 * scale)) + 1)
         if y_end <= y_start or x_l2 <= x_l1 or x_r2 <= x_r1:
             return []
 
@@ -2835,10 +3005,10 @@ class StrongholdVision:
             )
             if int(right_white_rows.sum()) < max(1, int(round(seg_h * 0.60))):
                 continue
-            rx = max(0, int(round(148.0 * scale)))
+            rx = max(0, int(round(vx + 148.0 * scale)))
             ry = max(0, int(round(sy - 8.0 * scale)))
-            rw = min(w - rx, max(8, int(round(450.0 * scale))))
-            rh = min(h - ry, max(8, int(round(38.0 * scale))))
+            rw = min(min(w, vx + vw) - rx, max(8, int(round(450.0 * scale))))
+            rh = min(y_end - ry, max(8, int(round(38.0 * scale))))
             if rw < 8 or rh < 8:
                 continue
             eq_boxes = self._run_ocr(context, img, PixelRect(rx, ry, rw, rh))
@@ -3075,7 +3245,8 @@ class StrongholdVision:
         if img is None:
             return DetailPanelReading(name=None, kind=eff_expected_kind)
         h, w = img.shape[:2]
-        scale = self.geo.base_scale(w, h)
+        vx, vy, vw, vh = self.geo.resolve_viewport(w, h)
+        scale = self.geo.base_scale(vw, vh)
         panel_open = self.has_detail_panel(img)
 
         boxes: list[OcrBox] = []
@@ -3109,11 +3280,11 @@ class StrongholdVision:
             return False
 
         diff_roi = self._detect_detail_diff_roi(before_image, img)
-        left_panel_confirmed = panel_open or (diff_roi is not None and diff_roi.x < int(w * 0.45))
+        left_panel_confirmed = panel_open or (diff_roi is not None and diff_roi.x < int(vx + vw * 0.45))
         diff_boxes: list[OcrBox] = []
         if diff_roi is not None:
             eff_diff = diff_roi
-            if diff_roi.w > int(0.50 * w) and diff_roi.x <= int(0.15 * w):
+            if diff_roi.w > int(0.50 * vw) and diff_roi.x <= int(vx + 0.15 * vw):
                 eff_diff = PixelRect(diff_roi.x, diff_roi.y, min(diff_roi.w, max(1, int(round(680.0 * scale)))), diff_roi.h)
             diff_res = self._run_ocr(context, img, eff_diff)
             diff_boxes.extend(diff_res)
@@ -3130,7 +3301,7 @@ class StrongholdVision:
                 _append_unique(tr_res)
             # 无左蓝血条面板且无差分图时，即便左侧 trait/title 返回了无关棋盘杂项框，仍必须扫描右侧弹窗区域
             if (not panel_open) and (diff_roi is None):
-                right_roi = PixelRect(int(w * 0.60), int(h * 0.08), int(w * 0.40), int(h * 0.60))
+                right_roi = PixelRect(vx + int(vw * 0.60), vy + int(vh * 0.08), int(vw * 0.40), int(vh * 0.60))
                 _append_unique(self._run_ocr(context, img, right_roi))
         def _is_title_box(bx: OcrBox) -> bool:
             if not left_panel_confirmed:
@@ -3140,7 +3311,7 @@ class StrongholdVision:
                 return True
             if any(tok in bx.text for tok in ("特质", "天赋", "特性", "获得", "装备时")):
                 return False
-            return (bx.cx <= 380.0 * scale) and (bx.cy <= 360.0 * scale)
+            return (bx.cx <= vx + 380.0 * scale) and (bx.cy <= vy + 360.0 * scale)
 
         def _is_empty_terrain_platform(cur_boxes: list[OcrBox], cur_trait_boxes: list[OcrBox]) -> bool:
             """
@@ -3152,18 +3323,18 @@ class StrongholdVision:
             """
             if eff_expected_kind == "equipment" or not left_panel_confirmed:
                 return False
-            left_boxes = [bx for bx in cur_boxes if bx.cx <= w * 0.48]
+            left_boxes = [bx for bx in cur_boxes if bx.cx <= vx + vw * 0.48]
             if not left_boxes:
                 return False
             if not panel_open:
-                diff_left_joined = " ".join(bx.text.strip() for bx in diff_boxes if bx.cx <= w * 0.48)
+                diff_left_joined = " ".join(bx.text.strip() for bx in diff_boxes if bx.cx <= vx + vw * 0.48)
                 if not any(
                     tok in diff_left_joined
                     for tok in ("射击台", "可将高台干员部署于其上", "高台干员部署于其上")
                 ):
                     return False
             left_trait_joined = " ".join(
-                bx.text.strip() for bx in (cur_trait_boxes or left_boxes) if bx.cx <= w * 0.48
+                bx.text.strip() for bx in (cur_trait_boxes or left_boxes) if bx.cx <= vx + vw * 0.48
             )
             left_joined = " ".join(bx.text.strip() for bx in sorted(left_boxes, key=lambda x: (x.y, x.x)))
             if any(tok in left_trait_joined for tok in ("特质", "天赋")) or any(
@@ -3194,7 +3365,7 @@ class StrongholdVision:
                 )
                 for bx in left_boxes:
                     k_b = (bx.text, bx.x, bx.y, bx.w, bx.h)
-                    if k_b in title_keys or (bx.cx <= 260.0 * scale and 140.0 * scale <= bx.cy <= 235.0 * scale):
+                    if k_b in title_keys or (bx.cx <= vx + 260.0 * scale and vy + 140.0 * scale <= bx.cy <= vy + 235.0 * scale):
                         txt = bx.text.strip()
                         if len(re.findall(r"[\u4e00-\u9fff]", txt)) >= 2 and not any(
                             ig in txt for ig in ignore_title_tokens
@@ -3223,15 +3394,15 @@ class StrongholdVision:
 
         # 无论 diff_roi 是否命中非空框，只要尚未匹配到符合目标类型的有效卡牌/装备，必须触发左右+中部兜底扫描
         if not _has_card_match(boxes, req_kind=eff_expected_kind):
-            # 兜底扫描左侧 + 右侧详情栏（实机常见于右侧 x>=0.60w 或左侧 x<=0.40w，屏蔽底部商店 y>=0.68h）
-            left_roi = PixelRect(0, int(h * 0.08), int(w * 0.40), int(h * 0.60))
+            # 兜底扫描左侧 + 右侧详情栏（实机常见于右侧 x>=vx+0.60vw 或左侧 x<=vx+0.40vw，屏蔽底部商店 y>=vy+0.68vh）
+            left_roi = PixelRect(vx, vy + int(vh * 0.08), int(vw * 0.40), int(vh * 0.60))
             _append_unique(self._run_ocr(context, img, left_roi))
             if _is_empty_terrain_platform(boxes, trait_boxes):
                 return _make_terrain_platform_reading()
-            right_roi = PixelRect(int(w * 0.60), int(h * 0.08), int(w * 0.40), int(h * 0.60))
+            right_roi = PixelRect(vx + int(vw * 0.60), vy + int(vh * 0.08), int(vw * 0.40), int(vh * 0.60))
             _append_unique(self._run_ocr(context, img, right_roi))
             if not _has_card_match(boxes, req_kind=eff_expected_kind):
-                mid_roi = PixelRect(int(w * 0.22), int(h * 0.10), int(w * 0.56), int(h * 0.52))
+                mid_roi = PixelRect(vx + int(vw * 0.22), vy + int(vh * 0.10), int(vw * 0.56), int(vh * 0.52))
                 _append_unique(self._run_ocr(context, img, mid_roi))
 
         joined_all = " ".join(b.text.strip() for b in sorted(boxes, key=lambda x: (x.y, x.x)))
@@ -3289,7 +3460,7 @@ class StrongholdVision:
                 if left_panel_confirmed and ((not is_title) or b.score < 0.45):
                     continue
                 # 未确认左栏面板时，同样拒绝极低置信度或顶部盟约区的单字噪点
-                if (not left_panel_confirmed) and (b.score < 0.45 or b.cy < 150.0 * scale):
+                if (not left_panel_confirmed) and (b.score < 0.45 or b.cy < vy + 150.0 * scale):
                     continue
             # 左侧详情面板标题已确认为召唤物（如“打字机”/风雪之眼/指挥中心）时，拦截下方特质正文中提及的召唤者干员名（如鸿雪/凛御银灰/可露希尔）反客为主！
             if has_summon_title_hit and (not is_title) and ckind in ("operator", "equipment"):
@@ -3301,7 +3472,7 @@ class StrongholdVision:
                 and has_op_title_hit
                 and (not is_title)
                 and ckind in ("equipment", "summon")
-                and b.cx < w * 0.55
+                and b.cx < vx + vw * 0.55
             ):
                 continue
             kind_bonus = 0.45 if (
@@ -3320,8 +3491,8 @@ class StrongholdVision:
             title_bonus = 0.30 if (is_title and ckind == "summon") else (
                 0.25 if (is_title and (eff_expected_kind != "equipment" or ckind == "equipment")) else 0.0
             )
-            right_popup_bonus = 0.25 if ((not left_panel_confirmed) and (diff_roi is None) and b.cx >= w * 0.55) else 0.0
-            top_bonus = max(0.0, (0.65 - (b.cy / max(1.0, float(h)))) * 0.15)
+            right_popup_bonus = 0.25 if ((not left_panel_confirmed) and (diff_roi is None) and b.cx >= vx + vw * 0.55) else 0.0
+            top_bonus = max(0.0, (0.65 - ((b.cy - vy) / max(1.0, float(vh)))) * 0.15)
             rank_score = conf + kind_bonus + tab_bonus + title_bonus + right_popup_bonus + top_bonus
             candidates.append((rank_score, cname, ckind, conf))
 
@@ -4211,14 +4382,15 @@ class StrongholdVision:
         dst[:, 1] = (dst[:, 1] - 0.5) * sy + 0.5
         M = cv2.getPerspectiveTransform(src, dst)
 
-        col_dx = self.geo._expanded_col_shift(fw, fh, shop_expanded=shop_expanded)
         pts: list[list[float]] = []
         pts2: list[list[float]] = []
         for r in range(5):
             for c in range(-1, 8):
-                for sx, sy in ((0.32, 0.72), (0.72, 0.32)):
-                    pts.append([c + col_dx + sx, r + sy])
-                    pts2.append([c + col_dx + sx + 0.1, r + sy])
+                for ox, oy in ((0.32, 0.72), (0.72, 0.32)):
+                    mx = self.geo._map_board_x(c + ox, fw, fh, shop_expanded=shop_expanded)
+                    mx2 = self.geo._map_board_x(c + ox + 0.1, fw, fh, shop_expanded=shop_expanded)
+                    pts.append([mx, r + oy])
+                    pts2.append([mx2, r + oy])
         p1 = cv2.perspectiveTransform(np.array([pts], dtype=np.float32), M)[0]
         p2 = cv2.perspectiveTransform(np.array([pts2], dtype=np.float32), M)[0]
 
@@ -4325,7 +4497,8 @@ class StrongholdVision:
                 return True
             if context is not None:
                 # 二次轻量核验底部左侧升级卡区域（仅在收起文字漏识时触发），彻底防误判把刚打开的商店点关！
-                up_roi = PixelRect(0, int(h * 0.72), int(w * 0.42), int(h * 0.28))
+                vx, vy, vw, vh = self.geo.resolve_viewport(w, h)
+                up_roi = PixelRect(vx, vy + int(vh * 0.72), int(vw * 0.42), int(vh * 0.28))
                 up_boxes = self._run_ocr(context, img, up_roi)
                 up_joined = "".join(b.text.upper().replace(" ", "") for b in up_boxes)
                 if any(tok in up_joined for tok in ("升级", "LEVEL", "LEUEL", "已满级")):
@@ -4357,25 +4530,44 @@ class StrongholdVision:
         return float(cv2.countNonZero(mask)) / float(mask.size)
 
     def has_ready_button_fast(self, image: np.ndarray, k: float = 1.0) -> bool:
-        """零 OCR 毫秒级判断右上角青绿色「准备就绪」按钮是否已实际渲染就位（战斗/切场动画期返回 False）。"""
+        """零 OCR 毫秒级判断右上角「准备就绪」按钮是否已实际渲染就位（支持经典青绿与可露希尔玫红皮肤，战斗/切场动画期返回 False）。"""
         img = _normalize_bgr_uint8(image)
         if img is None:
             return False
         h, w = img.shape[:2]
         if w < 64 or h < 36:
             return False
-        s = self.geo.base_scale(w, h) * max(0.75, float(k))
+        _, _, vw, vh = self.geo.resolve_viewport(w, h)
+        s = self.geo.base_scale(vw, vh) * max(0.75, float(k))
         pt = self.geo.ready_btn(w, h, k)
+        x1 = round(pt.x - 85.0 * s)
+        y1 = round(pt.y - 19.0 * s)
+        x2 = round(pt.x + 60.0 * s)
+        y2 = round(pt.y + 19.0 * s)
         ratio = self._hsv_box_ratio(
             img,
-            round(pt.x - 85.0 * s),
-            round(pt.y - 19.0 * s),
-            round(pt.x + 60.0 * s),
-            round(pt.y + 19.0 * s),
+            x1,
+            y1,
+            x2,
+            y2,
             (68, 85, 85),
             (104, 255, 255),
         )
-        return ratio >= 0.22
+        if ratio >= 0.22:
+            return True
+        if self._closure_battle_banner(img) or self._classic_battle_banner(img):
+            return False
+        # 可露希尔主题（closure）右上角「准备就绪」按钮为玫红色（实机 H≈169..172），避开纯红战斗告警色域（H<12 / H>177）。
+        closure_pink = self._hsv_box_ratio(
+            img,
+            x1,
+            y1,
+            x2,
+            y2,
+            (162, 95, 110),
+            (177, 255, 255),
+        )
+        return closure_pink >= 0.22
 
     def shop_toggle_expanded(self, context: Any, image: np.ndarray) -> bool | None:
         """Read only the drawer toggle. An absent label is not evidence of a closed drawer."""
@@ -4400,8 +4592,9 @@ class StrongholdVision:
         h, w = img.shape[:2]
         if w < 64 or h < 36:
             return False
+        vx, vy, vw, vh = self.geo.resolve_viewport(w, h)
         k = classic_shop.panel_scale(img, self.geo) or k
-        s = self.geo.base_scale(w, h) * max(0.75, float(k))
+        s = self.geo.base_scale(vw, vh) * max(0.75, float(k))
         rp = self.geo.refresh_btn(w, h, k)
         ref_yellow = self._hsv_box_ratio(
             img,
@@ -4542,11 +4735,12 @@ class StrongholdVision:
             return "terminal"
         if self._closure_battle_banner(img):
             return "closure"
-        s = self.geo.base_scale(w, h)
-        x1 = max(0, int(round(w * 0.5 - 330.0 * s)))
-        x2 = min(w, int(round(w * 0.5 + 330.0 * s)))
-        y1 = 0
-        y2 = min(h, max(1, int(round(85.0 * s))))
+        vx, vy, vw, vh = self.geo.resolve_viewport(w, h)
+        s = self.geo.base_scale(vw, vh)
+        x1 = max(0, int(round(vx + vw * 0.5 - 330.0 * s)))
+        x2 = min(w, int(round(vx + vw * 0.5 + 330.0 * s)))
+        y1 = max(0, vy)
+        y2 = min(h, max(y1 + 1, int(round(vy + 85.0 * s))))
         step = max(1, int(3.0 * s))
         roi = img[y1:y2:step, x1:x2:step]
         if roi.size == 0:
@@ -4628,7 +4822,8 @@ class StrongholdVision:
         card = self.geo.shop_card_rect(int(slot), w, h, k, theme=eff_theme)
         if card.w <= 0 or card.h <= 0:
             return False
-        delta = max(2, int(round(3.0 * self.geo.base_scale(w, h) * k)))
+        _, _, vw, vh = self.geo.resolve_viewport(w, h)
+        delta = max(2, int(round(3.0 * self.geo.base_scale(vw, vh) * k)))
 
         def _check_edge(cx: int) -> float | None:
             if cx - delta < 0 or cx + delta >= w:
@@ -4678,10 +4873,11 @@ class StrongholdVision:
         if w < 64 or h < 36:
             return None
 
+        vx, vy, vw, vh = self.geo.resolve_viewport(w, h)
         hp_rect = self.geo.roi_hp_box(w, h)
         hp_crop = self._crop_rect(img, hp_rect)
         if hp_crop.size > 0:
-            s_hud = min(w / 1280.0, h / 720.0)
+            s_hud = min(vw / 1280.0, vh / 720.0)
             hsv = cv2.cvtColor(hp_crop, cv2.COLOR_BGR2HSV)
             # 休整时有深青色动画横线穿过保护塔。剔除暗线，防止整条被当作塔而回退到含图标的 OCR。
             mask = cv2.inRange(hsv, (80, 140, 110), (103, 255, 255))
@@ -4718,7 +4914,7 @@ class StrongholdVision:
         if top_boxes:
             for b in top_boxes:
                 txt = b.text.strip()
-                if b.cx > w * 0.57 and not any(tok in txt for tok in ("回合", "休整", "作战", "战斗")):
+                if b.cx > vx + vw * 0.57 and not any(tok in txt for tok in ("回合", "休整", "作战", "战斗")):
                     if re.fullmatch(r"(?:HP[:：\s]*)?[0-9OoQDIl]{1,3}", txt, flags=re.IGNORECASE):
                         val = _parse_first_int(txt)
                         if val is not None and 0 <= val <= 999:
@@ -5055,12 +5251,13 @@ class StrongholdVision:
         return {slot: hits[0] for slot, hits in values.items() if len(hits) == 1}
 
     @staticmethod
-    def _read_shop_bars(img: np.ndarray, ux: int, s_ui: float) -> int | None:
+    def _read_shop_bars(img: np.ndarray, ux: int, s_ui: float, *, bottom: int | None = None) -> int | None:
         """升级卡的 I、II、III 容易被 OCR 跳过。仅接受居中、等距的平行竖线，斜笔交给 OCR。"""
         h, w = img.shape[:2]
+        eff_bottom = h if bottom is None else int(bottom)
         s = 2 * s_ui  # 以 960×540 下的字形为基准
         x1, x2 = round(ux - 20 * s), round(ux + 20 * s)
-        y1, y2 = round(h - 110 * s), round(h - 95 * s)
+        y1, y2 = round(eff_bottom - 110 * s), round(eff_bottom - 95 * s)
         if not (0 <= x1 < x2 <= w and 0 <= y1 < y2 <= h):
             return None
         glyph = cv2.resize(img[y1:y2, x1:x2], (40, 15), interpolation=cv2.INTER_AREA)
@@ -5126,7 +5323,16 @@ class StrongholdVision:
                 "道具补给",
                 "装备补给",
                 "机密商店",
+                "秘宝商店",
                 "更换指令",
+                "无需消耗资金",
+                "获取道具奖励",
+                "获得装备补给",
+                "进行协同调整",
+                "做好迎战准备",
+                "获取额外奖励",
+                "计时结束仍未选定",
+                "倒计时结束仍未选定",
             )
         ):
             return st
@@ -5231,11 +5437,11 @@ class StrongholdVision:
                     if val is not None and 0 <= val <= 20:
                         st.remaining_deploy = val
         elif st.remaining_deploy is None and rem_anchor is not None and (context is not None or self._custom_ocr_fn is not None):
-            s_ui = self.geo.base_scale(w, h) * k
+            s_ui = self.geo.base_scale(vw, vh) * k
             rx = max(0, min(w - 1, int(round(rem_anchor.x + rem_anchor.w - 4.0 * s_ui))))
-            rw = w - rx
+            rw = min(w, vx + vw) - rx
             ry = max(0, int(round(rem_anchor.y - 4.0 * s_ui)))
-            rh = min(h - ry, max(1, int(round(rem_anchor.h + 8.0 * s_ui))))
+            rh = min(min(h, vy + vh) - ry, max(1, int(round(rem_anchor.h + 8.0 * s_ui))))
             if rw >= 8 and rh >= 8:
                 rem_boxes = self._run_ocr(context, img, PixelRect(rx, ry, rw, rh))
                 val = _parse_first_int("".join(b.text for b in rem_boxes))
@@ -5255,7 +5461,7 @@ class StrongholdVision:
                 if len(r_boxes) == 1 and r_boxes[0].score >= 0.75 and re.fullmatch("[0-4]", r_boxes[0].text.strip()):
                     st.refresh_cost = int(r_boxes[0].text.strip())
             elif ref_anchor is not None and context is not None:
-                s_ui = self.geo.base_scale(w, h) * k
+                s_ui = self.geo.base_scale(vw, vh) * k
                 # 费用黄圈中心对齐“刷新”文字块的水平中心略偏左（实测 ref_anchor.x + 0.2*w 附近），
                 # 原先从 ref_anchor.x 往左退 16px 会偏到文字左侧图标空白处，漏掉减费后的 1。
                 r_rect = PixelRect(
@@ -5344,7 +5550,7 @@ class StrongholdVision:
                 if st.level is None and classic_k:
                     st.level = classic_shop.read_level(img, ux, vy + vh, classic_scale)
                 if st.level is None and not st.upgrade_pending and eff_theme == "closure":
-                    st.level = self._read_shop_bars(img, ux, s_ui)
+                    st.level = self._read_shop_bars(img, ux, s_ui, bottom=vy + vh)
 
                 # 先从整条 OCR 中围绕动态中心 ux 查找罗马等级（不再写死 b.cx < 0.28w，完美兼容 1-2 本偏右的升级卡！）
                 if st.level is None:
@@ -5361,7 +5567,7 @@ class StrongholdVision:
                     lv_y = (
                         int(round(level_anchor.y + level_anchor.h + 2 * s_ui))
                         if level_anchor is not None
-                        else int(round(h - 204 * s_ui))
+                        else int(round(vy + vh - 204 * s_ui))
                     )
                     lv_rect = PixelRect(max(0, ux - lv_w // 2), max(0, lv_y), lv_w, lv_h)
                     lv_boxes = self._run_ocr(context, img, lv_rect)
@@ -5389,7 +5595,7 @@ class StrongholdVision:
 
                 if context is not None:
                     ux_ratio = (ux - vx) / max(1.0, float(vw))
-                    min_lv = 5 if ux_ratio <= 0.13 else (3 if ux_ratio <= 0.24 else 1)
+                    min_lv = 4 if ux_ratio <= 0.13 else (2 if ux_ratio <= 0.24 else 1)
                     if classic_k:
                         # 经典主题 Ⅰ / Ⅱ–Ⅲ / Ⅳ–Ⅵ 本对应 4 / 5 / 6 个槽，仅给出下界。
                         min_lv = {5: 2, 6: 4}.get(st.shop_capacity, 1)
@@ -5417,9 +5623,9 @@ class StrongholdVision:
                     if st.upgrade_cost is None and context is not None:
                         u_rect = PixelRect(
                             max(0, int(ux - 42 * s_ui)),
-                            max(0, int(h * 0.692)),
+                            max(0, int(vy + vh * 0.692)),
                             int(84 * s_ui),
-                            int(h * 0.068),
+                            int(vh * 0.068),
                         )
                         u_boxes = self._run_ocr(context, img, u_rect)
                         u_val = _parse_first_int("".join(b.text for b in u_boxes).translate(_CIRCLED_COSTS))
@@ -5428,17 +5634,17 @@ class StrongholdVision:
             elif st.level is None:
                 for b in strip_boxes:
                     upper = b.text.strip().upper().replace(" ", "")
-                    if upper in ROMAN_TO_LEVEL and b.cx < w * 0.45 and (h * 0.72) <= b.cy <= (h * 0.95):
+                    if upper in ROMAN_TO_LEVEL and b.cx < vx + vw * 0.45 and (vy + vh * 0.72) <= b.cy <= (vy + vh * 0.95):
                         st.level = ROMAN_TO_LEVEL[upper]
                         break
 
-            # 收集卡片顶部价格带（y ∈ [0.69h, 0.87h]）的纯阿拉伯数字 0..8（严格拒绝 I/O/D/Z 等字母强转，防把罗马阶数 I/图标 O 误当 1/0 金！）
+            # 收集卡片顶部价格带（y ∈ [vy+0.69vh, vy+0.87vh]）的纯阿拉伯数字 0..8（严格拒绝 I/O/D/Z 等字母强转，防把罗马阶数 I/图标 O 误当 1/0 金！）
             price_boxes: list[tuple[float, float, int]] = []
             if not classic_k:
                 price_bottom = 0.80 if eff_theme == "closure" else 0.87
                 for b in strip_boxes:
                     raw_ptok = b.text.strip().replace(" ", "")
-                    if b.score >= 0.45 and h * 0.69 <= b.cy <= h * price_bottom and re.fullmatch(r"[0-8]", raw_ptok):
+                    if b.score >= 0.45 and (vy + vh * 0.69) <= b.cy <= (vy + vh * price_bottom) and re.fullmatch(r"[0-8]", raw_ptok):
                         price_boxes.append((b.cx, b.cy, int(raw_ptok)))
 
             if self._banner_is_promo(self._join_ocr_text(strip_boxes)):
@@ -5480,10 +5686,10 @@ class StrongholdVision:
                 if card_price is None and price_boxes:
                     # 价格金币圈必须位于卡名正上方且偏右上角，杜绝跨卡吸到左/右邻卡价格或卡片底部杂项数字
                     near = [
-                        (abs(px - (b.cx + w * 0.035)) + abs((b.cy - py) - h * 0.12) * 0.35, pv)
+                        (abs(px - (b.cx + vw * 0.035)) + abs((b.cy - py) - vh * 0.12) * 0.35, pv)
                         for px, py, pv in price_boxes
-                        if (b.cx - w * 0.01) <= px <= (b.cx + w * 0.072)
-                        and (b.cy - h * 0.22) <= py <= (b.cy - h * 0.03)
+                        if (b.cx - vw * 0.01) <= px <= (b.cx + vw * 0.072)
+                        and (b.cy - vh * 0.22) <= py <= (b.cy - vh * 0.03)
                     ]
                     if near:
                         near.sort(key=lambda item: item[0])
@@ -5502,11 +5708,11 @@ class StrongholdVision:
                         deduped_cards[-1] = item_mc
                 else:
                     deduped_cards.append(item_mc)
-            # 实机三合一免费三选一结构化检测：兼容无标价(None)与显式 0 金圆圈(0)，且放宽横坐标阈值至 0.36w 覆盖左移布局！
+            # 实机三合一免费三选一结构化检测：兼容无标价(None)与显式 0 金圆圈(0)，且放宽横坐标阈值至 vx+0.36vw 覆盖左移布局！
             # 经典版用实测三个青色零价环或明确标题，不能把漏读价签当成免费晋升。
             if not classic_k and not st.in_promo_pick and 1 <= len(deduped_cards) <= 3:
                 all_ops_right_free_or_unpriced = all(
-                    ckind == "operator" and (cp is None or cp == 0) and cx >= w * 0.36
+                    ckind == "operator" and (cp is None or cp == 0) and cx >= vx + vw * 0.36
                     for cx, _cy, _cname, ckind, cp, _conf in deduped_cards
                 )
                 if all_ops_right_free_or_unpriced:
@@ -5520,8 +5726,8 @@ class StrongholdVision:
                     left_nm_xs: list[float] = []
                     for b in strip_boxes:
                         if (
-                            b.cx < w * 0.48
-                            and h * 0.80 <= b.cy <= h * 0.94
+                            b.cx < vx + vw * 0.48
+                            and (vy + vh * 0.80) <= b.cy <= (vy + vh * 0.94)
                             and self._is_no_more_placeholder(b.text)
                         ):
                             if all(abs(b.cx - px) >= 40.0 * s_ui for px in left_nm_xs):
@@ -5626,7 +5832,7 @@ class StrongholdVision:
                     promo_name_y = max(0, promo_name_y - promo_pad)
                     promo_name_h += promo_pad
                 for slot_p, (cx, cy, cname, ckind, _cp, conf) in zip(physical, deduped_cards):
-                    tap_pt = (int(round(cx)), max(int(h * 0.50), int(round(cy - h * 0.055))))
+                    tap_pt = (int(round(cx)), max(vy + int(vh * 0.50), int(round(cy - vh * 0.055))))
                     if classic_k:
                         tap = self.geo.shop_card_tap(slot_p, w, h, k)
                         tap_pt = (tap.x, tap.y)
@@ -5899,9 +6105,9 @@ class StrongholdVision:
                                 card_price_rb = cur_best[4] if cur_best is not None else classic_prices.get(s_chk)
                                 if card_price_rb is None and price_boxes:
                                     near_rb = [
-                                        (abs(px - (rect_chk.center.x + w * 0.032)), pv)
+                                        (abs(px - (rect_chk.center.x + vw * 0.032)), pv)
                                         for px, _py, pv in price_boxes
-                                        if (rect_chk.x - w * 0.01) <= px <= (rect_chk.x + rect_chk.w + w * 0.02)
+                                        if (rect_chk.x - vw * 0.01) <= px <= (rect_chk.x + rect_chk.w + vw * 0.02)
                                     ]
                                     if near_rb:
                                         near_rb.sort(key=lambda item: item[0])
@@ -5924,7 +6130,7 @@ class StrongholdVision:
                     slot_best[slot] = item
 
                 for slot, (cx, cy, cname, ckind, card_price, conf) in sorted(slot_best.items()):
-                    tap_pt = (int(round(cx)), max(int(h * 0.75), int(round(cy - h * 0.055))))
+                    tap_pt = (int(round(cx)), max(vy + int(vh * 0.75), int(round(cy - vh * 0.055))))
                     if classic_k:
                         tap = self.geo.shop_card_tap(slot, w, h, k)
                         tap_pt = (tap.x, tap.y)
@@ -6002,18 +6208,23 @@ class StrongholdVision:
     ) -> Any:
         """抓包模式专用轻量 OCR：只读右侧刷新/冻结控件区和左下升级卡，
 
-        不跑顶栏横幅、就绪按钮、商店展开与整条商店 OCR（原 read_state(controls_only=True)
-        仍会顺带 OCR 这些区域，是抓包模式下大量无谓耗时的来源）。
+        复用 classic_shop.panel_scale 与 refresh_cost_rect 放大 OCR，并将升级卡扫描框锚定到有效视口 (vx, vy, vw, vh)。
         """
         from types import SimpleNamespace
         out = SimpleNamespace(
             frozen=None, refresh_cost=None, free_refreshes=0, upgrade_pending=False,
             refresh_button_center=None, freeze_button_center=None, upgrade_button_center=None,
+            classic_ui_scale=None,
         )
         img = _normalize_bgr_uint8(image)
         if img is None or (context is None and self._custom_ocr_fn is None):
             return out
         h, w = img.shape[:2]
+        vx, vy, vw, vh = self.geo.resolve_viewport(w, h)
+        classic_k = classic_shop.panel_scale(img, self.geo) if theme in (None, "terminal") else None
+        if classic_k:
+            k = classic_k
+            out.classic_ui_scale = classic_k
         try:
             controls = self.geo.roi_right_controls(w, h, k)
             ctrl_boxes = self._run_ocr(context, img, controls)
@@ -6039,8 +6250,12 @@ class StrongholdVision:
                 out.free_refreshes = int(m_free.group(1)) if m_free.group(1) else 1
             elif "刷新" in ctrl_joined:
                 ref_anchor = next((b for b in ctrl_boxes if "刷新" in b.text), None)
-                if ref_anchor is not None:
-                    s_ui = self.geo.base_scale(w, h) * k
+                if classic_k:
+                    r_boxes = self._read_detail(context, img, classic_shop.refresh_cost_rect(controls), (63, 72))
+                    if len(r_boxes) == 1 and r_boxes[0].score >= 0.75 and re.fullmatch(r"[0-4]", r_boxes[0].text.strip()):
+                        out.refresh_cost = int(r_boxes[0].text.strip())
+                elif ref_anchor is not None:
+                    s_ui = self.geo.base_scale(vw, vh) * k
                     r_rect = PixelRect(
                         max(0, int(ref_anchor.x + ref_anchor.w * 0.05 - 18 * s_ui)),
                         max(0, int(ref_anchor.y - 30 * s_ui)),
@@ -6064,8 +6279,8 @@ class StrongholdVision:
         except Exception:
             pass
         try:
-            # 升级卡随商品栏扩展向左移，只扫左下 40% 宽区域，识别「确认升级」与升级文字锚点。
-            up_roi = PixelRect(0, int(h * 0.70), int(w * 0.40), int(h * 0.30))
+            # 升级卡随商品栏扩展向左移（1 级 4 槽时可达约 0.48vw），锚定有效视口且宽度 >= 0.50vw
+            up_roi = PixelRect(vx, vy + int(vh * 0.70), int(vw * 0.52), int(vh * 0.30))
             up_boxes = self._run_ocr(context, img, up_roi)
             level_anchor = None
             upgrade_anchor = None
@@ -6080,7 +6295,6 @@ class StrongholdVision:
                     upgrade_anchor = b
             anchor = level_anchor or upgrade_anchor
             if anchor is not None:
-                vx, vy, vw, vh = self.geo.resolve_viewport(w, h)
                 s_ui = self.geo.base_scale(vw, vh) * k
                 out.upgrade_button_center = (
                     int(round(anchor.cx)), int(round(vy + vh - 135.0 * s_ui)),

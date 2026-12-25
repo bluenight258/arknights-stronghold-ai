@@ -180,6 +180,9 @@ function syncCoopConfigFromStatus(cfg, isRunning) {
     strategy_id: cfg.strategy_id || "",
     lock_strategy: Boolean(cfg.lock_strategy),
     strategy_fallbacks: Array.isArray(cfg.strategy_fallbacks) ? cfg.strategy_fallbacks : [],
+    perception_mode: cfg.perception_mode || "",
+    packet_engine: cfg.packet_engine || "",
+    packet_source: cfg.packet_source || "",
   });
   if (cfgSig === lastSyncedStatusCfgSig) return;
   if (!isRunning && (statusConfigSynced || userExplicitCoopConfigChange)) return;
@@ -192,9 +195,30 @@ function syncCoopConfigFromStatus(cfg, isRunning) {
   if (isRunning && typeof setPerceptionMode === "function" && (cfg.perception_mode === "packet_fast" || cfg.perception_mode === "ocr")) {
     setPerceptionMode(cfg.perception_mode, { skipSave: true, silent: true });
   }
+  if (isRunning && (cfg.packet_engine === "native" || cfg.packet_engine === "node")) {
+    if (typeof selectedPacketEngine !== "undefined") {
+      selectedPacketEngine = cfg.packet_engine;
+    }
+    if (typeof syncPacketPresetUI === "function") syncPacketPresetUI();
+    if (typeof renderPacketProbeCard === "function" && typeof latestPacketProbe !== "undefined") {
+      renderPacketProbeCard(
+        latestPacketProbe,
+        (typeof packetProbeInFlight !== "undefined" && packetProbeInFlight) ? "loading" : ""
+      );
+    }
+  }
   if (isRunning && typeof cfg.packet_source === "string") {
+    const rawPktSrc = cfg.packet_source.trim();
+    const normPktSrc = rawPktSrc.toLowerCase();
+    const isLivePreset = typeof PACKET_LIVE_PRESETS !== "undefined" && PACKET_LIVE_PRESETS.has(normPktSrc);
     const pktInp = byId("inpPacketSource");
-    if (pktInp && document.activeElement !== pktInp) pktInp.value = cfg.packet_source;
+    if (isLivePreset && typeof selectPacketLivePreset === "function") {
+      if (pktInp && document.activeElement !== pktInp) pktInp.value = "";
+      selectPacketLivePreset(normPktSrc, { skipSave: true, silent: true });
+    } else if (rawPktSrc) {
+      if (pktInp && document.activeElement !== pktInp) pktInp.value = rawPktSrc;
+      if (typeof syncPacketPresetUI === "function") syncPacketPresetUI();
+    }
   }
   if (isRunning && typeof cfg.strategy_id === "string" && cfg.strategy_id.trim()) {
     preferredManualStrategy = cfg.strategy_id.trim();
@@ -984,16 +1008,22 @@ function renderSelectedModelInfo() {
 
   if (isAlphaArkModelId(selVal)) {
     const isBw = selVal === ALPHAARK_BLOODWOLF_ID;
+    const isStable = selVal === ALPHAARK_STABLE_ID;
     const activeEntry = availableModels.find(x => x.id === selVal) || coopModels.find(x => x.id === selVal);
     const fbIds = activeCoopFallbacks(selVal);
     const fbLabels = fbIds.slice(0, 5).map(strategyLabelById);
     renderStrategyOptions(fbLabels);
     renderCoopInlineCard(brainZone === "coop" ? (activeEntry || { id: selVal }) : null);
     renderAlphaArkInlineCard();
-    const disp = (activeEntry && activeEntry.display_name) || (isBw ? ALPHAARK_BLOODWOLF_DISPLAY_NAME : ALPHAARK_DISPLAY_NAME);
+    const disp = (activeEntry && activeEntry.display_name)
+      || (isBw ? ALPHAARK_BLOODWOLF_DISPLAY_NAME : (isStable ? ALPHAARK_STABLE_DISPLAY_NAME : ALPHAARK_DISPLAY_NAME));
     const [ecoVer, plcVer] = alphaArkVersions(selVal);
-    const engineReady = isBw ? alphaArkMeta.bloodwolf_available : alphaArkMeta.available;
-    const engineErr = isBw ? alphaArkMeta.bloodwolf_error : alphaArkMeta.error;
+    const engineReady = isBw
+      ? alphaArkMeta.bloodwolf_available
+      : (isStable ? alphaArkMeta.stable_available : alphaArkMeta.available);
+    const engineErr = isBw
+      ? alphaArkMeta.bloodwolf_error
+      : (isStable ? alphaArkMeta.stable_error : alphaArkMeta.error);
     const presetConflict = Boolean(presetsState && presetsState.enabled && activePresetLive);
     const modeTag = brainZone === "coop" ? "联机模式 · 通用引擎" : "单人 20 · 通用引擎";
     const stLine = !engineReady
@@ -1196,6 +1226,9 @@ function validateAlphaArkStart(brainCfg) {
       s === ALPHAARK_MODEL_ID
       || s === `${ALPHAARK_MODEL_ID}.onnx`
       || s.startsWith(`${ALPHAARK_MODEL_ID}:`)
+      || s === ALPHAARK_STABLE_ID
+      || s === `${ALPHAARK_STABLE_ID}.onnx`
+      || s.startsWith(`${ALPHAARK_STABLE_ID}:`)
       || s === ALPHAARK_BLOODWOLF_ID
       || s === `${ALPHAARK_BLOODWOLF_ID}.onnx`
       || s.startsWith(`${ALPHAARK_BLOODWOLF_ID}:`)
@@ -1205,7 +1238,7 @@ function validateAlphaArkStart(brainCfg) {
     return "AlphaArk 仅支持 ONNX 路由（--brain onnx --model alphaark），禁止与阵营或规则脚本混用。";
   }
   if (parts.includes("coop") || !isAlphaArkModelId(mp)) {
-    return "AlphaArk 模型标识必须为精确小写 alphaark 或 alphaark_bloodwolf，不能拼接 models/ 或 .onnx 后缀。";
+    return "AlphaArk 模型标识必须为精确小写 alphaark、alphaark_stable 或 alphaark_bloodwolf，不能拼接 models/ 或 .onnx 后缀。";
   }
   if (String((brainCfg && brainCfg.focus_faction) || "").trim()) {
     return "AlphaArk 不支持指定目标阵营参数，请清空后再启动。";
@@ -1213,8 +1246,14 @@ function validateAlphaArkStart(brainCfg) {
   if (presetsState && presetsState.enabled && activePresetLive) {
     return `AlphaArk 不支持与自定义预设阵容混用，请先关闭预设「${activePresetLive.name || "当前预设"}」后再启动。`;
   }
-  const ready = mp === ALPHAARK_BLOODWOLF_ID ? alphaArkMeta.bloodwolf_available : alphaArkMeta.available;
-  const err = mp === ALPHAARK_BLOODWOLF_ID ? alphaArkMeta.bloodwolf_error : alphaArkMeta.error;
+  const isBw = mp === ALPHAARK_BLOODWOLF_ID;
+  const isStable = mp === ALPHAARK_STABLE_ID;
+  const ready = isBw
+    ? alphaArkMeta.bloodwolf_available
+    : (isStable ? alphaArkMeta.stable_available : alphaArkMeta.available);
+  const err = isBw
+    ? alphaArkMeta.bloodwolf_error
+    : (isStable ? alphaArkMeta.stable_error : alphaArkMeta.error);
   if (!ready) {
     return `AlphaArk 引擎不可用：${err || "请先确认模型与运行环境已就绪"}`;
   }

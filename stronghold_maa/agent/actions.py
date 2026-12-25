@@ -114,6 +114,8 @@ class NativeMaaActions:
         self.k = ui_scale
         self.prefer_hotkeys = prefer_hotkeys
         self._hotkeys_supported: bool = True
+        self._drawer_open_count: int = 0
+        self._drawer_close_count: int = 0
         self.timings = timings or ActionTimings()
         self.history: list[RecordedGesture] = []
 
@@ -367,15 +369,28 @@ class NativeMaaActions:
             label=f"原地定朝向:{label}",
         )
 
+    def _can_use_hotkeys(self) -> bool:
+        """ADB 模拟器控制器不接受 Windows VK 键码，仅在 dry_run 或非 ADB 控制器且键位可用时启用快捷键。"""
+        if not self.prefer_hotkeys or not self._hotkeys_supported:
+            return False
+        if not self.dry_run and self._adb_info:
+            self._hotkeys_supported = False
+            return False
+        return True
+
     def press_key(self, vk_code: int, key_name: str, label: str = "") -> bool:
         """
         发送原生键盘快捷键（保留 key_hold_ms 按压时长以降低吞键概率）。
-        若当前控制器不支持键盘通道，返回 False 以便上层无缝回退至纯触控。
+        若当前控制器为 ADB 模拟器或不支持键盘通道（含 job.succeeded is False），
+        置 `_hotkeys_supported = False` 并返回 False，以便上层无缝回退至纯触控。
         """
         if self.dry_run:
             self.history.append(RecordedGesture("key", f"按键[{key_name}] {label}", (vk_code, self.timings.key_hold_ms)))
             return True
         if self.ctrl is None or not self._hotkeys_supported:
+            return False
+        if self._adb_info:
+            self._hotkeys_supported = False
             return False
 
         self._check_input()
@@ -383,26 +398,38 @@ class NativeMaaActions:
             if hasattr(self.ctrl, "post_key_down") and hasattr(self.ctrl, "post_key_up"):
                 self.history.append(RecordedGesture("key", f"按键[{key_name}] {label}", (vk_code, self.timings.key_hold_ms)))
                 key_down_sent = False
+                succeeded = True
                 try:
                     j1 = self.ctrl.post_key_down(vk_code)
-                    if j1 is not None and hasattr(j1, "wait"):
-                        j1.wait()
+                    w1 = j1.wait() if (j1 is not None and hasattr(j1, "wait")) else j1
+                    ok1 = getattr(w1, "succeeded", getattr(j1, "succeeded", None))
+                    if ok1 is False:
+                        self._hotkeys_supported = False
+                        return False
                     key_down_sent = True
                     time.sleep(self.timings.key_hold_ms / 1000.0)
                 finally:
                     if key_down_sent:
                         try:
                             j2 = self.ctrl.post_key_up(vk_code)
-                            if j2 is not None and hasattr(j2, "wait"):
-                                j2.wait()
+                            w2 = j2.wait() if (j2 is not None and hasattr(j2, "wait")) else j2
+                            ok2 = getattr(w2, "succeeded", getattr(j2, "succeeded", None))
+                            if ok2 is False:
+                                succeeded = False
                         except Exception:
-                            pass
+                            succeeded = False
+                if not succeeded:
+                    self._hotkeys_supported = False
+                    return False
                 return True
             if hasattr(self.ctrl, "post_click_key"):
                 self.history.append(RecordedGesture("key", f"按键[{key_name}] {label}", (vk_code,)))
                 job = self.ctrl.post_click_key(vk_code)
-                if job is not None and hasattr(job, "wait"):
-                    job.wait()
+                waited = job.wait() if (job is not None and hasattr(job, "wait")) else job
+                ok = getattr(waited, "succeeded", getattr(job, "succeeded", None))
+                if ok is False:
+                    self._hotkeys_supported = False
+                    return False
                 return True
         except Exception:
             self._hotkeys_supported = False
@@ -414,11 +441,13 @@ class NativeMaaActions:
     def ensure_shop_open(self, shop_expanded: bool) -> None:
         if not shop_expanded:
             self.click(self.geo.open_or_close_shop_btn(self.w, self.h, self.k), "展开商店")
+            self._drawer_open_count += 1
             self._sleep(360)
 
     def ensure_shop_closed(self, shop_expanded: bool) -> None:
         if shop_expanded:
             self.click(self.geo.open_or_close_shop_btn(self.w, self.h, self.k), "收起商店")
+            self._drawer_close_count += 1
             self._sleep(420)
 
     def select_shop_card(
@@ -530,44 +559,34 @@ class NativeMaaActions:
         self._sleep(220)
 
     @_board_drag
-    def sell_bench_unit(
+    def _sell_bench_once(
         self,
         bench_idx: int,
         *,
         shop_expanded: bool,
         target_point: PixelPoint | None = None,
-        check_hand_full_fn: Callable[[], bool] | None = None,
-    ) -> None:
-        """
-        卖出整备区干员：
-          - 优先采用 MaaAutoReverse 极速方案：单击选中干员 → 等待焦点稳定 → 按 X 键卖出
-            （若传入 check_hand_full_fn 且卖出后仍满手牌，自动最多重试 max_sell_retries 次防止漏键）；
-          - 若未启用快捷键或控制器不支持键盘，自动无缝降级为拖拽至出售区。
-        """
+    ) -> tuple[bool, bool]:
+        """执行单次整备区卖出；返回 (是否走快捷键路径, 执行时的商店展开态)。"""
         origin = target_point or self.geo.bench_slot_point(bench_idx, self.w, self.h, shop_expanded=shop_expanded, k=self.k)
-        if self.prefer_hotkeys and self._hotkeys_supported:
-            retries = max(1, self.timings.max_sell_retries) if check_hand_full_fn is not None else 1
-            for _ in range(retries):
-                self.click(origin, f"选中待售整备区#{bench_idx}")
-                self._sleep(self.timings.sell_click_wait_ms)
-                if not self.press_key(VK_X, "X", f"快捷键卖出整备区#{bench_idx}"):
-                    # 控制器不支持键盘，立刻降级回原版三段悬停拖拽出售
-                    drop = self.geo.sell_drop_zone(self.w, self.h, self.k)
-                    self.drag_with_hold(
-                        origin,
-                        drop,
-                        hold_start_ms=100,
-                        move_ms=320,
-                        hold_end_ms=110,
-                        steps=6,
-                        label=f"拖拽卖出整备区#{bench_idx}",
-                    )
-                    self._sleep(self.timings.post_sell_wait_ms)
-                    return
+        if self._can_use_hotkeys():
+            self.click(origin, f"选中待售整备区#{bench_idx}")
+            self._sleep(self.timings.sell_click_wait_ms)
+            if self.press_key(VK_X, "X", f"快捷键卖出整备区#{bench_idx}"):
                 self._sleep(self.timings.post_sell_wait_ms)
-                if check_hand_full_fn is None or not check_hand_full_fn():
-                    return
-            return
+                return True, shop_expanded
+            # 控制器不支持键盘，立刻降级回原版三段悬停拖拽出售
+            drop = self.geo.sell_drop_zone(self.w, self.h, self.k)
+            self.drag_with_hold(
+                origin,
+                drop,
+                hold_start_ms=100,
+                move_ms=320,
+                hold_end_ms=110,
+                steps=6,
+                label=f"拖拽卖出整备区#{bench_idx}",
+            )
+            self._sleep(self.timings.post_sell_wait_ms)
+            return False, shop_expanded
 
         drop = self.geo.sell_drop_zone(self.w, self.h, self.k)
         self.drag_with_hold(
@@ -580,6 +599,38 @@ class NativeMaaActions:
             label=f"拖拽卖出整备区#{bench_idx}",
         )
         self._sleep(self.timings.post_sell_wait_ms)
+        return False, shop_expanded
+
+    def sell_bench_unit(
+        self,
+        bench_idx: int,
+        *,
+        shop_expanded: bool,
+        target_point: PixelPoint | None = None,
+        check_hand_full_fn: Callable[[], bool] | None = None,
+    ) -> None:
+        """
+        卖出整备区干员：
+          - 优先采用 MaaAutoReverse 极速方案：单击选中干员 → 等待焦点稳定 → 按 X 键卖出
+            （若传入 check_hand_full_fn，仅在商店处于展开态或 drag_view 恢复展开后执行复核，
+            避免收店镜头下误跑展开态 vision.is_hand_full；仍满手牌时自动最多重试 max_sell_retries 次）；
+          - 若未启用快捷键或控制器不支持键盘，自动无缝降级为拖拽至出售区。
+        """
+        effective_check = check_hand_full_fn if shop_expanded else None
+        retries = max(1, self.timings.max_sell_retries) if (effective_check is not None and self._can_use_hotkeys()) else 1
+        for _ in range(retries):
+            opens_before = self._drawer_open_count
+            used_hotkey, body_expanded = self._sell_bench_once(
+                bench_idx,
+                shop_expanded=shop_expanded,
+                target_point=target_point,
+            )
+            if not used_hotkey or effective_check is None:
+                return
+            # 仅当本次操作在展开态执行，或 drag_view 退出时已恢复展开商店，才调用展开态满手牌检测
+            shop_is_expanded_now = body_expanded or (self._drawer_open_count > opens_before)
+            if not shop_is_expanded_now or not effective_check():
+                return
 
     def buy_and_sell_card(
         self,
@@ -845,7 +896,7 @@ class NativeMaaActions:
             shop_expanded=shop_expanded,
             is_drag_start=True,
         )
-        if self.prefer_hotkeys and self._hotkeys_supported:
+        if self._can_use_hotkeys():
             self.click(origin, f"选中待售场上{unit_name}({from_col},{from_row})")
             self._sleep(self.timings.sell_click_wait_ms)
             if self.press_key(VK_X, "X", f"快捷键卖出场上{unit_name}({from_col},{from_row})"):

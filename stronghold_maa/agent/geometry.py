@@ -249,7 +249,7 @@ class StrongholdGeometry:
         self._right_goal_frame: tuple[int, int, str] | None = None
 
     def overlay_right_goal(self, w: int, h: int) -> str:
-        """A visual clue for the overlay only. Never use the combat camera for input."""
+        """右侧蓝门对应的镜头。战斗镜头只供悬浮窗显示。"""
         frame = self._right_goal_frame
         return frame[2] if frame and frame[:2] == (w, h) else ""
 
@@ -263,6 +263,7 @@ class StrongholdGeometry:
         # health bars and the blue gadget ABOVE the final tile on the city map.
         for view, cx, top, bottom, span in (
             ("battle", 0.695, 0.537, 0.668, 0.080),
+            ("collapsed", 0.645, 0.506, 0.622, 0.070),
             ("expanded", 0.590, 0.403, 0.492, 0.058),
         ):
             mid = vx + round((0.5 + (cx - 0.5) * sx) * vw)
@@ -287,12 +288,26 @@ class StrongholdGeometry:
                 return view
         return ""
 
+    def confirm_boss_rest_camera(self, image: np.ndarray, *, shop_expanded: bool) -> bool:
+        """仅由联机首领休整期调用。R14 的首领可能没有左侧红血条。"""
+        if not isinstance(image, np.ndarray) or image.ndim < 2 or not image.size:
+            return False
+        h, w = image.shape[:2]
+        if self.board_mirrored(w, h):
+            return True
+        goal = self.detect_right_goal(image, *self.resolve_viewport(w, h))
+        if goal != ("expanded" if shop_expanded else "collapsed"):
+            return False
+        self.set_board_layout(w, h, mirrored=True)
+        self._right_goal_frame = (w, h, goal)
+        return True
+
     def bench_shifted_right(self, w: int, h: int) -> bool:
         """当前展开态镜头是否右移半格，导致第 9 格右半边被冻结按钮遮挡。"""
         return self._shifted_hand_frame == (w, h)
 
     def board_mirrored(self, w: int, h: int) -> bool:
-        """当前帧是否为联机首领战右侧镜像棋盘（Boss 在画面左侧，棋盘与装备格绕整备中心 x=2.0 水平镜像，整备区不镜像）。"""
+        """当前帧是否为首领在左的联机右侧棋盘。整备和装备槽始终从左向右编号。"""
         return self._mirrored_board_frame == (w, h)
 
     @staticmethod
@@ -442,10 +457,12 @@ class StrongholdGeometry:
         if goal:
             self._right_goal_frame = (w, h, goal)
         if self._board_mirrored_left_boss(image, vx, vy, vw, vh):
-            # 联机首领战右侧镜像棋盘：Boss 在左侧、整备区保持原位不右移、棋盘与装备区绕 x=2.0 水平镜像
+            # 联机首领战右侧镜像棋盘。整备区保持原位，装备区整体左移。
             self._mirrored_board_frame = (w, h)
-        elif (not (cfg.get("rois") or {}).get("hand_area")
-                and self._hand_shifted_right(image, self.roi_hand_area(w, h, k))):
+        elif self._hand_shifted_right(
+            image,
+            self.roi_hand_area(w, h, k, _ignore_override=True, _ignore_viewport_override=False),
+        ):
             self._shifted_hand_frame = (w, h)
         return (vx, vy, vw, vh)
 
@@ -502,7 +519,7 @@ class StrongholdGeometry:
     ) -> float:
         """
         将规范化棋盘/装备世界坐标 x 映射为当前投影坐标：
-          - 联机首领战右侧镜像棋盘（Boss 在左侧）：整个 3D 棋盘与第 4 行装备区绕整备中心 x=2.0 水平镜像（x' = 4.0 - x）；
+          - 联机首领战右侧镜像棋盘（Boss 在左侧）：3D 棋盘绕整备中心 x=2.0 水平镜像；
           - 单人/左侧首领战：展开态整体右移 +0.5 格；
           - 普通回合：原值不变。
         """
@@ -713,7 +730,12 @@ class StrongholdGeometry:
                 return PixelPoint(ovr.x + int(round((idx + 0.5) * sw)), ovr.y + ovr.h // 2)
         vx, vy, vw, vh = self.resolve_viewport(w, h)
         cam = self.expanded if shop_expanded else self.collapsed
-        gx = self._map_board_x((idx + 1) + 0.5, w, h, shop_expanded=shop_expanded)
+        if self.board_mirrored(w, h):
+            # 右侧首领战装备栏整体靠左，但 #0 仍在最左边。1280×720 实机中
+            # 收起态两端约 x=255/642，展开态约 x=292/607，间距略宽于棋盘格。
+            gx = 2.5 + (idx - 4) * (1.05 if shop_expanded else 1.09)
+        else:
+            gx = self._map_board_x((idx + 1) + 0.5, w, h, shop_expanded=shop_expanded)
         return cam.project_px(gx, 4.22, vw, vh, offset_x=vx, offset_y=vy)
 
     def deploy_drag_target(
@@ -769,7 +791,7 @@ class StrongholdGeometry:
         if ovr is not None:
             return ovr
         vx, vy, vw, vh = self.resolve_viewport(w, h, ignore_overrides=_ignore_override)
-        return PixelRect(vx + int(vw * 0.30), vy, int(vw * 0.36), int(vh * 0.11))
+        return PixelRect(vx + int(vw * 0.12), vy, int(vw * 0.54), int(vh * 0.11))
 
     def roi_ready_button(self, w: int, h: int, *, _ignore_override: bool = False) -> PixelRect:
         ovr = self._override_rect("ready_button", w, h, ignore_overrides=_ignore_override)
@@ -829,14 +851,22 @@ class StrongholdGeometry:
         return self._norm_rect(w, h, norm)
 
     def roi_hand_area(
-        self, w: int, h: int, k: float = 1.0, *, shop_expanded: bool = True, _ignore_override: bool = False,
+        self,
+        w: int,
+        h: int,
+        k: float = 1.0,
+        *,
+        shop_expanded: bool = True,
+        _ignore_override: bool = False,
+        _ignore_viewport_override: bool | None = None,
     ) -> PixelRect:
         """展开态整备区 10 格横条 ROI（实测 1280x720: x=154..963, y=446..512，避开上方第 4 行装备区与右侧冻结按钮）。"""
         ovr = self._override_rect("hand_area", w, h, ignore_overrides=_ignore_override)
         if ovr is not None:
             return ovr
         norm = (0.1234, 0.6250, 0.6280, 0.0950) if k <= 0.95 else (0.1200, 0.6200, 0.6320, 0.0920)
-        rect = self._norm_rect(w, h, norm, ignore_overrides=_ignore_override)
+        vp_ignore = _ignore_override if _ignore_viewport_override is None else bool(_ignore_viewport_override)
+        rect = self._norm_rect(w, h, norm, ignore_overrides=vp_ignore)
         if shop_expanded and not _ignore_override and self.bench_shifted_right(w, h):
             return PixelRect(rect.x + round(rect.w / 20), rect.y, rect.w, rect.h)
         return rect
@@ -858,16 +888,15 @@ class StrongholdGeometry:
         return self.shop_card_rect(slot, w, h, k, theme=theme).to_norm_rect(w, h)
 
     def board_corners(self, w: int, h: int, *, shop_expanded: bool) -> tuple[PixelPoint, ...]:
-        """7×4 棋盘在当前视口的左上、右上、右下、左下四角，含手动校准与联机右侧镜像适配。"""
+        """7×4 棋盘在当前视口的逻辑四角（(0,0)->(7,0)->(7,4)->(0,4)），含手动校准与联机右侧镜像适配。"""
         vx, vy, vw, vh = self.resolve_viewport(w, h)
         cam = self.expanded if shop_expanded else self.collapsed
         x0 = self._map_board_x(0.0, w, h, shop_expanded=shop_expanded)
         x1 = self._map_board_x(7.0, w, h, shop_expanded=shop_expanded)
-        xl, xr = min(x0, x1), max(x0, x1)
         return tuple(
             self._remap_board_pt(cam.project_px(x, y, vw, vh, offset_x=vx, offset_y=vy),
                                  w, h, shop_expanded=shop_expanded)
-            for x, y in ((xl, 0), (xr, 0), (xr, 4), (xl, 4))
+            for x, y in ((x0, 0), (x1, 0), (x1, 4), (x0, 4))
         )
 
     def board_cell_rect(self, col: int, row: int, w: int, h: int, *, shop_expanded: bool = True) -> PixelRect:
@@ -940,8 +969,12 @@ class StrongholdGeometry:
         s = self.base_scale(vw, vh)
         half_w = max(14, int(round(44.0 * s)))
         half_h = max(14, int(round(34.0 * s)))
-        xa = self._map_board_x(1.5, w, h, shop_expanded=shop_expanded, ignore_override=_ignore_override)
-        xb = self._map_board_x(5.5, w, h, shop_expanded=shop_expanded, ignore_override=_ignore_override)
+        if self.board_mirrored(w, h) and not _ignore_override:
+            xa = 2.5 - 4.0 * (1.05 if shop_expanded else 1.09)
+            xb = 2.5
+        else:
+            xa = self._map_board_x(1.5, w, h, shop_expanded=shop_expanded, ignore_override=_ignore_override)
+            xb = self._map_board_x(5.5, w, h, shop_expanded=shop_expanded, ignore_override=_ignore_override)
         p_left = cam.project_px(min(xa, xb), 4.22, vw, vh, offset_x=vx, offset_y=vy)
         p_right = cam.project_px(max(xa, xb), 4.22, vw, vh, offset_x=vx, offset_y=vy)
         return self._clamp_rect(p_left.x - half_w, min(p_left.y, p_right.y) - half_h, p_right.x + half_w, max(p_left.y, p_right.y) + half_h, w, h)

@@ -88,14 +88,38 @@
         {
           "name": "ONNX 强化学习模型（V7 / V8 逐格，兼容 V6）",
           "pipeline_override": {
+            "Stronghold_HandleManualControl": {
+              "attach": {
+                "brain": "onnx",
+                "model_path": "models/best.onnx"
+              }
+            },
+            "Stronghold_PickReward": {
+              "attach": {
+                "brain": "onnx",
+                "model_path": "models/best.onnx"
+              }
+            },
+            "Stronghold_AutoStrategyConfirm": {
+              "attach": {
+                "brain": "onnx",
+                "model_path": "models/best.onnx"
+              }
+            },
+            "Stronghold_PickStrategy": {
+              "attach": {
+                "brain": "onnx",
+                "model_path": "models/best.onnx"
+              }
+            },
             "Stronghold_ExecuteRestTurn": {
-              "custom_action_param": {
+              "attach": {
                 "brain": "onnx",
                 "model_path": "models/best.onnx"
               }
             },
             "Stronghold_ExecuteSingleTurn": {
-              "custom_action_param": {
+              "attach": {
                 "brain": "onnx",
                 "model_path": "models/best.onnx",
                 "auto_ready": false
@@ -107,37 +131,37 @@
           "name": "gpt6.3Astra规则脚本",
           "pipeline_override": {
             "Stronghold_HandleManualControl": {
-              "custom_action_param": {
+              "attach": {
                 "brain": "astra",
                 "model_path": "astra:auto"
               }
             },
             "Stronghold_PickReward": {
-              "custom_action_param": {
+              "attach": {
                 "brain": "astra",
                 "model_path": "astra:auto"
               }
             },
             "Stronghold_AutoStrategyConfirm": {
-              "custom_action_param": {
+              "attach": {
                 "brain": "astra",
                 "model_path": "astra:auto"
               }
             },
             "Stronghold_PickStrategy": {
-              "custom_action_param": {
+              "attach": {
                 "brain": "astra",
                 "model_path": "astra:auto"
               }
             },
             "Stronghold_ExecuteRestTurn": {
-              "custom_action_param": {
+              "attach": {
                 "brain": "astra",
                 "model_path": "astra:auto"
               }
             },
             "Stronghold_ExecuteSingleTurn": {
-              "custom_action_param": {
+              "attach": {
                 "brain": "astra",
                 "model_path": "astra:auto",
                 "auto_ready": false
@@ -149,37 +173,37 @@
           "name": "奈奈纯规则脚本（单人+20全接管 · 免 ONNX 模型）",
           "pipeline_override": {
             "Stronghold_HandleManualControl": {
-              "custom_action_param": {
+              "attach": {
                 "brain": "nana",
                 "model_path": "nana:auto"
               }
             },
             "Stronghold_PickReward": {
-              "custom_action_param": {
+              "attach": {
                 "brain": "nana",
                 "model_path": "nana:auto"
               }
             },
             "Stronghold_AutoStrategyConfirm": {
-              "custom_action_param": {
+              "attach": {
                 "brain": "nana",
                 "model_path": "nana:auto"
               }
             },
             "Stronghold_PickStrategy": {
-              "custom_action_param": {
+              "attach": {
                 "brain": "nana",
                 "model_path": "nana:auto"
               }
             },
             "Stronghold_ExecuteRestTurn": {
-              "custom_action_param": {
+              "attach": {
                 "brain": "nana",
                 "model_path": "nana:auto"
               }
             },
             "Stronghold_ExecuteSingleTurn": {
-              "custom_action_param": {
+              "attach": {
                 "brain": "nana",
                 "model_path": "nana:auto",
                 "auto_ready": false
@@ -197,32 +221,32 @@
           "name": "AI 原始决策",
           "pipeline_override": {
             "Stronghold_HandleManualControl": {
-              "custom_action_param": {
+              "attach": {
                 "decision_mode": "model"
               }
             },
             "Stronghold_PickReward": {
-              "custom_action_param": {
+              "attach": {
                 "decision_mode": "model"
               }
             },
             "Stronghold_AutoStrategyConfirm": {
-              "custom_action_param": {
+              "attach": {
                 "decision_mode": "model"
               }
             },
             "Stronghold_PickStrategy": {
-              "custom_action_param": {
+              "attach": {
                 "decision_mode": "model"
               }
             },
             "Stronghold_ExecuteRestTurn": {
-              "custom_action_param": {
+              "attach": {
                 "decision_mode": "model"
               }
             },
             "Stronghold_ExecuteSingleTurn": {
-              "custom_action_param": {
+              "attach": {
                 "decision_mode": "model"
               }
             }
@@ -232,32 +256,32 @@
           "name": "规则辅助",
           "pipeline_override": {
             "Stronghold_HandleManualControl": {
-              "custom_action_param": {
+              "attach": {
                 "decision_mode": "assisted"
               }
             },
             "Stronghold_PickReward": {
-              "custom_action_param": {
+              "attach": {
                 "decision_mode": "assisted"
               }
             },
             "Stronghold_AutoStrategyConfirm": {
-              "custom_action_param": {
+              "attach": {
                 "decision_mode": "assisted"
               }
             },
             "Stronghold_PickStrategy": {
-              "custom_action_param": {
+              "attach": {
                 "decision_mode": "assisted"
               }
             },
             "Stronghold_ExecuteRestTurn": {
-              "custom_action_param": {
+              "attach": {
                 "decision_mode": "assisted"
               }
             },
             "Stronghold_ExecuteSingleTurn": {
-              "custom_action_param": {
+              "attach": {
                 "decision_mode": "assisted"
               }
             }
@@ -273,12 +297,12 @@
           "name": "快捷键极速模式（D刷店 / X卖牌，模拟器自动回退触控）",
           "pipeline_override": {
             "Stronghold_ExecuteRestTurn": {
-              "custom_action_param": {
+              "attach": {
                 "prefer_hotkeys": true
               }
             },
             "Stronghold_ExecuteSingleTurn": {
-              "custom_action_param": {
+              "attach": {
                 "prefer_hotkeys": true
               }
             }
@@ -288,12 +312,12 @@
           "name": "纯触控拖拽模式（点击刷新 / 拖拽出售）",
           "pipeline_override": {
             "Stronghold_ExecuteRestTurn": {
-              "custom_action_param": {
+              "attach": {
                 "prefer_hotkeys": false
               }
             },
             "Stronghold_ExecuteSingleTurn": {
-              "custom_action_param": {
+              "attach": {
                 "prefer_hotkeys": false
               }
             }
@@ -309,12 +333,12 @@
           "name": "实机操作模式",
           "pipeline_override": {
             "Stronghold_ExecuteRestTurn": {
-              "custom_action_param": {
+              "attach": {
                 "dry_run": false
               }
             },
             "Stronghold_ExecuteSingleTurn": {
-              "custom_action_param": {
+              "attach": {
                 "dry_run": false
               }
             }
@@ -324,12 +348,12 @@
           "name": "演练预览模式（仅识图与打印操作，不触控）",
           "pipeline_override": {
             "Stronghold_ExecuteRestTurn": {
-              "custom_action_param": {
+              "attach": {
                 "dry_run": true
               }
             },
             "Stronghold_ExecuteSingleTurn": {
-              "custom_action_param": {
+              "attach": {
                 "dry_run": true
               }
             }
@@ -345,7 +369,7 @@
           "name": "开启（休整完自动开打）",
           "pipeline_override": {
             "Stronghold_ExecuteRestTurn": {
-              "custom_action_param": {
+              "attach": {
                 "auto_ready": true
               }
             }
@@ -355,7 +379,7 @@
           "name": "关闭（摆完阵等待手动开打）",
           "pipeline_override": {
             "Stronghold_ExecuteRestTurn": {
-              "custom_action_param": {
+              "attach": {
                 "auto_ready": false
               }
             }
@@ -371,12 +395,12 @@
           "name": "纯视觉识别（原行为，不使用抓包）",
           "pipeline_override": {
             "Stronghold_ExecuteRestTurn": {
-              "custom_action_param": {
+              "attach": {
                 "info_source": "vision"
               }
             },
             "Stronghold_ExecuteSingleTurn": {
-              "custom_action_param": {
+              "attach": {
                 "info_source": "vision"
               }
             }
@@ -386,12 +410,12 @@
           "name": "Node.js 抓包（实验，异常回退视觉）",
           "pipeline_override": {
             "Stronghold_ExecuteRestTurn": {
-              "custom_action_param": {
+              "attach": {
                 "info_source": "packet"
               }
             },
             "Stronghold_ExecuteSingleTurn": {
-              "custom_action_param": {
+              "attach": {
                 "info_source": "packet"
               }
             }

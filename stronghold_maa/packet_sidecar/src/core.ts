@@ -104,6 +104,7 @@ export class SessionTracker {
       this.framesPushed++;
       this.dirty = true;
       const ph = this.engine.current.phase;
+      if (f.dir === 's2c' && f.msg === 300) this.prematchLatest = null;
       if (ph === 'result' && ph !== this.lastPhase) this.prematchLatest = null;
       this.lastPhase = ph;
     } catch (err: any) {
@@ -128,15 +129,16 @@ export class SessionTracker {
     const all = [...frames].sort((a, b) => a.t - b.t);
     let start = 0;
     for (const [index, f] of all.entries()) {
-      if (this.lastPhase === 'result' && f.dir === 's2c') {
-        if (f.msg === 802) {
-          // Only a loadout seen *after* this result can belong to a new match.
+      if (f.dir === 's2c') {
+        const hasOngoingOrEndedMatch = this.engine.current.round > 0 || this.lastPhase === 'result';
+        if (f.msg === 802 && hasOngoingOrEndedMatch) {
+          // Only a loadout seen *after* result or during an abandoned match can belong to a new match.
           this.prematchLatest = f;
           continue;
         }
-        if (f.msg === 300) {
-          // Back-to-back openings may beat the old detector's result timeout.
-          // Keep the live connection and feed only the new match to its detector.
+        if (f.msg === 300 && hasOngoingOrEndedMatch) {
+          // Back-to-back openings (after normal result OR early exit/surrender) may beat
+          // the old detector's timeout. Keep the live connection and feed only the new match.
           start = index;
           this.lifecycle = new BattleLifecycleDetector({ allowHeartbeatStart: false });
           this.resetEngine(true);
@@ -161,7 +163,7 @@ export class SessionTracker {
     this.flows = new FlowTracker(BATTLE_PORTS_SPEC);
     this.proxyFlows.reset();
     this.lifecycle = new BattleLifecycleDetector({ allowHeartbeatStart: false });
-    this.resetEngine(this.lastPhase === 'result' && this.prematchLatest !== null);
+    this.resetEngine((this.lastPhase === 'result' || this.engine.current.round > 0) && this.prematchLatest !== null);
   }
 
   ingestPackets(packets: Array<{ ts: number; linktype: number; data: Buffer }>, nowMs = Date.now()): void {
@@ -185,10 +187,8 @@ export class SessionTracker {
         }
         if (tcp.src.startsWith('127.') && tcp.dst.startsWith('127.')) {
           const res = this.proxyFlows.push({ ts: pkt.ts, src: tcp.src, sport: tcp.sport, dst: tcp.dst, dport: tcp.dport, seq: tcp.seq, flags: tcp.flags, payload: tcp.payload });
-          if (res.battleFrames.length) {
-            this.batch.push(...res.battleFrames);
-            this.flowEvents.push(...res.battleEvents);
-          }
+          if (res.battleFrames.length) this.batch.push(...res.battleFrames);
+          if (res.battleEvents.length) this.flowEvents.push(...res.battleEvents);
           if (isWaiting) for (const rf of res.roomFrames) if (rf.msg === 802) newRoomFrames.push(rf);
         }
         continue;
@@ -275,16 +275,59 @@ export class SessionTracker {
       row: rowOffset - u.x,
       dn: u.dn,
       facing: DIR_MAP[u.dn] ?? null,
+      ...(u.isSummon || u.is_summon || u.f === 3 || u.kind === 'summon' ? { isSummon: true } : {}),
     }));
+    const summons = Array.isArray((st as any).summons)
+      ? (st as any).summons.map((s: any) => ({
+          entityId: s.id ?? s.entityId,
+          name: s.n || s.name || '',
+          x: s.x,
+          y: s.y,
+          col: s.col !== undefined ? Number(s.col) : Number(s.y) - colOffset,
+          row: s.row !== undefined ? Number(s.row) : rowOffset - Number(s.x),
+          dn: s.dn,
+          facing: DIR_MAP[s.dn] ?? s.facing ?? null,
+        }))
+      : undefined;
     const bench = (st.bench || []).map((u: any) => {
       const slotNum = benchReverse ? 9 - Number(u.slot) : Number(u.slot);
-      return { ...enrichUnit(u), slot: slotNum, rawSlot: u.slot };
+      return {
+        ...enrichUnit(u),
+        slot: slotNum,
+        rawSlot: u.slot,
+        ...(u.isSummon || u.is_summon || u.f === 3 || u.kind === 'summon' ? { isSummon: true } : {}),
+      };
     });
+    const isBeqElite = (e: any): boolean => {
+      if (typeof e?.elite === 'boolean') return e.elite;
+      if (typeof e?.golden === 'boolean') return e.golden;
+      if (typeof e?.isGolden === 'boolean') return e.isGolden;
+      if (e?.star === 'b' || e?.star === 'B' || e?.star === 2) return true;
+      if (e?.star === 'a' || e?.star === 'A' || e?.star === 1) return false;
+      const chessNum = Number(e?.c);
+      const dataAny = this.data as any;
+      const rawKey: string =
+        (Number.isFinite(chessNum) && (
+          dataAny?.itemIds?.get?.(chessNum) ||
+          dataAny?.chessIds?.get?.(chessNum) ||
+          this.data?.charIds?.get?.(chessNum)
+        )) ||
+        (typeof e?.chessId === 'string' ? e.chessId : '') ||
+        (typeof e?.key === 'string' ? e.key : '') ||
+        (typeof e?.c === 'string' ? e.c : '');
+      if (!rawKey) return false;
+      return Boolean(
+        this.data?.upgradeOf?.has?.(rawKey) ||
+        dataAny?.upgraded?.has?.(rawKey) ||
+        rawKey.endsWith('_b')
+      );
+    };
     const beq = (st.beq || []).map((e: any) => ({
       entityId: e.id,
       name: e.full || e.n,
       shortName: e.n,
       chess: e.c,
+      elite: isBeqElite(e),
       slot: Number(e.slot) + eqOff,
       rawSlot: e.slot,
     }));
@@ -335,8 +378,10 @@ export class SessionTracker {
       picked: st.picked ?? null,
       shop,
       board,
+      ...(summons !== undefined ? { summons } : {}),
       bench,
       beq,
+      ...(typeof (st as any).deployCap === 'number' ? { deployCap: (st as any).deployCap } : {}),
       covenants,
       command: st.command,
       commandChoices: st.commandChoices || [],

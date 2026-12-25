@@ -1061,7 +1061,7 @@ def test_mid_round_attach_354_and_328_set_is_rest_phase_true() -> None:
     assert len(ev354) == 1 and ev354[0][0] == "action_ack"
     assert ev354[0][1]["is_rest_phase"] is True
     assert ev354[0][1]["is_battle"] is False
-    assert ev354[0][1]["shop_expanded"] is True
+    assert "shop_expanded" not in ev354[0][1]
     state.apply_event(PacketEvent(seq=1, ts=1.0, kind=ev354[0][0], payload=ev354[0][1]))
     assert state.is_rest_phase is True
     assert state.round_num == 1

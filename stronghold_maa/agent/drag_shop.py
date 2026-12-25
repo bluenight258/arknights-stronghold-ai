@@ -55,6 +55,10 @@ class OcrDragShop:
         free_cards = before and vis._has_free_pick_prices(image)
         if free_cards and not self.promo:
             raise AutoInputStopped("出现免费选择，取消原拖动，重新识别奖励")
+        if (before and ready and self.turn in (14, 15, "?")
+                and getattr(self.owner, "_play_mode", None) == "coop"
+                and hasattr(vis.geo, "confirm_boss_rest_camera")):
+            vis.geo.confirm_boss_rest_camera(image, shop_expanded=expanded)
         if not verify and ready:
             return expanded
         with vis.same_frame_ocr(self.context, image):

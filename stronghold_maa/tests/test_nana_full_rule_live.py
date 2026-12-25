@@ -263,7 +263,7 @@ class TestNanaFullRuleDesktopIntegration(unittest.TestCase):
         nana_cases = [
             c for c in brain_cases
             if c.get("pipeline_override", {}).get("Stronghold_ExecuteRestTurn", {})
-            .get("custom_action_param", {}).get("brain") == "nana"
+            .get("attach", {}).get("brain") == "nana"
         ]
         self.assertEqual(len(nana_cases), 1)
 

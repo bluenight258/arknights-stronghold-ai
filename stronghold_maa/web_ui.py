@@ -22,9 +22,11 @@ import json
 import math
 import os
 import re
+import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import webbrowser
@@ -288,12 +290,16 @@ def _live_output_lines(proc: subprocess.Popen[bytes]) -> Iterator[str]:
         yield pending.decode("utf-8", "replace")
 
 
+_REAL_POPEN = subprocess.Popen
+
+
 class _WindowsJobGuard:
     """Windows 内核级 Job Object：只要 web_ui.py 退出或黑窗被叉掉，系统自动瞬间销毁所有关联子进程，彻底杜绝僵尸残留！"""
 
     def __init__(self) -> None:
         self._job: int | None = None
         self._k32: Any = None
+        self._lock = threading.Lock()
         if os.name != "nt":
             return
         try:
@@ -367,14 +373,30 @@ class _WindowsJobGuard:
             self._job = None
 
     def bind(self, proc: subprocess.Popen[Any]) -> None:
-        if self._job is None or self._k32 is None or os.name != "nt":
+        if os.name != "nt":
             return
-        try:
-            handle = getattr(proc, "_handle", None)
-            if handle:
-                self._k32.AssignProcessToJobObject(wintypes.HANDLE(self._job), wintypes.HANDLE(int(handle)))
-        except Exception:
-            pass
+        if not isinstance(proc, _REAL_POPEN):
+            return
+        with self._lock:
+            if self._job is None or self._k32 is None:
+                return
+            try:
+                handle = getattr(proc, "_handle", None)
+                if isinstance(handle, int) and not isinstance(handle, bool) and int(handle) > 0:
+                    self._k32.AssignProcessToJobObject(wintypes.HANDLE(self._job), wintypes.HANDLE(int(handle)))
+            except Exception:
+                pass
+
+    def close(self) -> None:
+        with self._lock:
+            job = self._job
+            self._job = None
+            k32 = self._k32
+        if job is not None and k32 is not None and os.name == "nt":
+            try:
+                k32.CloseHandle(wintypes.HANDLE(job))
+            except Exception:
+                pass
 
 _ROOT = Path(__file__).resolve().parent
 _RELEASE_HINT = "项目发布页 https://github.com/bluenight258/arknights-stronghold-ai/releases"
@@ -622,9 +644,13 @@ class StrongholdWebController:
         self.model_path = self.root_dir / "models" / "best.onnx"
 
         self._lock = threading.RLock()
+        self._start_lock = threading.Lock()
+        self._shadow_lock = threading.RLock()
+        self._debug_io_lock = threading.RLock()
         self._tap_lock = threading.Lock()
         self._tap_controller: Any = None
         self._tap_controller_sig: tuple[str, str, str] | None = None
+        self._pause_before_ready_set_in_session: bool = False
         self._catalog = GameCatalog.load(self.data_dir)
         self._preset_store = PresetStoreReader(self.presets_file)
         self._roi_store = RoiConfigReader(self.roi_file)
@@ -647,6 +673,8 @@ class StrongholdWebController:
         self._cache_mb: float = 0.0
         self._cache_scan_ts: float = 0.0
         self._job_guard = _WindowsJobGuard()
+        self._task_job_guard: _WindowsJobGuard | None = None
+        self._task_stop_file: Path | None = None
         self._proc: subprocess.Popen[bytes] | None = None
         self._log_reader: threading.Thread | None = None
         self._overlay_proc: subprocess.Popen[bytes] | None = None
@@ -757,6 +785,8 @@ class StrongholdWebController:
             ):
                 if key in patch:
                     st[key] = bool(patch[key])
+            if "pause_before_ready" in patch:
+                self._pause_before_ready_set_in_session = True
             if "battle_sim_level" in patch:
                 st["battle_sim_level"] = normalize_battle_sim_level(patch["battle_sim_level"])
             if "board_verify_mode" in patch:
@@ -2248,7 +2278,7 @@ class StrongholdWebController:
 
     def clean_cache(self, *, clear_all: bool = True) -> tuple[bool, str, dict[str, Any]]:
         """清理调试日志、诊断截图与编译缓存（保留 manual_control.json），并刷新体积统计。"""
-        with self._lock:
+        with self._debug_io_lock:
             stats = cleanup_debug_cache(
                 self.debug_dir,
                 clear_all=clear_all,
@@ -2339,7 +2369,7 @@ class StrongholdWebController:
         """清空上次残留的 AI 记忆快照与手动覆盖文件（保留预设阵容与用户偏好开关）。"""
         removed: list[str] = []
         failed: list[str] = []
-        with self._lock:
+        with self._shadow_lock, self._debug_io_lock, self._lock:
             for label, fpath in (("ai_memory_state.json", self.ai_state_file), ("memory_override.json", self.override_file)):
                 if fpath.is_file():
                     try:
@@ -2425,13 +2455,82 @@ class StrongholdWebController:
             payload["ld_touch"] = ld_touch
         return self.start_task(payload)
 
-    def start_task(self, payload: dict[str, Any]) -> tuple[bool, str]:
-        with self._lock:
-            if self._proc is not None and self._proc.poll() is None:
-                return False, "已有实机任务正在运行，请先点击「紧急停止」再启动新任务。"
+    def _create_task_job_guard(self) -> _WindowsJobGuard:
+        """为每次实机任务分配独立的 per-task Windows Job Object（带 KILL_ON_JOB_CLOSE）。"""
+        return _WindowsJobGuard()
 
-            if self._log_reader is not None and self._log_reader.is_alive():
-                return False, "上一任务正在收尾，请稍后再试。"
+    @staticmethod
+    def _close_task_job_guard(guard: _WindowsJobGuard | None) -> None:
+        if guard is not None:
+            try:
+                guard.close()
+            except Exception:
+                pass
+
+    @staticmethod
+    def _signal_node_sidecar_stop(
+        *,
+        started_at: float | None = None,
+        wait_timeout: float = 0.8,
+        base_dir: Path | None = None,
+    ) -> bool:
+        """向本任务创建的 Node.js sidecar 抓包会话目录写入 live.stop，促使其优雅停机并释放 ETW/ak-cap.exe。"""
+        root = base_dir if base_dir is not None else (Path(tempfile.gettempdir()) / "stronghold-packet")
+        if not root.is_dir():
+            return False
+        signaled_dirs: list[Path] = []
+        cutoff = (float(started_at) - 2.0) if started_at is not None else None
+        try:
+            entries = list(root.iterdir())
+        except OSError:
+            return False
+        for sdir in entries:
+            try:
+                if sdir.is_symlink() or not sdir.is_dir() or not sdir.name.startswith("s_"):
+                    continue
+                status_file = sdir / "live-status.json"
+                if not status_file.is_file() or status_file.is_symlink():
+                    continue
+                st_stat = status_file.stat()
+                if cutoff is not None and st_stat.st_mtime < cutoff:
+                    continue
+                raw = json.loads(status_file.read_text(encoding="utf-8"))
+                if not isinstance(raw, dict) or str(raw.get("status") or "").lower() != "running":
+                    continue
+                stop_file = sdir / "live.stop"
+                if stop_file.is_symlink():
+                    continue
+                stop_file.write_text("stop\n", encoding="utf-8")
+                signaled_dirs.append(sdir)
+            except Exception:
+                continue
+        if not signaled_dirs:
+            return False
+        deadline = time.monotonic() + max(0.0, float(wait_timeout))
+        while time.monotonic() < deadline:
+            still_running = False
+            for sdir in signaled_dirs:
+                try:
+                    status_file = sdir / "live-status.json"
+                    if status_file.is_file():
+                        raw = json.loads(status_file.read_text(encoding="utf-8"))
+                        if isinstance(raw, dict) and str(raw.get("status") or "").lower() == "running":
+                            still_running = True
+                            break
+                except Exception:
+                    continue
+            if not still_running:
+                break
+            time.sleep(0.05)
+        return True
+
+    def start_task(self, payload: dict[str, Any]) -> tuple[bool, str]:
+        with self._start_lock:
+            with self._lock:
+                if self._proc is not None and self._proc.poll() is None:
+                    return False, "已有实机任务正在运行，请先点击「紧急停止」再启动新任务。"
+                if self._log_reader is not None and self._log_reader.is_alive():
+                    return False, "上一任务正在收尾，请稍后再试。"
             if live_task_running(self.debug_dir):
                 return False, "另一个实机任务正在运行，已保留其对局和暂停状态。"
 
@@ -2554,6 +2653,8 @@ class StrongholdWebController:
             auto_next = bool(payload.get("auto_next", True))
             farm_badges = mode == "auto" and payload.get("farm_badges") is True
             reset_memory = bool(payload.get("reset_memory", True))
+            has_explicit_pbr = "pause_before_ready" in payload and payload.get("pause_before_ready") is not None
+            explicit_pbr_val = bool(payload.get("pause_before_ready")) if has_explicit_pbr else False
             raw_scale = payload.get("ui_scale", 1.0)
             if isinstance(raw_scale, bool):
                 ui_scale = 1.0
@@ -2632,85 +2733,121 @@ class StrongholdWebController:
 
             if reset_memory:
                 self.reset_session_memory(reason="启动任务自动重置", log_if_empty=False)
-            cleanup_debug_cache(self.debug_dir)
-            self._get_debug_cache_mb(force=True)
+            with self._debug_io_lock:
+                cleanup_debug_cache(self.debug_dir)
+                self._get_debug_cache_mb(force=True)
             env = os.environ.copy()
             env["PYTHONUTF8"] = "1"
             env["PYTHONUNBUFFERED"] = "1"
+            stop_file = self.debug_dir / f"task_stop_{os.getpid()}_{time.time_ns()}.flag"
+            env["STRONGHOLD_STOP_FILE"] = str(stop_file)
             creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            # 子进程开始读指令前完成初始化，避免覆盖启动后立刻送达的暂停。
-            try:
-                with control_lock(self.control_file):
-                    mc_reset = self.get_manual_control()
-                    mc_reset.update(paused=False, pending_commands=[])
-                    if mode == "auto":
-                        mc_reset["pause_before_ready"] = False
-                    self._write_manual_control(mc_reset)
-            except OSError as exc:
-                return False, f"初始化手动控制失败：{exc}"
-            # 与 agent 的快照 ts 使用相同的毫秒精度。
-            started_at = round(time.time(), 3)
-            self._proc = subprocess.Popen(
-                cmd,
-                cwd=str(self.root_dir),
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                # 使用原始二进制管道，避免按行读取时因半行或未关闭的写端永久阻塞。
-                bufsize=0,
-                env=env,
-                creationflags=creationflags,
-            )
-            self._job_guard.bind(self._proc)
-            self._task_started_at = started_at
-            self._status = "running"
-            self._current_cfg = {
-                "mode": mode,
-                "perception_mode": perception_mode,
-                "packet_source": packet_source,
-                "device": device,
-                "brain": brain,
-                **({"decision_mode": selected_mode} if selectable else {}),
-                "model_path": model_sel,
-                "focus_faction": focus_faction,
-                "prefer_hotkeys": prefer_hotkeys,
-                "auto_next": auto_next,
-                "farm_badges": farm_badges,
-                "reset_memory": reset_memory,
-                "ui_scale": ui_scale,
-                "packet_engine": packet_engine,
-                "play_mode": play_mode,
-                "strategy_id": strategy_id,
-                "lock_strategy": lock_strategy,
-                "strategy_fallbacks": list(strategy_fallbacks) if play_mode == PLAY_MODE_COOP else [],
-                "map_id": map_id,
-                "avoid_covenants": avoid_list,
-                "effective_avoid_covenants": effective_avoid,
-            }
-            self._live_metrics["steps"] = 0
-            self._live_metrics["self_check"] = None
-            if mode == "check":
-                self._live_metrics.update(round="-", money="-", level="-")
-            self._live_metrics["last_action"] = f"已启动 ({mode})"
-            proc = self._proc
+            stale_pbr_reset = False
+            effective_pbr = False
+            with self._lock:
+                if self._proc is not None and self._proc.poll() is None:
+                    return False, "已有实机任务正在运行，请先点击「紧急停止」再启动新任务。"
+                if self._log_reader is not None and self._log_reader.is_alive():
+                    return False, "上一任务正在收尾，请稍后再试。"
+                if live_task_running(self.debug_dir):
+                    return False, "另一个实机任务正在运行，已保留其对局和暂停状态。"
+                # 子进程开始读指令前完成初始化，避免覆盖启动后立刻送达的暂停。
+                try:
+                    with control_lock(self.control_file):
+                        mc_reset = self.get_manual_control()
+                        prev_pbr = bool(mc_reset.get("pause_before_ready", False))
+                        mc_reset.update(paused=False, pending_commands=[])
+                        if has_explicit_pbr:
+                            mc_reset["pause_before_ready"] = explicit_pbr_val
+                            self._pause_before_ready_set_in_session = True
+                        elif mode == "auto" and not self._pause_before_ready_set_in_session:
+                            if prev_pbr:
+                                stale_pbr_reset = True
+                            mc_reset["pause_before_ready"] = False
+                        effective_pbr = bool(mc_reset.get("pause_before_ready", False))
+                        self._write_manual_control(mc_reset)
+                except OSError as exc:
+                    return False, f"初始化手动控制失败：{exc}"
+                # 与 agent 的快照 ts 使用相同的毫秒精度。
+                started_at = round(time.time(), 3)
+                self._proc = subprocess.Popen(
+                    cmd,
+                    cwd=str(self.root_dir),
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    # 使用原始二进制管道，避免按行读取时因半行或未关闭的写端永久阻塞。
+                    bufsize=0,
+                    env=env,
+                    creationflags=creationflags,
+                )
+                prev_task_job = self._task_job_guard
+                prev_stop_file = self._task_stop_file
+                task_job = self._create_task_job_guard()
+                task_job.bind(self._proc)
+                self._task_job_guard = task_job
+                self._task_stop_file = stop_file
+                self._task_started_at = started_at
+                self._status = "running"
+                self._current_cfg = {
+                    "mode": mode,
+                    "perception_mode": perception_mode,
+                    "packet_source": packet_source,
+                    "device": device,
+                    "adb_address": adb_address,
+                    "ld_touch": ld_touch,
+                    "brain": brain,
+                    **({"decision_mode": selected_mode} if selectable else {}),
+                    "model_path": model_sel,
+                    "focus_faction": focus_faction,
+                    "prefer_hotkeys": prefer_hotkeys,
+                    "auto_next": auto_next,
+                    "farm_badges": farm_badges,
+                    "pause_before_ready": effective_pbr,
+                    "reset_memory": reset_memory,
+                    "ui_scale": ui_scale,
+                    "packet_engine": packet_engine,
+                    "play_mode": play_mode,
+                    "strategy_id": strategy_id,
+                    "lock_strategy": lock_strategy,
+                    "strategy_fallbacks": list(strategy_fallbacks) if play_mode == PLAY_MODE_COOP else [],
+                    "map_id": map_id,
+                    "avoid_covenants": avoid_list,
+                    "effective_avoid_covenants": effective_avoid,
+                }
+                self._live_metrics["steps"] = 0
+                self._live_metrics["self_check"] = None
+                if mode == "check":
+                    self._live_metrics.update(round="-", money="-", level="-")
+                self._live_metrics["last_action"] = f"已启动 ({mode})"
+                proc = self._proc
 
-            if brain in RULE_BRAIN_MODES:
-                engine_label = ASTRA_LABEL if brain == "astra" else (NANA_LABEL if brain == "nana" else "纯规则专家引擎")
-                model_label = f"{engine_label}({'专精·' + focus_faction if focus_faction else '通才自动选阵'})"
-            else:
-                model_label = self._model_display_label(model_sel)
-            if selectable:
-                model_label = f"{model_label} · {DECISION_LABELS[selected_mode]}"
-            self.append_log(
-                "info",
-                f"🚀 启动实机任务：mode={mode} | device={device} | AI={model_label}({model_sel}) | 避开阵营={avoid_list or '无'}",
-            )
-            if proc.poll() is not None:
-                # 已退出的短任务同步排空日志，避免后台线程晚于下一次启动/目录回收。
-                self._pump_process_output(proc)
-            else:
-                self._log_reader = threading.Thread(target=self._pump_process_output, args=(proc,), daemon=True)
-                self._log_reader.start()
+                if brain in RULE_BRAIN_MODES:
+                    engine_label = ASTRA_LABEL if brain == "astra" else (NANA_LABEL if brain == "nana" else "纯规则专家引擎")
+                    model_label = f"{engine_label}({'专精·' + focus_faction if focus_faction else '通才自动选阵'})"
+                else:
+                    model_label = self._model_display_label(model_sel)
+                if selectable:
+                    model_label = f"{model_label} · {DECISION_LABELS[selected_mode]}"
+                if stale_pbr_reset:
+                    self.append_log("info", "ℹ️ 已自动复位上次会话残留的「每回合摆完暂停」开关，如需开启请在人工接管中勾选。")
+                self.append_log(
+                    "info",
+                    f"🚀 启动实机任务：mode={mode} | device={device} | AI={model_label}({model_sel}) | 避开阵营={avoid_list or '无'}",
+                )
+                if proc.poll() is not None:
+                    # 已退出的短任务同步排空日志，避免后台线程晚于下一次启动/目录回收。
+                    self._pump_process_output(proc)
+                else:
+                    self._log_reader = threading.Thread(target=self._pump_process_output, args=(proc,), daemon=True)
+                    self._log_reader.start()
+            if prev_task_job is not None:
+                self._close_task_job_guard(prev_task_job)
+            if prev_stop_file is not None:
+                try:
+                    prev_stop_file.unlink(missing_ok=True)
+                except OSError:
+                    pass
         return True, "任务已启动"
 
     @staticmethod
@@ -2761,28 +2898,58 @@ class StrongholdWebController:
                 signal_active_live_capture_stop(debug_dir=self.debug_dir, wait_timeout=0.5)
             except Exception:
                 pass
-            with self._lock:
-                try:
-                    self.append_log("system", f"⏹️ 实机任务已退出（退出码={code}）。")
+            task_job: _WindowsJobGuard | None = None
+            stop_file: Path | None = None
+            self.append_log("system", f"⏹️ 实机任务已退出（退出码={code}）。")
+            try:
+                with self._debug_io_lock:
                     cleanup_debug_cache(self.debug_dir)
                     self._get_debug_cache_mb(force=True)
-                except OSError as exc:
-                    self.append_log("warn", f"实机收尾清理失败：{exc}")
-                finally:
-                    if self._proc is proc:
-                        self._proc = None
-                        self._log_reader = None
-                        self._status = "idle"
+            except OSError as exc:
+                self.append_log("warn", f"实机收尾清理失败：{exc}")
+            with self._lock:
+                if self._proc is proc:
+                    self._proc = None
+                    self._log_reader = None
+                    self._status = "idle"
+                    task_job = self._task_job_guard
+                    self._task_job_guard = None
+                    stop_file = self._task_stop_file
+                    self._task_stop_file = None
+            self._close_task_job_guard(task_job)
+            if stop_file is not None:
+                try:
+                    stop_file.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     def stop_task(self) -> tuple[bool, str]:
+        task_job: _WindowsJobGuard | None = None
+        stop_file: Path | None = None
+        packet_engine = "native"
+        started_at: float | None = None
         with self._lock:
             proc = self._proc
             if proc is None:
                 self._status = "idle"
+                task_job = self._task_job_guard
+                self._task_job_guard = None
+                stop_file = self._task_stop_file
+                self._task_stop_file = None
             else:
                 reader = self._log_reader
+                task_job = self._task_job_guard
+                stop_file = self._task_stop_file
+                packet_engine = str(self._current_cfg.get("packet_engine") or "native")
+                started_at = self._task_started_at
                 self._status = "stopping"
         if proc is None:
+            self._close_task_job_guard(task_job)
+            if stop_file is not None:
+                try:
+                    stop_file.unlink(missing_ok=True)
+                except OSError:
+                    pass
             try:
                 if not live_task_running(self.debug_dir):
                     from agent.packet_capture import signal_active_live_capture_stop
@@ -2799,8 +2966,26 @@ class StrongholdWebController:
                 self.append_log("info", "📡 已向原生抓包器下发停止信号（live.stop），确保安全释放抓包会话。")
         except Exception:
             pass
+        if packet_engine == "node":
+            try:
+                if self._signal_node_sidecar_stop(started_at=started_at, wait_timeout=0.8):
+                    self.append_log("info", "📡 已向 Node.js 抓包会话下发停止信号（live.stop）。")
+            except Exception:
+                pass
         try:
-            # Popen 持有原进程句柄，避免根据可复用的 PID 终止无关进程。
+            # 通过跨 CREATE_NO_WINDOW 生效的每任务停止标记文件通知 run_live.py 优雅退出（执行 tasker.post_stop 与 finally 清理）。
+            if proc.poll() is None and stop_file is not None:
+                try:
+                    stop_file.parent.mkdir(parents=True, exist_ok=True)
+                    stop_file.write_text("stop\n", encoding="utf-8")
+                except OSError:
+                    pass
+                if isinstance(proc, _REAL_POPEN):
+                    try:
+                        proc.wait(timeout=2.5)
+                    except subprocess.TimeoutExpired:
+                        pass
+            # 超时未退出时再回退 terminate / kill（Popen 持有原句柄，避免误杀复用 PID）。
             if proc.poll() is None:
                 proc.terminate()
                 try:
@@ -2816,6 +3001,18 @@ class StrongholdWebController:
                 msg = f"停止进程失败，任务仍在运行，请重试：{exc}"
                 self.append_log("error", msg)
                 return False, msg
+        # 子进程已退场：关闭本任务独立 Job Object，原子回收整棵任务进程树（不影响悬浮窗等常驻进程）。
+        with self._lock:
+            if self._task_job_guard is task_job:
+                self._task_job_guard = None
+            if self._task_stop_file is stop_file:
+                self._task_stop_file = None
+        self._close_task_job_guard(task_job)
+        if stop_file is not None:
+            try:
+                stop_file.unlink(missing_ok=True)
+            except OSError:
+                pass
         # 读线程在写退出日志时也需要 _lock，必须在锁外等待。
         if reader is not None and reader is not threading.current_thread():
             reader.join(timeout=3.0)
@@ -3549,13 +3746,129 @@ class StrongholdWebController:
         brain._override_round = prev_ovr_rnd
         brain._override_ocr_round = prev_ocr_rnd
 
+    def _prune_shadow_locks_from_disk(
+        self,
+        ctrl: StrongholdAgentController,
+        disk: dict[str, Any],
+    ) -> set[str]:
+        """依据更新的磁盘快照（override.locked_fields / override_active / 回合与对局跃迁）裁剪影子控制器旧锁。"""
+        brains: list[Any] = []
+        if ctrl._active_brain is not None:
+            brains.append(ctrl._active_brain)
+        for br in ctrl._brains.values():
+            if br not in brains:
+                brains.append(br)
+
+        cur_locks: set[str] = set(getattr(ctrl, "_override_locked_fields", ()) or ())
+        for br in brains:
+            cur_locks |= set(getattr(br, "_override_locked_fields", ()) or ())
+
+        match_d = disk.get("match") if isinstance(disk.get("match"), dict) else {}
+        ocr_d = disk.get("ocr") if isinstance(disk.get("ocr"), dict) else {}
+        shadow_d = disk.get("shadow") if isinstance(disk.get("shadow"), dict) else {}
+        override_d = disk.get("override") if isinstance(disk.get("override"), dict) else None
+
+        disk_matches = self._strict_int(match_d.get("matches_finished"))
+        prev_matches = int(getattr(ctrl, "_matches_finished", 0) or 0)
+        match_changed = disk_matches is not None and disk_matches > prev_matches
+
+        raw_disk_r = (
+            ocr_d.get("round")
+            if "round" in ocr_d and ocr_d.get("round") is not None
+            else (
+                ocr_d.get("round_num")
+                if "round_num" in ocr_d and ocr_d.get("round_num") is not None
+                else shadow_d.get("round")
+            )
+        )
+        disk_round = self._strict_int(raw_disk_r)
+        if disk_round is not None:
+            disk_round = max(1, min(15, disk_round))
+
+        round_transitioned = False
+        if disk_round is not None:
+            ovr_rnd = getattr(ctrl, "_override_round", None)
+            ovr_ocr_rnd = getattr(ctrl, "_override_ocr_round", None)
+            if ovr_rnd is not None:
+                if "round" not in cur_locks and disk_round != int(ovr_rnd):
+                    round_transitioned = True
+                elif "round" in cur_locks:
+                    unlock_ceil = max(int(ovr_rnd), int(ovr_ocr_rnd or 0))
+                    if disk_round > unlock_ceil:
+                        round_transitioned = True
+            prev_turn_r = getattr(ctrl, "_last_turn_round", None)
+            if prev_turn_r is not None and disk_round < int(prev_turn_r):
+                round_transitioned = True
+
+        match_scoped_locks = frozenset({
+            "map_id",
+            "strategy_id",
+            "deploy_cap",
+            "banned_core",
+            "banned_add",
+            "avoid_covenants",
+        })
+        removed: set[str] = set()
+        if cur_locks:
+            disk_locked_raw = (
+                override_d.get("locked_fields")
+                if override_d is not None and isinstance(override_d.get("locked_fields"), (list, tuple, set))
+                else (
+                    shadow_d.get("locked_fields")
+                    if isinstance(shadow_d.get("locked_fields"), (list, tuple, set))
+                    else None
+                )
+            )
+            if disk_locked_raw is not None:
+                disk_locked = {
+                    self._UNLOCK_FIELD_ALIASES.get(str(item).strip(), str(item).strip())
+                    for item in disk_locked_raw
+                    if str(item).strip()
+                }
+                removed = cur_locks - disk_locked
+            elif shadow_d.get("override_active") is False or match_changed:
+                removed = set(cur_locks)
+            elif shadow_d.get("override_active") is True and round_transitioned:
+                removed = cur_locks - match_scoped_locks
+
+        if removed:
+            ctrl._override_locked_fields.difference_update(removed)
+            if not ctrl._override_locked_fields:
+                ctrl._override_round = None
+                ctrl._override_ocr_round = None
+            pending_ovr = getattr(ctrl, "_pending_brain_override", None)
+            if isinstance(pending_ovr, dict):
+                drop_keys = set(removed)
+                if "round" in removed:
+                    drop_keys.add("round_num")
+                if "layers" in removed:
+                    drop_keys.add("layers_replace")
+                if "shop" in removed:
+                    drop_keys.add("shop_replace")
+                for dk in drop_keys:
+                    pending_ovr.pop(dk, None)
+                if not pending_ovr:
+                    ctrl._pending_brain_override = None
+            for br in brains:
+                br_locks = getattr(br, "_override_locked_fields", None)
+                if isinstance(br_locks, set):
+                    br_locks.difference_update(removed)
+                    if not br_locks:
+                        br._override_round = None
+                        br._override_ocr_round = None
+
+        if disk_matches is not None and disk_matches >= prev_matches:
+            ctrl._matches_finished = disk_matches
+        return removed
+
     def _hydrate_shadow_from_disk_if_newer(
         self,
         ctrl: StrongholdAgentController,
         *,
         effective_locked: set[str] | frozenset[str] | None = None,
+        patch: dict[str, Any] | None = None,
     ) -> None:
-        """若磁盘 ai_memory_state.json 由外部更新过，先同步基线未锁定记忆再叠加本次局部 patch。"""
+        """若磁盘 ai_memory_state.json 由外部更新过，先同步裁剪旧锁，再水合基线未锁定记忆。"""
         if not self.ai_state_file.is_file():
             return
         try:
@@ -3573,7 +3886,13 @@ class StrongholdWebController:
         if not isinstance(disk, dict):
             return
 
-        locked = set(ctrl._override_locked_fields) if effective_locked is None else set(effective_locked)
+        pruned = self._prune_shadow_locks_from_disk(ctrl, disk)
+        if patch is not None:
+            locked = self._compute_effective_locked(ctrl, patch)
+        elif effective_locked is not None:
+            locked = set(effective_locked) - pruned
+        else:
+            locked = set(ctrl._override_locked_fields)
         match_d = disk.get("match") if isinstance(disk.get("match"), dict) else {}
         ocr_d = disk.get("ocr") if isinstance(disk.get("ocr"), dict) else {}
         shadow_d = disk.get("shadow") if isinstance(disk.get("shadow"), dict) else {}
@@ -4173,36 +4492,39 @@ class StrongholdWebController:
             if sec in to_write and isinstance(to_write[sec], dict) and not to_write[sec]:
                 to_write.pop(sec, None)
 
-        tmp = self.override_file.with_name(
-            f"{self.override_file.stem}.tmp.{os.getpid()}.{threading.get_ident()}.json"
-        )
-        try:
-            tmp.write_text(json.dumps(to_write, ensure_ascii=False, indent=2), encoding="utf-8")
-            for attempt in range(3):
-                try:
-                    os.replace(str(tmp), str(self.override_file))
-                    break
-                except PermissionError:
-                    if attempt < 2:
-                        time.sleep(0.02)
-                    else:
-                        raise
-        finally:
-            if tmp.is_file():
-                try:
-                    tmp.unlink(missing_ok=True)
-                except Exception:
-                    pass
+        with self._debug_io_lock:
+            tmp = self.override_file.with_name(
+                f"{self.override_file.stem}.tmp.{os.getpid()}.{threading.get_ident()}.json"
+            )
+            try:
+                tmp.write_text(json.dumps(to_write, ensure_ascii=False, indent=2), encoding="utf-8")
+                for attempt in range(3):
+                    try:
+                        os.replace(str(tmp), str(self.override_file))
+                        break
+                    except PermissionError:
+                        if attempt < 2:
+                            time.sleep(0.02)
+                        else:
+                            raise
+            finally:
+                if tmp.is_file():
+                    try:
+                        tmp.unlink(missing_ok=True)
+                    except Exception:
+                        pass
 
     def _resolve_predict_brain(self, ctrl: StrongholdAgentController, selection: Any = None) -> Any:
         ctrl._preset_path = self.presets_file
         # 待机重算读取当前下拉框。实机任务仍使用启动时的配置，不能被界面临时切换。
-        cfg = self._current_cfg
+        with self._lock:
+            cfg = dict(self._current_cfg)
+            is_idle_shadow = self._attached_controller is None and (self._proc is None or self._proc.poll() is not None)
         if (isinstance(selection, dict)
                 and (selection.get("brain") in ("onnx", *RULE_BRAIN_MODES)
                      or str(selection.get("brain") or "").strip().lower() == ALPHAARK_MODEL_ID
                      or self._is_alphaark_model_intent(selection.get("model_path")))
-                and self._attached_controller is None and (self._proc is None or self._proc.poll() is not None)):
+                and is_idle_shadow):
             cfg = selection
         raw_cfg_brain = str(cfg.get("brain") or "").strip()
         cfg_mp = str(cfg.get("model_path") or "").strip()
@@ -4307,12 +4629,12 @@ class StrongholdWebController:
         if err is not None or patch is None:
             return False, int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": err or "参数校验失败"}
 
-        with self._lock:
+        with self._shadow_lock:
             self._canonicalize_unlock_patch(patch)
             ctrl = self._get_or_create_shadow_controller()
-            effective_locked = self._compute_effective_locked(ctrl, patch)
             if self._attached_controller is None:
-                self._hydrate_shadow_from_disk_if_newer(ctrl, effective_locked=effective_locked)
+                self._hydrate_shadow_from_disk_if_newer(ctrl, patch=patch)
+            effective_locked = self._compute_effective_locked(ctrl, patch)
 
             brain = None
             if trigger_predict:
@@ -4399,11 +4721,13 @@ class StrongholdWebController:
                         brain._override_ocr_round = None
 
             # 参数和模型均通过校验后再写入。重算配置错误时保留之前的纠正内容。
-            self._write_memory_override_atomic(patch)
-            res = ctrl.apply_memory_override(patch)
-            snap = res.get("ai_memory") or ctrl.build_ai_memory_snapshot(phase="手动记忆覆盖")
+            with self._debug_io_lock:
+                self._write_memory_override_atomic(patch)
+                res = ctrl.apply_memory_override(patch)
+                snap = res.get("ai_memory") or ctrl.build_ai_memory_snapshot(phase="手动记忆覆盖")
 
             predicted_action: dict[str, Any] | None = None
+            last_action_msg: str | None = None
             if trigger_predict and brain is not None and getattr(brain, "is_alphaark", False) is True:
                 from agent.alphaark_runtime import AlphaArkError
                 try:
@@ -4412,7 +4736,7 @@ class StrongholdWebController:
                 except AlphaArkError as exc:
                     predicted_action = dict(action="—", confidence=0, engine="AlphaArk", logit=None,
                                             desc=f"已保存纠正，重算需要完整休整画面。{exc}")
-                self._live_metrics["last_action"] = predicted_action["desc"]
+                last_action_msg = predicted_action["desc"]
             elif trigger_predict and brain is not None:
                 try:
                     act, conf = brain.predict_action()
@@ -4431,33 +4755,41 @@ class StrongholdWebController:
                     "engine": getattr(brain, "active_engine_name", "rule"),
                     "is_v7": bool(getattr(brain, "is_v7_tile_model", False)),
                 }
-                self._live_metrics["last_action"] = f"手动纠偏重算: {predicted_action['desc']}"
+                last_action_msg = f"手动纠偏重算: {predicted_action['desc']}"
 
-            ocr_s = snap.get("ocr") or {}
-            if ocr_s.get("round") is not None:
-                self._live_metrics["round"] = "?" if ocr_s.get("is_question_round") else str(ocr_s["round"])
-            if ocr_s.get("money") is not None:
-                self._live_metrics["money"] = str(ocr_s["money"])
-            if ocr_s.get("level") is not None:
-                self._live_metrics["level"] = str(ocr_s["level"])
-
+            st_ns_new: int | None = None
+            st_sz_new: int | None = None
             if self.ai_state_file.is_file():
                 try:
                     st_stat = self.ai_state_file.stat()
-                    st_ns = int(st_stat.st_mtime_ns)
-                    self._ai_state_mtime_ns = st_ns
-                    self._shadow_last_written_mtime_ns = st_ns
-                    self._shadow_last_written_size = int(st_stat.st_size)
+                    st_ns_new = int(st_stat.st_mtime_ns)
+                    st_sz_new = int(st_stat.st_size)
                 except OSError:
                     pass
-            self._ai_state_cache = snap
-            if isinstance(self._current_cfg, dict):
-                if "map_id" in (patch.get("match") or {}) or "map_id" in patch:
-                    new_mid = str((patch.get("match") or {}).get("map_id") or patch.get("map_id") or "").strip()
-                    if new_mid:
-                        self._current_cfg["map_id"] = new_mid
-                elif "map_id" not in (res.get("locked_fields") or []) and (patch.get("unlock") or patch.get("clear_override")):
-                    self._current_cfg["map_id"] = ""
+            if st_ns_new is not None and st_sz_new is not None:
+                self._shadow_last_written_mtime_ns = st_ns_new
+                self._shadow_last_written_size = st_sz_new
+
+            with self._lock:
+                if last_action_msg is not None:
+                    self._live_metrics["last_action"] = last_action_msg
+                ocr_s = snap.get("ocr") or {}
+                if ocr_s.get("round") is not None:
+                    self._live_metrics["round"] = "?" if ocr_s.get("is_question_round") else str(ocr_s["round"])
+                if ocr_s.get("money") is not None:
+                    self._live_metrics["money"] = str(ocr_s["money"])
+                if ocr_s.get("level") is not None:
+                    self._live_metrics["level"] = str(ocr_s["level"])
+                if st_ns_new is not None:
+                    self._ai_state_mtime_ns = st_ns_new
+                self._ai_state_cache = snap
+                if isinstance(self._current_cfg, dict):
+                    if "map_id" in (patch.get("match") or {}) or "map_id" in patch:
+                        new_mid = str((patch.get("match") or {}).get("map_id") or patch.get("map_id") or "").strip()
+                        if new_mid:
+                            self._current_cfg["map_id"] = new_mid
+                    elif "map_id" not in (res.get("locked_fields") or []) and (patch.get("unlock") or patch.get("clear_override")):
+                        self._current_cfg["map_id"] = ""
 
         self.append_log(
             "ok",
@@ -4712,7 +5044,8 @@ class StrongholdWebController:
 
     def get_overlay_state(self) -> dict[str, Any]:
         snap = self.get_ai_memory_state()
-        cfg_pm = str(self._current_cfg.get("perception_mode") or "ocr")
+        with self._lock:
+            cfg_pm = str(self._current_cfg.get("perception_mode") or "ocr")
         ov_cfg = self.get_overlay_config()
         if not isinstance(snap, dict):
             return {

@@ -323,8 +323,11 @@ class TestOverlayWindow(unittest.TestCase):
         win.set_overlay_state({"map_id": "m05", "round": 14, "board_mirrored": True,
                                "shop_expanded": True, "bench_shifted_right": True})
         self.assertTrue(win._apply_view_layout(1280, 720))
-        for key in ("board", "equip"):
-            self.assertGreater(point(key)[0], normal[key][0])
+        self.assertGreater(point("board")[0], normal["board"][0])
+        self.assertLess(point("equip")[0], normal["equip"][0])
+        e0 = proj.resolve_source_point("equip", 0, (1, 2), 1280, 720, shop_expanded=True)
+        e4 = proj.resolve_source_point("equip", 4, (1, 2), 1280, 720, shop_expanded=True)
+        self.assertLess(e0[0], e4[0])
         for key in ("shop", "bench"):
             self.assertEqual(point(key), normal[key])
         win.set_overlay_state({"round": 15, "map_id": "m05", "bench_shifted_right": True, "shop_expanded": True})

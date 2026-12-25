@@ -633,10 +633,39 @@ impl Engine {
             }
             _ => return Err("unknown phase".into()),
         };
-        if phase == "econ" && flag(&q["no_link"]) {
+        let econ_no_link =
+            flag(&q["no_link"]) || std::env::var("ECON_NO_LINK").as_deref() == Ok("1");
+        if phase == "econ" && econ_no_link {
             let filtered: Vec<_> = cands
                 .iter()
                 .filter(|c| !matches!(c.act, Act::Link(_, _)))
+                .cloned()
+                .collect();
+            if !filtered.is_empty() {
+                cands = filtered;
+            }
+        }
+        if phase == "econ" {
+            let filtered: Vec<_> = cands
+                .iter()
+                .filter(|c| match c.act {
+                    Act::Buy(slot) => g
+                        .shop
+                        .slots
+                        .get(slot)
+                        .and_then(|s| s.as_ref())
+                        .map(|card| {
+                            !(card.kind == Kind::Item
+                                && sh
+                                    .d
+                                    .items
+                                    .get(card.id as usize)
+                                    .map(|it| it.name == "投机骰子")
+                                    .unwrap_or(false))
+                        })
+                        .unwrap_or(true),
+                    _ => true,
+                })
                 .cloned()
                 .collect();
             if !filtered.is_empty() {
@@ -1134,6 +1163,18 @@ fn main() -> Result<()> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     std::env::set_current_dir(exe.parent().ok_or("no runner directory")?)
         .map_err(|e| e.to_string())?;
+    // Preserve only explicitly allowlisted live-policy runtime flags passed by
+    // alphaark_runtime.py (e.g. bloodwolf_runtime sets SH_LAYERS_CAP999=1 and ECON_NO_LINK=1).
+    let preserve_flag = |k: &str| -> bool {
+        std::env::var(k)
+            .map(|v| {
+                let s = v.trim();
+                s == "1" || s.eq_ignore_ascii_case("true")
+            })
+            .unwrap_or(false)
+    };
+    let layers_cap999 = preserve_flag("SH_LAYERS_CAP999");
+    let econ_no_link = preserve_flag("ECON_NO_LINK");
     for (name, _) in std::env::vars_os() {
         let key = name.to_string_lossy().to_ascii_uppercase();
         if key.starts_with("SH_") || key.starts_with("ECON_") {
@@ -1164,6 +1205,12 @@ fn main() -> Result<()> {
         ("SH_NO_AUTOSELL", "1"),
     ] {
         std::env::set_var(k, v);
+    }
+    if layers_cap999 {
+        std::env::set_var("SH_LAYERS_CAP999", "1");
+    }
+    if econ_no_link {
+        std::env::set_var("ECON_NO_LINK", "1");
     }
     let engine = Engine::new()?;
     let mut out = io::BufWriter::new(io::stdout().lock());
