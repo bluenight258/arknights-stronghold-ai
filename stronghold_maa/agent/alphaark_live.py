@@ -329,7 +329,7 @@ class AlphaArkTurn:
             return None
         return None
 
-    def _bag(self, img):
+    def _bag(self, img, *, shop_expanded=True, bench_slots=None):
         o = self.owner
         if getattr(o, "info_source", "vision") != "vision" and o._packet_in_rest_fresh() is True:
             snap = o._packet_fresh_snapshot(st_need_prep=True)
@@ -339,8 +339,9 @@ class AlphaArkTurn:
                     for e in (snap.get("beq") or [])
                     if isinstance(e, dict) and 0 <= 4 - int(e.get("slot", -1)) <= 4
                 }
+        occupied_bench = self._hand(img) if bench_slots is None else set(bench_slots)
         vis = set(o._scan_equip_slots_safe(
-            img, shop_expanded=True, k=self.k, occupied_bench_slots=list(self._hand(img))))
+            img, shop_expanded=shop_expanded, k=self.k, occupied_bench_slots=list(occupied_bench)))
         occluded_now = {
             int(r.slot)
             for r in getattr(o, "_last_equip_readings", ())
@@ -691,20 +692,39 @@ class AlphaArkTurn:
             # The caller's image and cached observations predate this receipt.
             return Step(money=self.st.money)
         brain, o = self.brain, self.owner
+        price_override = None
         if o._alpha_price_recheck is not None and not preview:
-            recorded, slot, kind, name, expected = o._alpha_price_recheck
+            recorded, slot, kind, name, expected, observed = o._alpha_price_recheck
             card = st.shop_cards.get(slot)
             same_round = o._state_round_token(st) in (recorded, None)
-            if same_round and (
-                card is None or card.bought or card.uncertain or slot in st.uncertain_shop_slots
-                or (card.kind, card.name, card.price) != (kind, name, expected)
-            ):
+            if same_round:
+                stable_card = (
+                    card is not None and not card.bought and not card.uncertain
+                    and slot not in st.uncertain_shop_slots
+                    and (card.kind, card.name) == (kind, name)
+                )
+                if stable_card and card.price == expected:
+                    # 二次读屏已回到模型价，按原价正常决策。
+                    pass
+                elif stable_card and card.price == observed and 1 <= observed <= int(st.money or 0):
+                    # 二次读屏仍稳定显示同一画面价，说明是真实折扣/取整差异；按画面实际价格购买。
+                    price_override = (slot, kind, name, observed)
+                    _safe_print(
+                        f"  [卡价复核] 卡位 #{slot}「{name}」二次确认画面价 {observed} 金"
+                        f"（模型价 {expected} 金），按画面价执行"
+                    )
+                else:
+                    o._alpha_price_recheck = None
+                    o._shop_inspect_cache.pop(slot, None)
+                    o._shop_inspect_status.pop(slot, None)
+                    raise _UnconfirmedShopAction(
+                        f"卡位 #{slot}「{name}」画面价格仍无法核实为 {expected} 金，未购买或改选其他动作"
+                    )
+                o._alpha_price_recheck = None
                 o._shop_inspect_cache.pop(slot, None)
                 o._shop_inspect_status.pop(slot, None)
-                raise _UnconfirmedShopAction(
-                    f"卡位 #{slot}「{name}」画面价格仍无法核实为 {expected} 金，未购买或改选其他动作"
-                )
-            o._alpha_price_recheck = None
+            else:
+                o._alpha_price_recheck = None
         try:
             brain.sync_live_state(st, map_id=None if "map_id" in locked else map_id)
         except Exception:
@@ -766,7 +786,8 @@ class AlphaArkTurn:
         try:
             choice = brain.decide(seat, st, locked=locked, blocked=decision_blocked,
                                   auto_equip=o.read_manual_control()["auto_equip"],
-                                  rejected_equips=effective_rejected)
+                                  rejected_equips=effective_rejected,
+                                  price_override=price_override)
         except AlphaArkOfferFull:
             if not full_offer or not o._is_force_continue():
                 raise
@@ -775,7 +796,9 @@ class AlphaArkTurn:
             if preview:
                 raise
             card = st.shop_cards[exc.slot]
-            o._alpha_price_recheck = (o._state_round_token(st), exc.slot, card.kind, card.name, exc.expected)
+            o._alpha_price_recheck = (
+                o._state_round_token(st), exc.slot, card.kind, card.name, exc.expected, exc.observed,
+            )
             o._shop_inspect_cache.pop(exc.slot, None)
             o._shop_inspect_status.pop(exc.slot, None)
             _safe_print(f"  [卡价复核] {exc}，重新读取卡位 #{exc.slot}")
@@ -1268,6 +1291,61 @@ class AlphaArkTurn:
         o._alpha_uncertain_items.add((o._state_round_token(self.st), slot, name))
         raise AlphaArkError(f"未能确认「{name}」是否消耗，不转移目标或重复使用")
 
+    def _controls_state_from_frame(self, frame):
+        o = self.owner
+        if getattr(o, "info_source", "vision") != "vision":
+            return o.read_live_state(self.context, frame, read_shop=True, controls_only=True, k=self.k)
+        return o.vision.read_state(self.context, frame, read_shop=True, controls_only=True, k=self.k)
+
+    def _collapse_shop_for_equip(self, st):
+        """穿装拖拽前先点击右下角商店收起按钮并确认收起，避免展开态坐标错位。"""
+        o, a = self.owner, self.actor
+        if not bool(getattr(st, "shop_expanded", True)):
+            return False
+        if (a is None or self.controller is None
+                or not hasattr(self.controller, "post_screencap")
+                or not callable(getattr(a, "ensure_shop_closed", None))
+                or not callable(getattr(a, "ensure_shop_open", None))):
+            # 离线单测/无截图通道的调用保持原展开态行为；实机环境始终具备完整接口。
+            return False
+        self.check()
+        _safe_print("  [穿装前收起商店] 先点击右下角商店按钮收起，确认后再拖拽装备")
+        a.ensure_shop_closed(True)
+        a._sleep(180)
+        st.shop_expanded = False
+        frame = self.frame()
+        try:
+            now = self._controls_state_from_frame(frame)
+        except Exception:
+            now = None
+        still_expanded = now is None or bool(getattr(now, "shop_expanded", True))
+        if still_expanded:
+            st.shop_expanded = True
+            a.ensure_shop_closed(True)
+            a._sleep(180)
+            st.shop_expanded = False
+            frame = self.frame()
+            try:
+                now = self._controls_state_from_frame(frame)
+            except Exception:
+                now = None
+            if now is None or bool(getattr(now, "shop_expanded", True)):
+                st.shop_expanded = True
+                raise AlphaArkError("穿装前自动收起商店失败，未拖动装备，等待下一帧重试")
+        return True
+
+    def _reopen_shop_after_equip(self, st):
+        """穿装完成后恢复展开商店，保持其余决策逻辑的展开态坐标假设。"""
+        a = self.actor
+        if a is None or not callable(getattr(a, "ensure_shop_open", None)):
+            return
+        try:
+            a.ensure_shop_open(False)
+            a._sleep(120)
+            st.shop_expanded = True
+        except Exception:
+            pass
+
     def _equip(self, eq, tgt):
         o, slot, name = self.owner, eq["slot"], eq["name"]
         recruit = name in TARGET_ITEMS
@@ -1299,19 +1377,44 @@ class AlphaArkTurn:
             )
             return _EQUIP_REJECTED
         img = self.current()
-        bag = self._bag(img)
-        if slot not in bag:
-            self._forget_item_identity(slot)
-            raise AlphaArkError("穿装前装备槽已变动")
-        cell = tuple(tgt["cell"]) if "cell" in tgt else None
-        if cell is None and tgt["slot"] not in self._hand(img):
-            raise AlphaArkError("穿装目标的整备格已改变")
-        result = o._checked_equip_drag(
-            self.context, self.controller, self.actor, slot, cell, sorted(bag),
-            expanded=True, scale=self.k, locked=False, recruitment=recruit,
-            bench_slot=tgt.get("slot"), allow_promo_after_drag=consumable,
-            allow_occluded_slot=True,
-        )
+        hand_before = self._hand(img)
+        was_collapsed = not bool(getattr(self.st, "shop_expanded", True))
+        collapsed_for_equip = False
+        reopened = False
+
+        def reopen():
+            nonlocal reopened
+            if collapsed_for_equip and not reopened:
+                reopened = True
+                self._reopen_shop_after_equip(self.st)
+
+        try:
+            if not was_collapsed:
+                collapsed_for_equip = self._collapse_shop_for_equip(self.st)
+            drag_expanded = not (was_collapsed or collapsed_for_equip)
+            if collapsed_for_equip:
+                img = self.frame()
+            bag = self._bag(img, shop_expanded=drag_expanded, bench_slots=hand_before)
+            if slot not in bag:
+                self._forget_item_identity(slot)
+                raise AlphaArkError("穿装前装备槽已变动")
+            cell = tuple(tgt["cell"]) if "cell" in tgt else None
+            if cell is None and tgt["slot"] not in hand_before:
+                raise AlphaArkError("穿装目标的整备格已改变")
+            result = o._checked_equip_drag(
+                self.context, self.controller, self.actor, slot, cell, sorted(bag),
+                expanded=drag_expanded, scale=self.k, locked=False, recruitment=recruit,
+                bench_slot=tgt.get("slot"), allow_promo_after_drag=consumable,
+                allow_occluded_slot=True,
+            )
+        finally:
+            reopen()
+        if collapsed_for_equip and result is not None:
+            try:
+                if getattr(result[0], "ndim", 0) == 3:
+                    result = (self.frame(), result[1])
+            except Exception:
+                pass
         if result is None:
             self._unconfirmed_item(slot, name)
         shifted_rd = None

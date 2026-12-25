@@ -1406,6 +1406,8 @@ def test_targeted_consumable_uses_native_recipient(demo):
     t = AlphaArkTurn(o, b, object(), device, 1, [])
     t.actor, t.st, t.locked = Mock(), st, set()
     t._confirm, t.current = Mock(), Mock()
+    t.frame = Mock(return_value=Mock(ndim=0))
+    t._controls_state_from_frame = Mock(return_value=screen(shop_expanded=False))
     t._bag = Mock(return_value={3})
     o._check_auto_input = Mock()
     o._checked_equip_drag = Mock(return_value=(None, []))
@@ -2218,6 +2220,8 @@ def test_rejected_equip_drag_blocks_pair_and_falls_back_to_next_model_candidate(
     t = AlphaArkTurn(o, b, object(), device, 1, [])
     t.actor, t.st, t.locked = Mock(history=[]), st, set()
     t._confirm, t.current = Mock(), Mock()
+    t.frame = Mock(return_value=Mock(ndim=0))
+    t._controls_state_from_frame = Mock(return_value=screen(shop_expanded=False))
     t._bag = Mock(return_value={3})
     o._check_auto_input = Mock()
     o._last_detected_equip_occ = [3]
@@ -3185,7 +3189,11 @@ def test_occluded_equip_can_be_inspected_confirmed_observed_and_equipped(demo):
 
     # 4) 拖动该被遮挡装备并在拖后仍被遮挡时通过点击装备栏确认已清空消耗
     st9 = screen(round_num=9, is_rest_phase=True, is_ready=False, is_battle=False, shop_expanded=True)
-    o.vision.read_state = Mock(return_value=st9)
+    o.vision.read_state = Mock(
+        side_effect=lambda *a, **k: SimpleNamespace(
+            **{**st9.__dict__, "shop_expanded": bool(t.st.shop_expanded)}
+        )
+    )
     o.vision.is_sell_overlay_visible = Mock(return_value=False)
     o.vision.detect_occupied_bench_slots = Mock(return_value=[6])
     o._invalidate_after_recruitment_use = Mock()
@@ -3277,7 +3285,11 @@ def test_checked_equip_drag_multiple_occluded_slots_and_post_shift_invalidation(
     o._equip_inspect_status = {2: "confirmed", 3: "confirmed", 4: "confirmed"}
 
     st11 = screen(round_num=11, is_rest_phase=True, is_ready=False, is_battle=False, shop_expanded=True)
-    o.vision.read_state = Mock(return_value=st11)
+    o.vision.read_state = Mock(
+        side_effect=lambda *a, **k: SimpleNamespace(
+            **{**st11.__dict__, "shop_expanded": bool(t.st.shop_expanded)}
+        )
+    )
     o.vision.is_sell_overlay_visible = Mock(return_value=False)
     o.vision.detect_occupied_bench_slots = Mock(return_value=[3, 4, 5, 6, 7, 8, 9])
 
@@ -4733,6 +4745,7 @@ def test_board_verify_high_risk_skips_clean_and_verifies_risky_cells(demo):
 
     o, b, _r, _st0, device = demo
     st = screen(round_num=6, money=10, remaining_deploy=2)
+    o.vision.read_state = Mock(side_effect=lambda *a, **k: copy.deepcopy(st))
     fake_brain = SimpleNamespace(
         env=SimpleNamespace(deploy_cap=4),
         board_uid=b.board_uid,

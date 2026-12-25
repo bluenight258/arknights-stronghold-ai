@@ -93,6 +93,7 @@ ALPHAARK_DEFAULT_BANDS: tuple[str, ...] = (
 BLOODWOLF_DEFAULT_BAND = BAND
 FACING = {"left", "right", "up", "down"}
 _LAYOUT_FACING_ORDER = ("right", "down", "left", "up")
+LATE_GAME_BENCH_SELL_MIN_ROUND = 10
 UNSUPPORTED_VERSION_REASON_CODE = "unsupported_version_entry"
 ALPHAARK_SUPPORTED_MAPS: frozenset[str] = frozenset(
     {"m01", "m02", "m03", "m04", "m05", "m06", "m09", "m10", "m11", "m12"}
@@ -112,6 +113,7 @@ class AlphaArkPriceMismatch(AlphaArkError):
     def __init__(self, slot, name, observed, expected):
         super().__init__(f"「{name}」画面价格 {observed} 与模型价格 {expected} 不一致，请核实后再购买")
         self.slot = slot
+        self.observed = observed
         self.expected = expected
 
 
@@ -1948,7 +1950,55 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         self.last_layout = reply
         return reply
 
-    def _candidate(self, row, seat, st, locked, blocked, auto_equip, rejected_equips=()):
+    def _bench_eviction_choice(self, seat, q, locked):
+        """后期整备区满时，只卖最低等级且没有同名成对的单张干员腾位。"""
+        try:
+            round_num = int(q.get("round") or 0)
+        except (TypeError, ValueError):
+            round_num = 0
+        if round_num < LATE_GAME_BENCH_SELL_MIN_ROUND or "bench" in locked:
+            return None
+        rows = [r for r in (q.get("bench") or []) if "slot" in r and "name" in r]
+        if not rows:
+            seat.notes.append("[整备腾位] 整备区已满，但没有已确认的可出售整备干员")
+            return None
+        counts: dict[str, int] = {}
+        for r in rows:
+            counts[r["name"]] = counts.get(r["name"], 0) + 1
+        candidates = []
+        for r in rows:
+            name = r["name"]
+            if counts.get(name, 0) >= 2 or name == "伊桑":
+                # 不拆同名对子；伊桑离场会触发补牌，不纳入常规腾位。
+                continue
+            try:
+                slot = int(r["slot"])
+            except (TypeError, ValueError):
+                continue
+            if not 0 <= slot < 10:
+                continue
+            spec = self.env.catalog.operators.get(name)
+            if spec is None:
+                continue
+            try:
+                tier = int(getattr(spec, "tier", 99))
+            except (TypeError, ValueError):
+                tier = 99
+            key = (tier, 1 if r.get("elite") else 0, len(r.get("items") or ()), slot)
+            candidates.append((key, r))
+        if not candidates:
+            seat.notes.append("[整备腾位] 整备区已满，但剩余均为同名成对/未知/召唤物占位，未自动卖人")
+            return None
+        candidates.sort(key=lambda item: item[0])
+        row = candidates[0][1]
+        slot = int(row["slot"])
+        name = row["name"]
+        seat.notes.append(
+            f"[整备腾位] R{round_num} 整备区满，自动卖最低等级单张 #{slot}「{name}」腾位"
+        )
+        return Choice("sell", f"卖出整备 #{slot}「{name}」（腾位）", {"kind": "sell", "uid": row["uid"]}, slot=slot)
+
+    def _candidate(self, row, seat, st, locked, blocked, auto_equip, rejected_equips=(), price_override=None):
         kind = row["kind"]
         q = seat.state
         if q["promo"] and kind != "offer":
@@ -1966,6 +2016,9 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                 if "bench" in locked:
                     return "整备区已锁定"
                 if kind == "buy" and (len(q["bench"]) + len(q["unknown_bench"]) >= 10 or bool(getattr(st, "hand_full", False))):
+                    evict = self._bench_eviction_choice(seat, q, locked)
+                    if evict is not None:
+                        return evict
                     return "整备区已满（含召唤物占位），无法购买干员"
             if card.kind == "equipment":
                 if "equip_bag" in locked:
@@ -1973,12 +2026,35 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                 if kind == "buy" and len(q["bag"]) + len(q["unknown_bag"]) >= 5:
                     return "装备栏已满，无法购买装备"
             price = int(row["price"]) if kind == "buy" else 0
+            observed = getattr(card, "price", None)
+            if kind == "buy" and observed is not None:
+                try:
+                    observed_price = int(observed)
+                except (TypeError, ValueError):
+                    observed_price = None
+                if observed_price is not None and observed_price != price:
+                    approved = (
+                        price_override == (pos, card.kind, card.name, observed_price)
+                        and 1 <= observed_price <= q["money"]
+                    )
+                    if not approved:
+                        raise AlphaArkPriceMismatch(pos, card.name, observed_price, price)
+                    seat.notes.append(
+                        f"[卡价修正] #{pos}「{card.name}」画面价 {observed_price} / 模型价 {price}，按画面价执行"
+                    )
+                    price = observed_price
             if price < 0 or price > q["money"]:
                 return "余额不足"
-            if kind == "buy" and card.price is not None and int(card.price) != price:
-                raise AlphaArkPriceMismatch(pos, card.name, card.price, price)
+            choice_row = row
+            try:
+                model_price = int(row.get("price", price))
+            except (TypeError, ValueError):
+                model_price = price
+            if kind == "buy" and model_price != price:
+                choice_row = dict(row)
+                choice_row["price"] = price
             verb = "免费领取" if q["promo"] else "购买"
-            return Choice(kind, f"{verb} #{pos}「{card.name}」({price}金)", row, slot=pos)
+            return Choice(kind, f"{verb} #{pos}「{card.name}」({price}金)", choice_row, slot=pos)
         if kind == "refresh":
             cost = 0 if q["free"] else (st.refresh_cost if st.refresh_cost is not None else 1)
             if ACT_REFRESH in blocked or q["money"] < cost or "shop" in locked:
@@ -2037,7 +2113,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             return Choice(kind, "结束采购，规划站位", row)
         return f"当前客户端无法执行 {kind}"
 
-    def decide(self, seat, st, *, locked=(), blocked=(), auto_equip=True, rejected_equips=()):
+    def decide(self, seat, st, *, locked=(), blocked=(), auto_equip=True, rejected_equips=(), price_override=None):
         rank_state = seat.state
         if self.variant == STABLE_ID and STABLE_NO_LINK:
             rank_state = {**seat.state, "no_link": True}
@@ -2046,7 +2122,12 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             raise AlphaArkError("当前商店与模型的决策阶段不符")
         reasons = list(seat.notes)
         for i, row in enumerate(result["ranked"]):
-            choice = self._candidate(row, seat, st, set(locked), blocked, auto_equip, rejected_equips)
+            notes_before = len(seat.notes)
+            choice = self._candidate(
+                row, seat, st, set(locked), blocked, auto_equip, rejected_equips, price_override,
+            )
+            if len(seat.notes) > notes_before:
+                reasons.extend(seat.notes[notes_before:])
             if isinstance(choice, str):
                 reasons.append(f"{row['kind']} {choice}")
                 continue

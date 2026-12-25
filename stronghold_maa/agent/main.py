@@ -8263,7 +8263,9 @@ class StrongholdAgentController:
                             return None
                         else:
                             raise _AutoInputStopped("穿装复核时已离开原休整回合，停止触控")
-                    if state.shop_expanded != expanded:
+                    if state.shop_expanded != expanded and not (
+                        state.in_promo_pick and allow_promo_after_drag and after_drag
+                    ):
                         return None
             if locked and context is None:
                 return frame, self._locked_equip_slots()

@@ -592,3 +592,121 @@ def test_full_bench_delayed_deploy_count_after_overlap_sale(demo, case):
             owner.inspect_point_via_detail.assert_called_once()
     turn.actor.sell_board_unit.assert_called_once()
     turn.actor.sell_bench_unit.assert_not_called()
+
+
+def _late_game_full_bench(demo, names, *, round_num=12):
+    owner, brain, runner, st, _ = demo
+    st.round_num = round_num
+    st.money = 10
+    st.shop_cards = {5: ShopSlotReading(5, "慕斯", "operator", price=2)}
+    brain.sync_live_state(st, map_id="m10")
+    owner.live_bench_slots = list(enumerate(names))
+    owner.live_bench_meta = {
+        i: {"name": name, "elite": i == 1, "equips": [], "equip_items": []}
+        for i, name in enumerate(names)
+    }
+    owner._last_detected_bench_occ = list(range(10))
+    seat = brain.observe(owner, st)
+    idx = next(idx for idx, pos in seat.slots.items() if pos == 5)
+    runner.rows = [dict(kind="buy", idx=idx, price=2)]
+    return owner, brain, seat, st
+
+
+def test_late_game_full_bench_buy_sells_lowest_tier_single(demo):
+    _, brain, seat, st = _late_game_full_bench(
+        demo, ["伊桑", "角峰", "霜叶", "慕斯", "拜松", "深靛", "霜叶", "角峰", "慕斯", "深靛"]
+    )
+    assert len(seat.state["bench"]) == 10
+    choice = brain.decide(seat, st)
+    row = next(r for r in seat.state["bench"] if r["slot"] == 4)
+    assert row["name"] == "拜松"
+    assert choice.kind == "sell" and choice.slot == 4
+    assert choice.raw["uid"] == row["uid"]
+    assert "[整备腾位]" in brain.last_decision["reason"]
+
+
+def test_early_game_full_bench_still_waits_without_auto_selling(demo):
+    _, brain, seat, st = _late_game_full_bench(
+        demo, ["伊桑", "角峰", "霜叶", "慕斯", "拜松", "深靛", "霜叶", "角峰", "慕斯", "深靛"],
+        round_num=9,
+    )
+    with pytest.raises(AlphaArkError, match="整备区已满"):
+        brain.decide(seat, st)
+
+
+def test_full_bench_never_breaks_duplicate_pairs(demo):
+    _, brain, seat, st = _late_game_full_bench(
+        demo, ["伊桑", "角峰", "霜叶", "慕斯", "拜松", "深靛", "霜叶", "角峰", "慕斯", "深靛"]
+    )
+    seat.state["bench"] = [
+        r for r in seat.state["bench"] if r["name"] != "拜松"
+    ]
+    # 补一个凑满 10 的对子占位：只剩伊桑单张和同名成对，不应自动卖人。
+    seat.state["bench"].append(dict(seat.state["bench"][0], uid=9999, slot=4))
+    with pytest.raises(AlphaArkError, match="未自动卖人"):
+        brain.decide(seat, st)
+
+
+def test_price_conflict_second_stable_frame_buys_at_observed_price(demo, monkeypatch):
+    owner, brain, runner, st, _ = demo
+    st.money = 10
+    st.shop_cards = {3: ShopSlotReading(3, "拜松", "operator", price=7)}
+    seat = brain.observe(owner, st)
+    idx = next(idx for idx, pos in seat.slots.items() if pos == 3)
+    runner.rows = [dict(kind="buy", idx=idx, price=2)]
+    turn = make_turn(demo, monkeypatch)
+    turn._purchase = Mock()
+    turn.step(turn.actor, st, None, set(), set(), "m10", turn.same_rest)
+    assert owner._alpha_price_recheck is not None
+    turn._purchase.assert_not_called()
+    retry = make_turn(demo, monkeypatch)
+    retry._purchase = Mock()
+    retry.step(retry.actor, st, None, set(), set(), "m10", retry.same_rest)
+    retry._purchase.assert_called_once()
+    choice = retry._purchase.call_args.args[0]
+    assert choice.kind == "buy" and choice.raw["price"] == 7
+    assert "(7金)" in choice.label
+    assert owner._alpha_price_recheck is None
+
+
+def test_equip_collapses_shop_first_and_reopens_after_drag(demo, monkeypatch):
+    import numpy as np
+
+    owner, _, _, st, device = demo
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    frame[5, 5] = (10, 20, 30)
+    device.image = frame
+    turn = make_turn(demo, monkeypatch)
+    turn.st.shop_expanded = True
+    turn._confirm = Mock(return_value=DetailPanelReading("维式重锤", "equipment", 1.0, panel_opened=True))
+    turn._hand = Mock(return_value={9})
+    turn._bag = Mock(return_value={3})
+    owner._last_detected_equip_occ = [3]
+    owner._checked_equip_drag = Mock(return_value=(frame, []))
+    tgt = {"slot": 9, "name": "慕斯", "items": [], "uid": 901}
+    assert turn._equip({"slot": 3, "name": "维式重锤", "elite": False}, tgt) is None
+    turn.actor.ensure_shop_closed.assert_called_once_with(True)
+    assert turn._bag.call_args.kwargs["shop_expanded"] is False
+    assert owner._checked_equip_drag.call_args.kwargs["expanded"] is False
+    turn.actor.ensure_shop_open.assert_called_once_with(False)
+    assert turn.st.shop_expanded is True
+
+
+def test_equip_aborts_without_drag_when_shop_cannot_collapse(demo, monkeypatch):
+    import numpy as np
+
+    owner, _, _, st, device = demo
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    device.image = frame
+    turn = make_turn(demo, monkeypatch)
+    turn.st.shop_expanded = True
+    turn._confirm = Mock(return_value=DetailPanelReading("维式重锤", "equipment", 1.0, panel_opened=True))
+    turn._hand = Mock(return_value={9})
+    turn._bag = Mock(return_value={3})
+    owner.vision.read_state = Mock(return_value=screen(shop_expanded=True))
+    owner._checked_equip_drag = Mock()
+    with pytest.raises(AlphaArkError, match="收起商店失败"):
+        turn._equip({"slot": 3, "name": "维式重锤", "elite": False},
+                    {"slot": 9, "name": "慕斯", "items": [], "uid": 901})
+    owner._checked_equip_drag.assert_not_called()
+    assert turn.st.shop_expanded is True
