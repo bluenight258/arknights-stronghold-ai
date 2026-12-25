@@ -1,5 +1,45 @@
 // ── AI 记忆可视化纠错编辑器（7×4 网格 / 整备 10 / 装备 5 / 商店 6 / 分类选卡 / 局部锁定提交） ──
 
+const ED_SCALAR_FIELD_IDS = [
+  "edRound",
+  "edMoney",
+  "edLevel",
+  "edHp",
+  "edDeployCap",
+  "edUpgradeCost",
+  "edRefreshCost",
+  "edFreeRefreshes",
+  "edStrategyId",
+  "edMapId",
+];
+let edScalarBaselines = Object.create(null);
+let edScalarTouched = new Set();
+
+function syncEdScalarBaseline(id, val) {
+  if (!ED_SCALAR_FIELD_IDS.includes(id)) return;
+  edScalarBaselines[id] = (val !== undefined && val !== null) ? String(val).trim() : "";
+  edScalarTouched.delete(id);
+}
+
+function _captureEdScalarBaselinesFromDom() {
+  edScalarBaselines = Object.create(null);
+  ED_SCALAR_FIELD_IDS.forEach(id => {
+    const el = byId(id);
+    edScalarBaselines[id] = el ? String(el.value || "").trim() : "";
+  });
+  edScalarTouched.clear();
+}
+
+function _isEdScalarChanged(id) {
+  const el = byId(id);
+  if (!el) return false;
+  const cur = String(el.value || "").trim();
+  const hasBase = Object.prototype.hasOwnProperty.call(edScalarBaselines, id);
+  const base = hasBase ? String(edScalarBaselines[id] || "").trim() : "";
+  if (hasBase) return cur !== base;
+  return Boolean(cur) || edScalarTouched.has(id);
+}
+
 function setMemEditorDirty(flag) {
   memEditorDirty = Boolean(flag);
   const tag = byId("memEditorDirtyTag");
@@ -41,6 +81,7 @@ function initMemEditor() {
       if (t.id === "edEquipInput") edEquipTouched = true;
       if (t.id === "edFrozen") edFrozenTouched = true;
       if (t.id === "edLayers") edLayersTouched = true;
+      if (ED_SCALAR_FIELD_IDS.includes(t.id)) edScalarTouched.add(t.id);
       if (t.dataset && t.dataset.shopField) edShopTouched = true;
     };
     card.addEventListener("input", onTouch);
@@ -876,6 +917,7 @@ function loadMemoryToEditor(manualTrigger) {
   edBenchTouched = false;
   edEquipTouched = false;
   edShopTouched = false;
+  _captureEdScalarBaselinesFromDom();
   syncEdBenchFromText();
   syncEdEquipFromText();
   renderEdAllVisual();
@@ -896,29 +938,40 @@ function _parseIntOrNull(id) {
 async function submitMemoryOverride(triggerPredict) {
   initMemEditor();
   const ocrPatch = {};
-  const rVal = _parseIntOrNull("edRound"); if (rVal !== null) ocrPatch.round = rVal;
-  const mVal = _parseIntOrNull("edMoney"); if (mVal !== null) ocrPatch.money = mVal;
-  const lVal = _parseIntOrNull("edLevel"); if (lVal !== null) ocrPatch.level = lVal;
-  const hVal = _parseIntOrNull("edHp"); if (hVal !== null) ocrPatch.hp = hVal;
-  const dcVal = _parseIntOrNull("edDeployCap"); if (dcVal !== null) ocrPatch.deploy_cap = dcVal;
-  const ucVal = _parseIntOrNull("edUpgradeCost"); if (ucVal !== null) ocrPatch.upgrade_cost = ucVal;
-  const rcVal = _parseIntOrNull("edRefreshCost"); if (rcVal !== null) ocrPatch.refresh_cost = rcVal;
-  const frVal = _parseIntOrNull("edFreeRefreshes"); if (frVal !== null) ocrPatch.free_refreshes = frVal;
+  const scalarIntMap = [
+    ["edRound", "round"],
+    ["edMoney", "money"],
+    ["edLevel", "level"],
+    ["edHp", "hp"],
+    ["edDeployCap", "deploy_cap"],
+    ["edUpgradeCost", "upgrade_cost"],
+    ["edRefreshCost", "refresh_cost"],
+    ["edFreeRefreshes", "free_refreshes"],
+  ];
+  scalarIntMap.forEach(([domId, patchKey]) => {
+    if (!_isEdScalarChanged(domId)) return;
+    const val = _parseIntOrNull(domId);
+    if (val !== null) ocrPatch[patchKey] = val;
+  });
   const frzEl = byId("edFrozen");
   if (frzEl && (edFrozenTouched || (edFrozenBaseline !== null && Boolean(frzEl.checked) !== edFrozenBaseline))) {
     ocrPatch.frozen = Boolean(frzEl.checked);
   }
 
   const matchPatch = {};
-  const stVal = String((byId("edStrategyId") || {}).value || "").trim();
-  if (stVal) matchPatch.strategy_id = stVal;
-  const mpVal = String((byId("edMapId") || {}).value || "").trim();
-  if (mpVal) {
-    matchPatch.map_id = mpVal;
-    const selMapEl = byId("selMap");
-    if (selMapEl && selMapEl.value !== mpVal) {
-      selMapEl.value = mpVal;
-      syncCustomSelect(selMapEl);
+  if (_isEdScalarChanged("edStrategyId")) {
+    const stVal = String((byId("edStrategyId") || {}).value || "").trim();
+    if (stVal) matchPatch.strategy_id = stVal;
+  }
+  if (_isEdScalarChanged("edMapId")) {
+    const mpVal = String((byId("edMapId") || {}).value || "").trim();
+    if (mpVal) {
+      matchPatch.map_id = mpVal;
+      const selMapEl = byId("selMap");
+      if (selMapEl && selMapEl.value !== mpVal) {
+        selMapEl.value = mpVal;
+        syncCustomSelect(selMapEl);
+      }
     }
   }
   const layStr = String((byId("edLayers") || {}).value || "").trim();
@@ -1044,6 +1097,7 @@ async function submitMemoryOverride(triggerPredict) {
     edShopTouched = false;
     edFrozenTouched = false;
     edLayersTouched = false;
+    _captureEdScalarBaselinesFromDom();
     if (frzEl && (ocrPatch.frozen !== undefined || edFrozenBaseline === null)) edFrozenBaseline = Boolean(frzEl.checked);
     if (matchPatch.layers !== undefined) edLayersBaseline = layStr;
     if (data.ai_memory) {
@@ -1106,6 +1160,8 @@ async function clearMemoryOverride() {
     edFrozenBaseline = null;
     edLayersTouched = false;
     edLayersBaseline = "";
+    edScalarBaselines = Object.create(null);
+    edScalarTouched.clear();
     memEditorLoadedOnce = false;
     setMemEditorDirty(false);
     let snap = data.ai_memory || null;

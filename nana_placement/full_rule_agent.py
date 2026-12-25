@@ -123,6 +123,10 @@ STRAT_FACTION_SYNERGY: dict[str, tuple[str, float, float]] = {
 }
 
 # ── 装备分类表 ──
+BANNED_EQUIPS: frozenset[str] = frozenset({
+    "投机骰子",      # 装备后会强行弹出换策略三选一卡死托管，严禁购买与穿戴
+})
+
 TOXIC_EQUIPS: frozenset[str] = frozenset({
     "虹彩活血饮料",  # no_heal=True 禁疗毒装
     "雪祀之衣",      # block -1
@@ -139,6 +143,8 @@ NOOP_SHOP_EQUIPS: frozenset[str] = frozenset({
     "卫戍推荐信",
     "人事部记录",
 })
+
+UNUSABLE_BAG_EQUIPS: frozenset[str] = TOXIC_EQUIPS | NOOP_SHOP_EQUIPS | BANNED_EQUIPS
 
 ONE_GOLD_VALUE_EQUIPS: frozenset[str] = frozenset({
     "源石溶剂",   # 1g +40% ATK!!
@@ -838,6 +844,8 @@ class NanaFullRulePolicy:
         is_promo: bool = False,
     ) -> float:
         name = eq.name
+        if name in BANNED_EQUIPS:
+            return -999.0
         if name in TOXIC_EQUIPS or eq.n_no_heal or eq.n_block < 0 or eq.n_hp < 0:
             return -200.0
         if name in NOOP_SHOP_EQUIPS:
@@ -1433,8 +1441,14 @@ class NanaFullRulePolicy:
             key=lambda i: (env.equip_bag[i].elite, env.equip_bag[i].spec.tier),
         )
         weak_eq = env.equip_bag[weak_idx]
-        if weak_eq.spec.name in TOXIC_EQUIPS or weak_eq.spec.n_no_heal or weak_eq.spec.n_block < 0 or weak_eq.spec.n_hp < 0:
-            self.last_reason = f"销毁背包毒装「{weak_eq.spec.name}」"
+        if (
+            weak_eq.spec.name in TOXIC_EQUIPS
+            or weak_eq.spec.name in BANNED_EQUIPS
+            or weak_eq.spec.n_no_heal
+            or weak_eq.spec.n_block < 0
+            or weak_eq.spec.n_hp < 0
+        ):
+            self.last_reason = f"销毁背包禁用/毒装「{weak_eq.spec.name}」"
             return ACT_SELL_EQUIP
         if len(env.equip_bag) >= EQUIP_BAG_CAPACITY and all(len(u.equips) >= MAX_EQUIPS_PER_UNIT for u in env.board):
             if not weak_eq.elite and weak_eq.spec.tier <= 3:
@@ -1469,20 +1483,37 @@ class NanaFullRulePolicy:
 
         good_bag = [
             e for e in env.equip_bag
-            if e.spec.name not in TOXIC_EQUIPS and (not e.spec.n_no_heal) and e.spec.n_block >= 0 and e.spec.n_hp >= 0
+            if e.spec.name not in UNUSABLE_BAG_EQUIPS and (not e.spec.n_no_heal) and e.spec.n_block >= 0 and e.spec.n_hp >= 0
         ]
         if not good_bag:
             return None
 
         dps_eq = max(env.equip_bag, key=lambda e: e.spec.offensive_score(e.elite))
         tank_eq = max(env.equip_bag, key=lambda e: e.spec.defensive_score(e.elite))
-
-        if dps_eq.spec.name in TOXIC_EQUIPS and can_tank and tank_eq.spec.name not in TOXIC_EQUIPS:
-            self.last_reason = f"避开毒装，穿戴防装「{tank_eq.spec.name}」"
-            return ACT_EQUIP_TANK
-        if tank_eq.spec.name in TOXIC_EQUIPS and can_dps and dps_eq.spec.name not in TOXIC_EQUIPS:
-            self.last_reason = f"避开毒装，穿戴攻装「{dps_eq.spec.name}」"
-            return ACT_EQUIP_DPS
+        dps_bad = (
+            dps_eq.spec.name in UNUSABLE_BAG_EQUIPS
+            or dps_eq.spec.n_no_heal
+            or dps_eq.spec.n_block < 0
+            or dps_eq.spec.n_hp < 0
+        )
+        tank_bad = (
+            tank_eq.spec.name in UNUSABLE_BAG_EQUIPS
+            or tank_eq.spec.n_no_heal
+            or tank_eq.spec.n_block < 0
+            or tank_eq.spec.n_hp < 0
+        )
+        if dps_bad and tank_bad:
+            return None
+        if dps_bad:
+            if can_tank:
+                self.last_reason = f"避开禁用/不可穿装备，穿戴防装「{tank_eq.spec.name}」"
+                return ACT_EQUIP_TANK
+            return None
+        if tank_bad:
+            if can_dps:
+                self.last_reason = f"避开禁用/不可穿装备，穿戴攻装「{dps_eq.spec.name}」"
+                return ACT_EQUIP_DPS
+            return None
 
         if tank_eq.spec.name in TANK_PREFER_EQUIPS and can_tank:
             self.last_reason = f"给主坦穿戴「{tank_eq.spec.name}」"

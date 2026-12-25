@@ -51,6 +51,8 @@ class PendingReceipt:
 
     def matches(self, event: PacketEvent, state: PacketMatchState) -> bool:
         p = event.payload or {}
+        if p.get("source_dir") == "c2s" or p.get("source_msg") == 327:
+            return False
         ack = event.kind == "action_ack"
         action = str(p.get("action") or p.get("acked_action") or p.get("kind") or "").strip().lower()
         action = _ALIASES.get(action, action)
@@ -93,7 +95,11 @@ class PendingReceipt:
         if self.kind == "buy":
             before = self.shop.get(self.slot)
             after = state.shop_cards.get(self.slot)
-            received = self.bench != state.bench_units or self.bag != state.equip_bag
+            received = (
+                self.bench != state.bench_units
+                or self.bag != state.equip_bag
+                or self.board != state.board_units
+            )
             paid = self.money is not None and state.money is not None and state.money < self.money
             if "shop_cards" in p:
                 # A disappearing shelf alone can be an animation or a partial
@@ -129,9 +135,41 @@ class PendingReceipt:
             # A typed equip may refer to an item discovered by the seat before
             # the first received inventory snapshot. A delta alone needs a removal.
             if "equip_bag" in p:
+                if self.kind == "equip" and self.slot in state.equip_bag:
+                    return self._mimic_promotion_confirmed(state)
                 return self.slot not in state.equip_bag and (typed or self.slot in self.bag)
             return typed
         return typed
+
+    def _mimic_promotion_confirmed(self, state: PacketMatchState) -> bool:
+        """拟态物质触发三合一时，新装备可在同一份 306 里补回原槽。"""
+        item = self.bag.get(self.slot, {}).get("name")
+        if (item != "拟态物质" or self.promo or not state.in_promo_pick
+                or self.interrupted(state) or self.rejected):
+            return False
+        replacement = state.equip_bag.get(self.slot, {}).get("name")
+        if not replacement or replacement == item:
+            return False
+        if sum(b.get("name") == item for b in state.equip_bag.values()) >= sum(
+            b.get("name") == item for b in self.bag.values()
+        ):
+            return False
+        source = self.board if isinstance(self.recipient, tuple) else self.bench
+        target = source.get(self.recipient) or {}
+        name = target.get("name")
+        if not name or target.get("elite") or target.get("is_summon"):
+            return False
+
+        # 场上或整备区的任一同名副本都可能成为合并后的精锐。
+        def counts(board, bench):
+            units = [u for u in (*board.values(), *bench.values())
+                     if u.get("name") == name and not u.get("is_summon")]
+            elite = sum(bool(u.get("elite")) for u in units)
+            return len(units) - elite, elite
+
+        normal, elite = counts(self.board, self.bench)
+        new_normal, new_elite = counts(state.board_units, state.bench_units)
+        return normal - new_normal == 2 and new_elite - elite == 1
 
     def _target_matches(self, p: dict) -> bool:
         cell = p.get("cell")
@@ -160,7 +198,8 @@ class PendingReceipt:
         if self.kind == "buy":
             card = state.shop_cards.get(self.slot)
             return (bool(card) and not card.get("bought") and self.money == state.money
-                    and self.shop == state.shop_cards and self.bench == state.bench_units and self.bag == state.equip_bag)
+                    and self.shop == state.shop_cards and self.bench == state.bench_units
+                    and self.bag == state.equip_bag and self.board == state.board_units)
         return (self.money == state.money and self.level == state.level and self.bag == state.equip_bag
                 and self.bench == state.bench_units and self.board == state.board_units)
 

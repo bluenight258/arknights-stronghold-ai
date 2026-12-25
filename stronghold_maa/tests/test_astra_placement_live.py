@@ -396,7 +396,7 @@ def test_desktop_command_and_live_pipeline_use_astra(tmp_path, monkeypatch, caps
         param = override[node]["custom_action_param"]
         assert (param["brain"], param["model_path"], param["focus_faction"]) == ("astra", "astra:炎", "炎")
         assert param["dry_run"] == (mode == "dry")
-        assert case["pipeline_override"][node]["custom_action_param"]["brain"] == "astra"
+        assert case["pipeline_override"][node]["attach"]["brain"] == "astra"
 
 
 def test_astra_coop_degradation_disables_astra_engine_and_placement():

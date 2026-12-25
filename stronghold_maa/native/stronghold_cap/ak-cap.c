@@ -171,15 +171,32 @@ typedef struct {
 } wpcap_api_t;
 
 static volatile LONG g_stop_requested = 0;
-static PVOID volatile g_active_handle = NULL;
+static CRITICAL_SECTION g_active_handle_lock;
+static volatile LONG g_active_handle_lock_ready = 0;
+static pcap_t *g_active_handle = NULL;
 static wpcap_api_t g_pcap = {0};
+
+static void active_handle_lock_init(void) {
+    if (InterlockedCompareExchange(&g_active_handle_lock_ready, 1, 0) == 0) {
+        InitializeCriticalSection(&g_active_handle_lock);
+        InterlockedExchange(&g_active_handle_lock_ready, 2);
+    } else {
+        while (InterlockedCompareExchange(&g_active_handle_lock_ready, 2, 2) != 2) {
+            Sleep(0);
+        }
+    }
+}
 
 static BOOL WINAPI on_console_ctrl(DWORD ctrl_type) {
     (void)ctrl_type;
     InterlockedExchange(&g_stop_requested, 1);
-    pcap_t *h = (pcap_t *)InterlockedCompareExchangePointer(&g_active_handle, NULL, NULL);
-    if (h && g_pcap.breakloop) {
-        g_pcap.breakloop(h);
+    if (InterlockedCompareExchange(&g_active_handle_lock_ready, 2, 2) == 2) {
+        EnterCriticalSection(&g_active_handle_lock);
+        pcap_t *h = g_active_handle;
+        if (h && g_pcap.breakloop) {
+            g_pcap.breakloop(h);
+        }
+        LeaveCriticalSection(&g_active_handle_lock);
     }
     return TRUE;
 }
@@ -1486,7 +1503,9 @@ typedef struct {
     HANDLE thread;
     HANDLE init_event;
     volatile LONG stop_flag;
-    PVOID volatile npcap_handle;
+    CRITICAL_SECTION handle_lock;
+    bool handle_lock_ready;
+    pcap_t *npcap_handle;
     ak_proxy_tracker_t tracker;
     uint64_t total_loopback_tcp;
 } ak_loopback_sidecar_t;
@@ -1625,7 +1644,9 @@ static bool loopback_run_npcap(ak_loopback_sidecar_t *sc, const char *dev_name) 
         sc->pcap_api->freecode(&prog);
     }
     int dlt = sc->pcap_api->datalink(h);
-    InterlockedExchangePointer(&sc->npcap_handle, h);
+    EnterCriticalSection(&sc->handle_lock);
+    sc->npcap_handle = h;
+    LeaveCriticalSection(&sc->handle_lock);
     snprintf(sc->resolved_kind, sizeof(sc->resolved_kind), "npcap");
     snprintf(sc->init_note, sizeof(sc->init_note), "NPF_Loopback (dlt=%d)", dlt);
     if (sc->init_event) SetEvent(sc->init_event);
@@ -1663,7 +1684,9 @@ static bool loopback_run_npcap(ak_loopback_sidecar_t *sc, const char *dev_name) 
         }
     }
 
-    InterlockedExchangePointer(&sc->npcap_handle, NULL);
+    EnterCriticalSection(&sc->handle_lock);
+    sc->npcap_handle = NULL;
+    LeaveCriticalSection(&sc->handle_lock);
     sc->pcap_api->close(h);
     return true;
 }
@@ -1806,6 +1829,8 @@ static void loopback_sidecar_start(
         return;
     }
 
+    InitializeCriticalSection(&sc->handle_lock);
+    sc->handle_lock_ready = true;
     sc->init_event = CreateEventW(NULL, TRUE, FALSE, NULL);
     sc->thread = CreateThread(NULL, 0, loopback_sidecar_thread, sc, 0, NULL);
     if (!sc->thread) {
@@ -1814,6 +1839,8 @@ static void loopback_sidecar_start(
             CloseHandle(sc->init_event);
             sc->init_event = NULL;
         }
+        DeleteCriticalSection(&sc->handle_lock);
+        sc->handle_lock_ready = false;
         return;
     }
     if (sc->init_event) {
@@ -1824,18 +1851,28 @@ static void loopback_sidecar_start(
 static void loopback_sidecar_stop(ak_loopback_sidecar_t *sc) {
     if (!sc) return;
     InterlockedExchange(&sc->stop_flag, 1);
-    pcap_t *h = (pcap_t *)InterlockedCompareExchangePointer(&sc->npcap_handle, NULL, NULL);
-    if (h && sc->pcap_api && sc->pcap_api->breakloop) {
-        sc->pcap_api->breakloop(h);
+    if (sc->handle_lock_ready) {
+        EnterCriticalSection(&sc->handle_lock);
+        pcap_t *h = sc->npcap_handle;
+        if (h && sc->pcap_api && sc->pcap_api->breakloop) {
+            sc->pcap_api->breakloop(h);
+        }
+        LeaveCriticalSection(&sc->handle_lock);
     }
+    bool thread_joined = true;
     if (sc->thread) {
-        WaitForSingleObject(sc->thread, 3000);
+        DWORD wait_rc = WaitForSingleObject(sc->thread, 3000);
+        thread_joined = (wait_rc == WAIT_OBJECT_0);
         CloseHandle(sc->thread);
         sc->thread = NULL;
     }
     if (sc->init_event) {
         CloseHandle(sc->init_event);
         sc->init_event = NULL;
+    }
+    if (sc->handle_lock_ready && thread_joined) {
+        DeleteCriticalSection(&sc->handle_lock);
+        sc->handle_lock_ready = false;
     }
     proxy_tracker_cleanup(&sc->tracker);
 }
@@ -2907,7 +2944,10 @@ static int run_npcap_capture(
         fflush(stderr);
     }
 
-    InterlockedExchangePointer(&g_active_handle, handle);
+    active_handle_lock_init();
+    EnterCriticalSection(&g_active_handle_lock);
+    g_active_handle = handle;
+    LeaveCriticalSection(&g_active_handle_lock);
     SetConsoleCtrlHandler(on_console_ctrl, TRUE);
 
     ULONGLONG start_tick = GetTickCount64();
@@ -2959,8 +2999,10 @@ static int run_npcap_capture(
         }
     }
 
-    InterlockedExchangePointer(&g_active_handle, NULL);
     SetConsoleCtrlHandler(on_console_ctrl, FALSE);
+    EnterCriticalSection(&g_active_handle_lock);
+    g_active_handle = NULL;
+    LeaveCriticalSection(&g_active_handle_lock);
     LONG dropped_noise = 0;
     if (want_sidecar) {
         dropped_noise = InterlockedCompareExchange(&sidecar.tracker.dropped_noise_flows, 0, 0);
@@ -3223,6 +3265,9 @@ cleanup_rt:
     free(rt.status_w);
     free(rt.log_w);
 cleanup:
+    if (InterlockedExchange(&g_active_handle_lock_ready, 0) == 2) {
+        DeleteCriticalSection(&g_active_handle_lock);
+    }
     if (g_pcap.dll) FreeLibrary(g_pcap.dll);
     for (int i = 0; i < wargc; i++) free(argv[i]);
     free(argv);

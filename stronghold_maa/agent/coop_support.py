@@ -526,12 +526,46 @@ def _rect_iou(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> flo
     return inter / float(area_a + area_b - inter)
 
 
-def _check_button_lit(img: np.ndarray, pt: tuple[int, int]) -> bool:
+def is_coop_inline_confirm(text: str, cy: float, height: int, *, top: int = 0) -> bool:
+    """选中的卡片会向上抬起，在自身底部显示「确认选择」。两行都可能出现。"""
+    label = text.replace(" ", "").strip().lstrip("☑☐✓✔√□▢口囗")
+    rel_cy = cy - top
+    return label == "确认选择" and 0.36 * height <= rel_cy <= 0.95 * height
+
+
+def _resolve_coop_viewport(
+    img: np.ndarray,
+    viewport: tuple[int, int, int, int] | None = None,
+) -> tuple[int, int, int, int]:
+    """解析联机视觉检测的有效 16:9 视口 (vx, vy, vw, vh)；标准 16:9 保持 (0, 0, w, h) 零偏移。"""
+    h, w = img.shape[:2]
+    if viewport is not None and len(viewport) == 4:
+        vx, vy, vw, vh = (int(viewport[0]), int(viewport[1]), int(viewport[2]), int(viewport[3]))
+        vx = max(0, min(max(0, w - 1), vx))
+        vy = max(0, min(max(0, h - 1), vy))
+        vw = max(1, min(w - vx, vw))
+        vh = max(1, min(h - vy, vh))
+        return (vx, vy, vw, vh)
+    from agent.roi_store import compute_preset_viewport, detect_active_viewport
+
+    det = detect_active_viewport(img)
+    if det is not None:
+        return det
+    return compute_preset_viewport(w, h, "auto")
+
+
+def _check_button_lit(
+    img: np.ndarray,
+    pt: tuple[int, int],
+    *,
+    viewport: tuple[int, int, int, int] | None = None,
+) -> bool:
     """支持青绿、琥珀金/暖黄及高对比高亮白字确认键，仅拦截明显低亮暗灰禁用按钮。"""
     h, w = img.shape[:2]
+    _vx, _vy, vw, vh = _resolve_coop_viewport(img, viewport)
     cx, cy = pt
-    rx0, rx1 = max(0, cx - int(w * 0.045)), min(w, cx + int(w * 0.045))
-    ry0, ry1 = max(0, cy - int(h * 0.03)), min(h, cy + int(h * 0.03))
+    rx0, rx1 = max(0, cx - int(vw * 0.045)), min(w, cx + int(vw * 0.045))
+    ry0, ry1 = max(0, cy - int(vh * 0.03)), min(h, cy + int(vh * 0.03))
     patch = img[ry0:ry1, rx0:rx1]
     if patch.size == 0:
         return False
@@ -550,14 +584,21 @@ def _check_button_lit(img: np.ndarray, pt: tuple[int, int]) -> bool:
     return (teal_ratio >= 0.08) or (warm_ratio >= 0.08) or (bright_ratio >= 0.25) or high_contrast_white
 
 
-def _sample_card_visual_stats(img: np.ndarray, bbox: tuple[int, int, int, int]) -> tuple[float, float, float]:
+def _sample_card_visual_stats(
+    img: np.ndarray,
+    bbox: tuple[int, int, int, int],
+    *,
+    viewport: tuple[int, int, int, int] | None = None,
+) -> tuple[float, float, float]:
     """采样卡片观测区域亮度与高饱和像素占比，返回 (p90_v, mean_v, sat_hi_ratio)。"""
-    return _sample_card_coop_visual_stats(img, bbox)[:3]
+    return _sample_card_coop_visual_stats(img, bbox, viewport=viewport)[:3]
 
 
 def _sample_card_coop_visual_stats(
     img: np.ndarray,
     bbox: tuple[int, int, int, int],
+    *,
+    viewport: tuple[int, int, int, int] | None = None,
 ) -> tuple[float, float, float, float, float, float, float]:
     """
     采样联机 6 选卡片的综合视觉特征，同时覆盖两类已被选走表现：
@@ -567,6 +608,7 @@ def _sample_card_coop_visual_stats(
     返回 (p90_v, mean_v, sat_hi_ratio, med_v, light_gray_ratio, avatar_color_ratio, bright_ratio)。
     """
     h, w = img.shape[:2]
+    _vx, _vy, vw, vh = _resolve_coop_viewport(img, viewport)
     x0, y0, x1, y1 = bbox
     pad_x = max(6, int(round((x1 - x0) * 0.08)))
     pad_y = max(6, int(round((y1 - y0) * 0.12)))
@@ -589,10 +631,10 @@ def _sample_card_coop_visual_stats(
     light_gray_ratio = float(((rgb_max >= 120.0) & (rgb_max <= 220.0) & (sat < 30.0)).mean())
 
     # 卡片右上角玩家占坑圆头像区（位于文字聚类框右侧偏上位置）
-    ax0 = max(0, x1 - max(55, int(round(w * 0.065))))
-    ax1 = min(w, x1 + max(18, int(round(w * 0.022))))
-    ay0 = max(0, y0 - max(55, int(round(h * 0.105))))
-    ay1 = max(ay0 + 1, min(h, y0 - max(6, int(round(h * 0.012)))))
+    ax0 = max(0, x1 - max(55, int(round(vw * 0.065))))
+    ax1 = min(w, x1 + max(18, int(round(vw * 0.022))))
+    ay0 = max(0, y0 - max(55, int(round(vh * 0.105))))
+    ay1 = max(ay0 + 1, min(h, y0 - max(6, int(round(vh * 0.012)))))
     ap = img[ay0:ay1, ax0:ax1]
     if ap.size > 0:
         ap_max = ap.max(axis=2).astype(np.float32)
@@ -604,15 +646,28 @@ def _sample_card_coop_visual_stats(
     return p90_v, mean_v, sat_hi_ratio, med_v, light_gray_ratio, avatar_color_ratio, bright_ratio
 
 
-def is_coop_spectator_view(image: Any) -> bool:
+def is_coop_spectator_view(
+    image: Any,
+    *,
+    viewport: tuple[int, int, int, int] | None = None,
+) -> bool:
     """联机观战底栏同时有青色底、左侧亮蓝眼睛和白色队友名。"""
     if not isinstance(image, np.ndarray) or image.ndim != 3 or image.shape[2] < 3:
         return False
     h, w = image.shape[:2]
     if h < 180 or w < 320:
         return False
+    vx, vy, vw, vh = _resolve_coop_viewport(image, viewport)
+    if vh < 180 or vw < 320:
+        return False
     # 眼睛与昵称分区取样，避免仅凭某张蓝色商店卡判定观战。
-    bar = image[int(h * .84):int(h * .868), int(w * .389):int(w * .611), :3]
+    y0 = max(0, min(h, vy + int(vh * .84)))
+    y1 = max(y0 + 1, min(h, vy + int(vh * .868)))
+    x0 = max(0, min(w, vx + int(vw * .389)))
+    x1 = max(x0 + 1, min(w, vx + int(vw * .611)))
+    bar = image[y0:y1, x0:x1, :3]
+    if bar.size == 0:
+        return False
     b, g, r = bar.astype(np.int16).transpose(2, 0, 1)
     teal = (b >= 105) & (g >= 95) & (b - r > 55) & (g - r > 45) & (np.abs(g - b) < 58)
     if teal.mean() < .64:
@@ -622,14 +677,22 @@ def is_coop_spectator_view(image: Any) -> bool:
     return bool(eye[:, :bar.shape[1] // 6].mean() > .07 and text[:, bar.shape[1] // 4:].mean() > .015)
 
 
-def _check_coop_top_right_turn_teal(img: np.ndarray) -> tuple[bool, float]:
+def _check_coop_top_right_turn_teal(
+    img: np.ndarray,
+    *,
+    viewport: tuple[int, int, int, int] | None = None,
+) -> tuple[bool, float]:
     """
     检测联机 6 选弹窗右上角「当前轮到你决策」青绿色高亮条（R3/R9 真图实证：本方轮次≈0.104，队友轮次≈0.001）。
+    锚定有效视口 (vx, vy, vw, vh)，兼容 4:3 / 16:10 / 20:9 / 21:9 黑边裁切。
     返回 (是否具有真实像素可判, 青绿像素占比)。
     """
     h, w = img.shape[:2]
-    rx0, rx1 = int(w * 0.70), int(w * 0.875)
-    ry0, ry1 = int(h * 0.02), int(h * 0.13)
+    vx, vy, vw, vh = _resolve_coop_viewport(img, viewport)
+    rx0 = max(0, min(w, vx + int(vw * 0.70)))
+    rx1 = max(rx0, min(w, vx + int(vw * 0.875)))
+    ry0 = max(0, min(h, vy + int(vh * 0.02)))
+    ry1 = max(ry0, min(h, vy + int(vh * 0.13)))
     patch = img[ry0:ry1, rx0:rx1]
     if patch.size == 0 or float(patch.mean()) < 4.0:
         return False, 0.0
@@ -710,6 +773,7 @@ def cluster_coop_reward_options(
     equip_tiers: dict[str, int],
     option_cls: type,
     header_boxes: list[Any] | None = None,
+    viewport: tuple[int, int, int, int] | None = None,
 ) -> CoopRewardClusterResult:
     """
     联机 6 选项悬赏/奖励动态布局识别与置灰/错位保护：
@@ -718,7 +782,8 @@ def cluster_coop_reward_options(
       - 结合顶部右上角轮次栏（header_boxes + 青绿高亮条）与正文提示执行等待队友门控；
       - 双通道识别已被选走卡片（实机浅灰蒙层+队友头像角标、传统暗灰置灰、文案标识）与重叠/乱码剔除。
     """
-    h, w = img.shape[:2]
+    vx, vy, vw, vh = _resolve_coop_viewport(img, viewport)
+    eff_vp = (vx, vy, vw, vh)
     confirm_pt: tuple[int, int] | None = None
     confirm_lit = False
     waiting_for_others = False
@@ -738,7 +803,7 @@ def cluster_coop_reward_options(
         if any(tok in htxt for tok in COOP_WAIT_OTHER_TOKENS):
             waiting_for_others = True
             continue
-        if hb.cx >= w * 0.65 and hb.cx <= w * 0.89 and hb.cy <= h * 0.14:
+        if vx + vw * 0.65 <= hb.cx <= vx + vw * 0.89 and hb.cy <= vy + vh * 0.14:
             if not re.fullmatch(r"(\d{1,2}|COUNTDOWN|秒)", htxt, flags=re.IGNORECASE):
                 header_non_turn_text = True
 
@@ -749,11 +814,11 @@ def cluster_coop_reward_options(
         if any(tok in txt for tok in COOP_WAIT_OTHER_TOKENS):
             waiting_for_others = True
             continue
-        if b.cy >= h * 0.62 and _CONFIRM_TEXT_RE.fullmatch(txt):
+        if is_coop_inline_confirm(txt, b.cy, vh, top=vy) or (b.cy >= vy + vh * 0.62 and _CONFIRM_TEXT_RE.fullmatch(txt)):
             cand_pt = (int(round(b.cx)), int(round(b.cy)))
             if confirm_pt is None or b.cy > confirm_pt[1]:
                 confirm_pt = cand_pt
-                confirm_lit = _check_button_lit(img, cand_pt)
+                confirm_lit = _check_button_lit(img, cand_pt, viewport=eff_vp)
             continue
         if txt in _REWARD_SELECTED_STATE_TOKENS:
             continue
@@ -774,13 +839,19 @@ def cluster_coop_reward_options(
                 pass
             else:
                 continue
-        if b.cx >= w * 0.92 or b.cx < w * 0.08 or b.cy < h * 0.14 or b.cy >= h * 0.87:
+        if b.cx >= vx + vw * 0.92 or b.cx < vx + vw * 0.08 or b.cy < vy + vh * 0.14 or b.cy >= vy + vh * 0.87:
             continue
         # 卡片区在 93% 屏宽截断，背后的「可放置角色」可能只剩两三个字。
         # 只忽略贴着右边界的短残片。不能按出现顺序截前六项，也不能删除正常卡面文案。
         if (txt in ("可放", "可放置", "可放置角", "剩余可放", "剩余可放置")
-                and b.x >= .86 * w and b.x + b.w >= .915 * w and .54 * h <= b.cy <= .73 * h):
+                and b.x >= vx + .86 * vw and b.x + b.w >= vx + .915 * vw
+                and vy + .54 * vh <= b.cy <= vy + .73 * vh):
             clipped_deploy_label = True
+            continue
+        # 实机队友头像旁的小图标会读成 C/V，卡片下方透出的图标会读成 MVC/TC。
+        # 仅排除边栏或底部的微小拉丁字母框，不过滤卡面中的数字、阶数和中文。
+        if ((b.cx < vx + vw * 0.115 or b.cy >= vy + vh * 0.80) and b.w <= vw * 0.025
+                and b.h <= vh * 0.05 and re.fullmatch(r"[A-Za-z]{1,3}", txt)):
             continue
         if not _VALID_TEXT_RE.search(txt):
             skipped_reasons.append(f"garbage_box:{txt!r}")
@@ -789,7 +860,7 @@ def cluster_coop_reward_options(
 
     # 轮选结束的过渡帧仍有完整卡面，但右上角只剩快进符号。
     if not waiting_for_others and not header_my_turn and (header_non_turn_text or clipped_deploy_label):
-        has_pixels, teal = _check_coop_top_right_turn_teal(img)
+        has_pixels, teal = _check_coop_top_right_turn_teal(img, viewport=eff_vp)
         if has_pixels and teal < .025:
             waiting_for_others = True
 
@@ -804,8 +875,9 @@ def cluster_coop_reward_options(
             skipped_reasons=["waiting_for_others"],
         )
 
-    if confirm_pt is not None:
-        cut_y = confirm_pt[1] - max(18, int(round(h * 0.035)))
+    # 上排确认按钮下方仍然是合法的第二排卡片。
+    if confirm_pt is not None and confirm_pt[1] >= vy + vh * 0.62:
+        cut_y = confirm_pt[1] - max(18, int(round(vh * 0.035)))
         raw_card_boxes = [b for b in raw_card_boxes if b.cy < cut_y]
 
     if not raw_card_boxes:
@@ -819,9 +891,9 @@ def cluster_coop_reward_options(
             skipped_reasons=skipped_reasons or ["no_card_boxes"],
         )
 
-    # 第一步：合并同一卡片同一文本行内被 OCR 拆开的碎片框（严控水平间隙 <= 0.014w 避免跨卡粘连）
-    line_y_tol = max(12.0, h * 0.022)
-    line_x_gap = max(14.0, w * 0.014)
+    # 第一步：合并同一卡片同一文本行内被 OCR 拆开的碎片框（严控水平间隙 <= 0.014vw 避免跨卡粘连）
+    line_y_tol = max(12.0, vh * 0.022)
+    line_x_gap = max(14.0, vw * 0.014)
     lines: list[_LineBox] = []
     for b in sorted(raw_card_boxes, key=lambda x: (x.cy, x.x)):
         bx0, by0, bx1, by1 = int(b.x), int(b.y), int(b.x + b.w), int(b.y + b.h)
@@ -848,9 +920,9 @@ def cluster_coop_reward_options(
             lines.append(_LineBox(boxes=[b], x0=bx0, y0=by0, x1=bx1, y1=by1, text=str(b.text).strip()))
 
     # 第二步：将同一张卡片内纵向堆叠的标题+描述行聚类为独立卡片，绝不跨行吞并两张上下卡
-    max_v_gap = max(44.0, h * 0.105)
-    max_card_h = h * 0.34
-    max_card_w = w * 0.34
+    max_v_gap = max(44.0, vh * 0.105)
+    max_card_h = vh * 0.34
+    max_card_w = vw * 0.34
     clusters: list[_CardCluster] = []
     for ln in sorted(lines, key=lambda item: (item.y0, item.x0)):
         best_c: _CardCluster | None = None
@@ -858,7 +930,7 @@ def cluster_coop_reward_options(
         ln_is_hdr = _looks_like_card_header(ln.text, matcher)
         for c in clusters:
             v_gap = ln.y0 - c.y1
-            if v_gap > max_v_gap or v_gap < -max(10.0, h * 0.025):
+            if v_gap > max_v_gap or v_gap < -max(10.0, vh * 0.025):
                 continue
             new_h = max(c.y1, ln.y1) - min(c.y0, ln.y0)
             new_w = max(c.x1, ln.x1) - min(c.x0, ln.x0)
@@ -869,21 +941,21 @@ def cluster_coop_reward_options(
             ov_ratio = ov_x / float(min_w)
             x_gap = max(0, ln.x0 - c.x1, c.x0 - ln.x1)
             # 要求水平投影明显重叠（兼容卡片内头像右侧短标题与下方宽描述）
-            if ov_ratio < 0.25 and not (x_gap <= w * 0.010 and abs(ln.cx - c.cx) <= max(c.w, ln.w) * 0.45):
+            if ov_ratio < 0.25 and not (x_gap <= vw * 0.010 and abs(ln.cx - c.cx) <= max(c.w, ln.w) * 0.45):
                 continue
             # 防上下两排 2x3 卡粘连：若已有卡片正文且新行像另一张卡标题，拒绝合并
-            if ln_is_hdr and v_gap >= h * 0.042 and any(_looks_like_card_body(prev.text) for prev in c.lines):
+            if ln_is_hdr and v_gap >= vh * 0.042 and any(_looks_like_card_body(prev.text) for prev in c.lines):
                 continue
             # 防顶部残余提示横幅与第一排卡片标题粘连，留待 >6 容错阶段剔除
             if (
                 ln_is_hdr
-                and c.cy < h * 0.19
+                and c.cy < vy + vh * 0.19
                 and not any(_looks_like_card_header(prev.text, matcher) for prev in c.lines)
                 and not any(_looks_like_card_body(prev.text) for prev in c.lines)
                 and any(tok in c.joined_text.replace(" ", "") for tok in _TOP_BANNER_NOISE_HINTS)
             ):
                 continue
-            sc = ov_ratio * 2.0 - (max(0.0, v_gap) / max(1.0, float(h)))
+            sc = ov_ratio * 2.0 - (max(0.0, v_gap) / max(1.0, float(vh)))
             if sc > best_score:
                 best_score = sc
                 best_c = c
@@ -899,7 +971,7 @@ def cluster_coop_reward_options(
         if len(clean_joined) < 2 or not _VALID_TEXT_RE.search(clean_joined):
             skipped_reasons.append(f"short_or_garbled:{clean_joined!r}")
             continue
-        if c.w > w * 0.42 or c.h > h * 0.42:
+        if c.w > vw * 0.42 or c.h > vh * 0.42:
             skipped_reasons.append(f"oversized_cluster:{clean_joined[:16]!r}")
             continue
         valid_clusters.append(c)
@@ -933,7 +1005,7 @@ def cluster_coop_reward_options(
 
     # 第四步：按行归组并按行优先（上->下，左->右）编排索引，自动识别 2x3 / 1x6 / 1x3
     def _group_clusters_to_rows(c_list: list[_CardCluster]) -> tuple[list[list[_CardCluster]], list[_CardCluster]]:
-        row_tol_local = max(45.0, h * 0.14)
+        row_tol_local = max(45.0, vh * 0.14)
         grouped: list[list[_CardCluster]] = []
         for item_c in sorted(c_list, key=lambda item: (item.cy, item.cx)):
             placed_local = False
@@ -953,11 +1025,11 @@ def cluster_coop_reward_options(
     rows, ordered = _group_clusters_to_rows(valid_clusters)
 
     if len(ordered) > 6:
-        # 容错 1：先剔除明显位于顶部残余横幅区（cy < 0.19h 且像提示横幅）的噪点簇
+        # 容错 1：先剔除明显位于顶部残余横幅区（cy < vy + 0.19vh 且像提示横幅）的噪点簇
         pruned_clusters: list[_CardCluster] = []
         for c in valid_clusters:
             clean_c = c.joined_text.replace(" ", "").strip()
-            is_top_banner_zone = c.cy < h * 0.19
+            is_top_banner_zone = c.cy < vy + vh * 0.19
             is_card_hdr = _looks_like_card_header(clean_c, matcher)
             is_card_body = _looks_like_card_body(clean_c)
             looks_banner = any(tok in clean_c for tok in _TOP_BANNER_NOISE_HINTS) or (
@@ -973,7 +1045,7 @@ def cluster_coop_reward_options(
 
     if len(ordered) > 6:
         # 容错 2：对同一卡片内因换行间距略大拆开的相邻碎片簇做受限合并（满足宽高上限与水平重叠）
-        merge_max_v_gap = max(76.0, h * 0.175)
+        merge_max_v_gap = max(76.0, vh * 0.175)
         merged_clusters = list(valid_clusters)
         while len(merged_clusters) > 6:
             best_pair: tuple[float, float, int, int] | None = None
@@ -982,7 +1054,7 @@ def cluster_coop_reward_options(
                     ca, cb = merged_clusters[i], merged_clusters[j]
                     top_c, bot_c = (ca, cb) if ca.y0 <= cb.y0 else (cb, ca)
                     v_gap = bot_c.y0 - top_c.y1
-                    if v_gap > merge_max_v_gap or v_gap < -max(10.0, h * 0.025):
+                    if v_gap > merge_max_v_gap or v_gap < -max(10.0, vh * 0.025):
                         continue
                     new_h = max(top_c.y1, bot_c.y1) - min(top_c.y0, bot_c.y0)
                     new_w = max(top_c.x1, bot_c.x1) - min(top_c.x0, bot_c.x0)
@@ -1038,7 +1110,7 @@ def cluster_coop_reward_options(
 
     # 第五步：双通道置灰/已被选走保护（文案标识 + 实机浅灰蒙层/队友头像角标 + 暗灰置灰对比）
     visual_stats = [
-        _sample_card_coop_visual_stats(img, (c.x0, c.y0, c.x1, c.y1))
+        _sample_card_coop_visual_stats(img, (c.x0, c.y0, c.x1, c.y1), viewport=eff_vp)
         for c in ordered
     ]
     light_taken_flags: list[str] = []
@@ -1115,3 +1187,147 @@ def cluster_coop_reward_options(
         selectable_options=selectable_options,
         skipped_reasons=skipped_reasons,
     )
+
+
+def _norm_option_label(opt: Any) -> str:
+    """提取联机悬赏/奖励候选项用于跨帧核对的归一化文案（不依赖易变的单帧稠密 col_idx）。"""
+    label = str(getattr(opt, "label", "") or "").strip()
+    raw = str(getattr(opt, "raw_text", "") or "").strip()
+    text = label if (label and not label.startswith("奖励卡#")) else raw
+    return re.sub(r"[\s·•・.\-_—:：,，、。!！?？()（）【】\[\]]+", "", text).lower()
+
+
+def _option_spatial_score(
+    a: Any,
+    b: Any,
+    *,
+    frame_size: tuple[int, int] = (1280, 720),
+    viewport: tuple[int, int, int, int] | None = None,
+) -> float:
+    """
+    计算两帧联机候选卡片的空间重合分（>=0 表示命中同一物理槽位，<0 表示非同一物理槽位）：
+      - 优先比较 bbox IoU 或 tap_point 落入对方 bbox；
+      - 无 bbox 时按相对视口宽高的中心距判断（|dx| <= 0.10vw 且 |dy| <= 0.14vh），免疫置灰卡漏识造成的 col_idx 偏移。
+    """
+    w, h = max(1, int(frame_size[0])), max(1, int(frame_size[1]))
+    if viewport is not None and len(viewport) == 4:
+        vw, vh = max(1, int(viewport[2])), max(1, int(viewport[3]))
+    else:
+        vw, vh = w, h
+
+    box_a = getattr(a, "bbox", None)
+    box_b = getattr(b, "bbox", None)
+    pt_a = getattr(a, "tap_point", None)
+    pt_b = getattr(b, "tap_point", None)
+
+    if box_a is not None and box_b is not None and len(box_a) == 4 and len(box_b) == 4:
+        iou = _rect_iou(tuple(int(v) for v in box_a), tuple(int(v) for v in box_b))
+        if iou >= 0.15:
+            return 1.0 + iou
+        # 卡片单行文案重读波动时可能 bbox 变矮但中心仍落在对方框内
+        if pt_a is not None and box_b[0] <= pt_a[0] <= box_b[2] and box_b[1] <= pt_a[1] <= box_b[3]:
+            return 0.90
+        if pt_b is not None and box_a[0] <= pt_b[0] <= box_a[2] and box_a[1] <= pt_b[1] <= box_a[3]:
+            return 0.90
+
+    if pt_a is not None and pt_b is not None:
+        dx = abs(float(pt_a[0]) - float(pt_b[0])) / float(vw)
+        dy = abs(float(pt_a[1]) - float(pt_b[1])) / float(vh)
+        if dx <= 0.10 and dy <= 0.14:
+            return max(0.0, 0.85 - (dx * 4.0 + dy * 3.0))
+    return -1.0
+
+
+def coop_option_spatial_key(
+    option: Any,
+    *,
+    frame_size: tuple[int, int] = (1280, 720),
+    viewport: tuple[int, int, int, int] | None = None,
+) -> tuple[int, int, str]:
+    """生成跨帧稳定的联机卡片空间槽位键 (row_bin, col_bin, norm_label)，避免依赖易变的 col_idx。"""
+    w, h = max(1, int(frame_size[0])), max(1, int(frame_size[1]))
+    if viewport is not None and len(viewport) == 4:
+        vx, vy, vw, vh = int(viewport[0]), int(viewport[1]), max(1, int(viewport[2])), max(1, int(viewport[3]))
+    else:
+        vx, vy, vw, vh = 0, 0, w, h
+    pt = getattr(option, "tap_point", None)
+    if pt is not None and len(pt) >= 2:
+        nx = max(0.0, min(1.0, (float(pt[0]) - vx) / float(vw)))
+        ny = max(0.0, min(1.0, (float(pt[1]) - vy) / float(vh)))
+        col_bin = int(round(nx * 12.0))
+        row_bin = int(round(ny * 6.0))
+    else:
+        col_bin = -1
+        row_bin = -1
+    return (row_bin, col_bin, _norm_option_label(option))
+
+
+def match_coop_reward_option(
+    target: Any,
+    candidates: list[Any] | tuple[Any, ...],
+    *,
+    frame_size: tuple[int, int] = (1280, 720),
+    viewport: tuple[int, int, int, int] | None = None,
+    require_available: bool = True,
+) -> Any | None:
+    """
+    在后续帧的候选卡片中按空间坐标重合（bbox/tap_point）+ 文本标签匹配与 `target` 相同的物理卡，
+    彻底消除前排置灰卡漏识引发的 `col_idx` 错位点错卡问题。
+    """
+    import difflib
+
+    target_lbl = _norm_option_label(target)
+    best_opt: Any | None = None
+    best_score = -1.0
+    for cand in candidates or ():
+        if require_available and not getattr(cand, "available", True):
+            continue
+        sp_score = _option_spatial_score(target, cand, frame_size=frame_size, viewport=viewport)
+        if sp_score < 0.0:
+            continue
+        cand_lbl = _norm_option_label(cand)
+        text_bonus = 0.0
+        if target_lbl and cand_lbl:
+            if target_lbl == cand_lbl:
+                text_bonus = 0.60
+            elif target_lbl in cand_lbl or cand_lbl in target_lbl:
+                text_bonus = 0.40
+            else:
+                sim = difflib.SequenceMatcher(None, target_lbl, cand_lbl).ratio()
+                if sim >= 0.45:
+                    text_bonus = 0.35 * sim
+                elif sp_score < 1.15:
+                    # 空间重合不够高且文案明显不同，防跨卡错配
+                    continue
+        total = sp_score + text_bonus
+        if total > best_score:
+            best_score = total
+            best_opt = cand
+    return best_opt
+
+
+def is_coop_option_excluded(
+    option: Any,
+    excluded_options: list[Any] | tuple[Any, ...] | set[Any],
+    *,
+    frame_size: tuple[int, int] = (1280, 720),
+    viewport: tuple[int, int, int, int] | None = None,
+) -> bool:
+    """判断候选项是否命中已排除列表（支持直接传入历史 Option 对象或空间键，绝不因 col_idx 偏移误排邻卡）。"""
+    if not excluded_options:
+        return False
+    opt_key = coop_option_spatial_key(option, frame_size=frame_size, viewport=viewport)
+    for item in excluded_options:
+        if isinstance(item, tuple) and len(item) == 3:
+            if item == opt_key:
+                return True
+            continue
+        if match_coop_reward_option(
+            item,
+            [option],
+            frame_size=frame_size,
+            viewport=viewport,
+            require_available=False,
+        ) is not None:
+            return True
+    return False

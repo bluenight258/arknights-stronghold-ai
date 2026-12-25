@@ -66,7 +66,7 @@ class TestAdapter:
         assert map_proto_map_id("act3autochess_m05", {"m05"}) == "m05"
         assert map_proto_map_id("unknown_map", {"m05"}) is None
         assert compute_remaining_deploy(_make_snapshot(board=[{"col": 1}, {"col": 2}]), deploy_cap=10) == 8
-        assert compute_remaining_deploy(_make_snapshot(board=[]), deploy_cap=None) == 3  # 无显式上限时按 term 兜底
+        assert compute_remaining_deploy(_make_snapshot(board=[]), deploy_cap=None) == 8  # PKT-16: 默认上限 8，不误用商店等级 term
 
     def test_snapshot_to_live_screen_state_fields(self):
         geo = SimpleNamespace(

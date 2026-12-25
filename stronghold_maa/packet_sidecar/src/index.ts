@@ -5,14 +5,56 @@ import { PcapngTail } from '@ref/live/pcapng-tail';
 import { LiveCapture, type CaptureBackend } from '@ref/live/capture';
 import { SessionTracker, CAPTURE_PORTS_SPEC, type SidecarConfig } from './core';
 
+let stdoutClosed = false;
+let stderrClosed = false;
+
+function isBrokenPipeError(err: any): boolean {
+  const code = err && typeof err === 'object' ? String(err.code || '') : '';
+  return code === 'EPIPE' || code === 'ERR_STREAM_DESTROYED' || code === 'EOF';
+}
+
+process.stdout.on('error', (err: NodeJS.ErrnoException) => {
+  stdoutClosed = true;
+  if (isBrokenPipeError(err)) return;
+  logError(`stdout error: ${err && err.message ? err.message : err}`);
+});
+process.stdout.on('close', () => {
+  stdoutClosed = true;
+});
+
+process.stderr.on('error', (err: NodeJS.ErrnoException) => {
+  stderrClosed = true;
+  if (isBrokenPipeError(err)) return;
+});
+process.stderr.on('close', () => {
+  stderrClosed = true;
+});
+
 function send(obj: Record<string, unknown>): void {
-  process.stdout.write(JSON.stringify(obj) + '\n');
+  if (stdoutClosed || process.stdout.destroyed || process.stdout.writableEnded || !process.stdout.writable) {
+    return;
+  }
+  try {
+    process.stdout.write(JSON.stringify(obj) + '\n');
+  } catch (err: any) {
+    stdoutClosed = true;
+    if (!isBrokenPipeError(err)) {
+      logError(`stdout write error: ${err && err.message ? err.message : err}`);
+    }
+  }
 }
 function logInfo(msg: string, extra?: Record<string, unknown>): void {
   send({ type: 'log', level: 'info', message: msg, ts: Date.now(), ...(extra || {}) });
 }
 function logError(msg: string): void {
-  process.stderr.write(msg + '\n');
+  if (stderrClosed || process.stderr.destroyed || process.stderr.writableEnded || !process.stderr.writable) {
+    return;
+  }
+  try {
+    process.stderr.write(msg + '\n');
+  } catch {
+    stderrClosed = true;
+  }
 }
 
 function argVal(flag: string): string | null {
@@ -243,6 +285,7 @@ if (hasFlag('--self-check')) {
     }
   });
   process.stdin.on('end', () => { runner.stop(true).catch(() => process.exit(0)); });
+  process.stdin.on('error', () => { runner.stop(true).catch(() => process.exit(0)); });
   process.on('SIGINT', () => { runner.stop(true).catch(() => process.exit(0)); });
   process.on('SIGTERM', () => { runner.stop(true).catch(() => process.exit(0)); });
 }

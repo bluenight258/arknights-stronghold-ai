@@ -438,7 +438,7 @@ class UnitProfile:
 
 @dataclass(frozen=True)
 class CachedPlacement:
-    """将 PlacedUnit 与其在当前地图上的路径/对空/隐匿投影预先绑定，加速评分 3x。"""
+    """将 PlacedUnit 与其在当前地图上的路径/对空/隐匿/驻场首领投影预先绑定，加速评分 3x。"""
 
     pu: PlacedUnit
     route_hits: frozenset[tuple[int, int]]
@@ -447,6 +447,9 @@ class CachedPlacement:
     fly_lo_hits: frozenset[tuple[int, int]]
     fly_all_hits: frozenset[tuple[int, int]]
     hide_route_hits: int
+    leader_atk_hit: bool = False
+    leader_sk_hit: bool = False
+    leader_cov: int = 0
 
 
 @dataclass
@@ -475,6 +478,8 @@ class WaveContext:
     cp_cache: dict[tuple[int, tuple[int, int], str], CachedPlacement]
     useful_facings: dict[tuple[int, tuple[int, int]], tuple[str, ...]]
     legal_tiles: tuple[tuple[tuple[int, int], ...], ...]
+    leader_cells: frozenset[tuple[int, int]] = frozenset()
+    can_hit_leader: tuple[bool, ...] = ()
 
 
 def _build_wave_context(
@@ -708,12 +713,15 @@ def _build_wave_context(
     fly_up = topo.upper_fly
     fly_lo = topo.lower_fly
     fly_all = map_data.fly_cell_set
+    leader_cells = getattr(map_data, "leader_cells", frozenset()) or frozenset()
     tiles = map_data.tiles
     all_tile_set = set(topo.all_tiles)
+    can_hit_leader_list: list[bool] = []
 
     for i, u in enumerate(units):
         pr = profiles[i]
         lt: list[tuple[int, int]] = []
+        unit_can_hit_leader = False
         for cell in topo.all_tiles:
             tile = tiles[cell]
             if not can_place_unit_on_tile(u, tile):
@@ -721,7 +729,7 @@ def _build_wave_context(
             lt.append(cell)
             col, row = cell
             good_f: list[str] = []
-            seen_eff_sig: set[tuple[frozenset[tuple[int, int]], frozenset[tuple[int, int]]]] = set()
+            seen_eff_sig: set[Any] = set()
             for f in FACINGS:
                 atk_c = compute_attack_cells(col, row, u.range_offsets, f)
                 sk_c = compute_attack_cells(col, row, u.skill_range_offsets, f) if u.skill_range_offsets else atk_c
@@ -747,6 +755,21 @@ def _build_wave_context(
                     if u.reveals_invis
                     else 0
                 )
+                l_atk = bool(
+                    leader_cells
+                    and not pr.is_pure_healer
+                    and not u.attacks_only_during_skill
+                    and not leader_cells.isdisjoint(atk_c)
+                )
+                l_sk = bool(
+                    leader_cells
+                    and not pr.is_pure_healer
+                    and u.periodic_skill_iv > 0.0
+                    and not leader_cells.isdisjoint(sk_c)
+                )
+                l_cov = int(l_atk) + int(l_sk)
+                if l_cov > 0:
+                    unit_can_hit_leader = True
                 cp_cache[(i, cell, f)] = CachedPlacement(
                     pu=pu,
                     route_hits=r_hits,
@@ -755,24 +778,30 @@ def _build_wave_context(
                     fly_lo_hits=f_lo,
                     fly_all_hits=f_all,
                     hide_route_hits=hide_h,
+                    leader_atk_hit=l_atk,
+                    leader_sk_hit=l_sk,
+                    leader_cov=l_cov,
                 )
-                # Full 模式朝向剪枝：保留全部方向性/友军互动型干员朝向，仅剔除无任何敌/友投影的空朝向
+                # Full 模式朝向剪枝：保留全部方向性/友军互动型干员朝向，仅剔除无任何敌/友/首领投影的空朝向
                 if f in pr.unique_facings:
                     if pr.is_directional:
                         good_f.append(f)
                     elif pr.is_pure_healer or u.incantation_medic or u.witness_aegir_deploy_in_range:
                         eff_h = atk_c & all_tile_set
-                        if eff_h and (eff_h, eff_h) not in seen_eff_sig:
-                            seen_eff_sig.add((eff_h, eff_h))
+                        sig_h = (eff_h, eff_h, l_atk, l_sk)
+                        if (eff_h or l_cov > 0) and sig_h not in seen_eff_sig:
+                            seen_eff_sig.add(sig_h)
                             good_f.append(f)
                     else:
                         eff_a = r_hits | f_up | f_lo
                         eff_s = sk_r_hits | f_up | f_lo
-                        if (eff_a or eff_s) and (eff_a, eff_s) not in seen_eff_sig:
-                            seen_eff_sig.add((eff_a, eff_s))
+                        sig_d = (eff_a, eff_s, l_atk, l_sk)
+                        if (eff_a or eff_s or l_cov > 0) and sig_d not in seen_eff_sig:
+                            seen_eff_sig.add(sig_d)
                             good_f.append(f)
             useful_facings[(i, cell)] = tuple(good_f) if good_f else (pr.unique_facings[0],)
         legal_tiles_list.append(tuple(lt))
+        can_hit_leader_list.append(unit_can_hit_leader)
 
     return WaveContext(
         map_data=map_data,
@@ -799,6 +828,8 @@ def _build_wave_context(
         cp_cache=cp_cache,
         useful_facings=useful_facings,
         legal_tiles=tuple(legal_tiles_list),
+        leader_cells=leader_cells,
+        can_hit_leader=tuple(can_hit_leader_list),
     )
 
 
@@ -840,7 +871,7 @@ def _fast_place_at_cell_cp(
     has_flying = ctx.has_flying
 
     best_cp: CachedPlacement | None = None
-    best_sc = -1e9
+    best_rank: tuple[int, float] = (-1, -1e9)
     is_pure_h = u.is_healer and (not u.incantation_medic)
     is_sa = u.name == "凛御银灰"
 
@@ -901,8 +932,9 @@ def _fast_place_at_cell_cp(
                 + tie_bias
             )
 
-        if sc > best_sc:
-            best_sc = sc
+        rank = (cp.leader_cov, sc)
+        if rank > best_rank:
+            best_rank = rank
             best_cp = cp
 
     assert best_cp is not None
@@ -922,7 +954,7 @@ def _triggers_env_guard(ctx: WaveContext, u_idx: int, cell: tuple[int, int], occ
                 if t.is_high or t.is_sealed_ground or (not t.on_route):
                     return True
 
-    if (not ctx.is_boss) and cell[0] >= 5 and tile.dist_to_blue >= 6.0:
+    if (not ctx.is_boss) and (not ctx.leader_cells) and cell[0] >= 5 and tile.dist_to_blue >= 6.0:
         is_heavy = u.is_defender or u.block >= 3
         for c in legal:
             if c not in occupied and c[0] <= 4:
@@ -1136,6 +1168,8 @@ def score_layout_cp(ctx: WaveContext, cps: list[CachedPlacement]) -> float:
     sargon_stage = ctx.sargon_stage
     has_any_healer = ctx.has_any_healer
 
+    leader_cells = ctx.leader_cells
+    can_hit_leader = ctx.can_hit_leader
     cell_to_idx: dict[tuple[int, int], int] = {}
     blocker_cells: dict[tuple[int, int], int] = {}
     healer_indices: list[int] = []
@@ -1160,7 +1194,8 @@ def score_layout_cp(ctx: WaveContext, cps: list[CachedPlacement]) -> float:
             if pr.has_distinct_skill_range:
                 reveal_cells.update(cp.sk_route_hits)
         if pr.debuff_aura_val > 0.0:
-            aura_list.append((cp.route_hits, pr.debuff_aura_val))
+            aura_cov = cp.route_hits | (p.attack_cells & leader_cells) if leader_cells else cp.route_hits
+            aura_list.append((aura_cov, pr.debuff_aura_val))
 
     has_free_safe_tile = occupied_safe < len(topo.safe_tiles)
 
@@ -1327,6 +1362,8 @@ def score_layout_cp(ctx: WaveContext, cps: list[CachedPlacement]) -> float:
         u = cp.pu.unit
         if u.mlynar_true_aura_ratio > 0.0:
             mlynar_cells.update(cp.sk_route_hits)
+            if leader_cells:
+                mlynar_cells.update(cp.pu.skill_attack_cells & leader_cells)
         if sargon_stage >= 2 and u.is_sargon and u.periodic_skill_iv > 0.0:
             for c in cp.sk_route_hits:
                 sargon_cover_cnt[c] = sargon_cover_cnt.get(c, 0) + 1
@@ -1533,12 +1570,46 @@ def score_layout_cp(ctx: WaveContext, cps: list[CachedPlacement]) -> float:
                 eff_cov = base_cov
                 eff_choke = choke_cov
 
-            if eff_cov <= 1e-6:
+            if eff_cov <= 1e-6 and cp.leader_cov == 0:
                 score -= 55.0 + pr.dps_weight * 32.0
-            elif eff_choke <= 1e-6 and primary_choke_cells:
+            elif eff_choke <= 1e-6 and primary_choke_cells and cp.leader_cov == 0:
                 score -= (28.0 if is_boss else 8.0) * pr.dps_weight
 
-            unit_fire = unit_eff_w * (eff_cov * 3.8 + eff_choke * (4.2 if is_boss else 2.2))
+            leader_fire = 0.0
+            if leader_cells:
+                if cp.leader_cov > 0:
+                    l_basic_w = (
+                        (0.0 if u.attacks_only_during_skill else (1.0 - sk_active_w))
+                        if cp.leader_atk_hit
+                        else 0.0
+                    )
+                    l_skill_w = (
+                        (
+                            1.0
+                            if (u.liberator_mode or u.attacks_only_during_skill)
+                            else max(sk_active_w, 0.35 if u.periodic_skill_iv > 0.0 else 0.0)
+                        )
+                        if cp.leader_sk_hit
+                        else 0.0
+                    )
+                    l_frac = min(1.35, l_basic_w + l_skill_w)
+                    l_hit_cells = (p.attack_cells | p.skill_attack_cells) & leader_cells
+                    l_dm = 1.0
+                    if u.distant_dmg_mult > 1.0 and l_hit_cells:
+                        min_l_dist = min(abs(lc[0] - pc) + abs(lc[1] - pr_r) for lc in l_hit_cells)
+                        if min_l_dist >= 3:
+                            l_dm = u.distant_dmg_mult
+                            distant_bonus += (l_dm - 1.0) * 16.0 * pr.dps_weight
+                    l_nm = u.non_moving_atk_mult if u.non_moving_atk_mult > 1.0 else 1.0
+                    l_ml = 1.18 if (u.is_kazimierz and not mlynar_cells.isdisjoint(l_hit_cells)) else 1.0
+                    leader_fire = unit_eff_w * (52.0 * cp.leader_cov + 40.0 * l_frac) * l_dm * l_nm * l_ml
+                elif i < len(can_hit_leader) and can_hit_leader[i]:
+                    # 驻场静止首领关：本干员有合法落位能打到首领却未覆盖，施加强惩罚避免背对或够不到首领
+                    in_front_block = cell in front_blockers
+                    miss_scale = 0.45 if in_front_block else 1.0
+                    score -= (48.0 + pr.dps_weight * 44.0) * miss_scale
+
+            unit_fire = unit_eff_w * (eff_cov * 3.8 + eff_choke * (4.2 if is_boss else 2.2)) + leader_fire
             total_killzone_dps_score += unit_fire
             score += unit_fire + distant_bonus
 
@@ -1641,8 +1712,9 @@ def score_layout_cp(ctx: WaveContext, cps: list[CachedPlacement]) -> float:
             score += early_frac * (0.35 + 0.65 * l0_frac) * cfg.boss_uptime_weight
 
     # 7) 团队协同与对空双线
+    aura_targets = primary_choke_cells | leader_cells if leader_cells else primary_choke_cells
     for a_cells, d_val in aura_list:
-        if a_cells & primary_choke_cells:
+        if a_cells & aura_targets:
             score += d_val * min(45.0, total_killzone_dps_score * 0.22 + 12.0)
 
     if sargon_stage >= 2 and sargon_cover_cnt:
@@ -1731,6 +1803,8 @@ def _best_cp_quick(
             sc += len(cp.route_hits & choke_cells) * 18.0 + len(cp.route_hits) * 4.5
             if pr.has_distinct_skill_range:
                 sc += len(cp.sk_route_hits & choke_cells) * 14.0 + len(cp.sk_route_hits) * 3.0
+            if ctx.leader_cells and cp.leader_cov > 0:
+                sc += cp.leader_cov * 95.0 + (24.0 if cp.leader_atk_hit else 0.0) + (20.0 if cp.leader_sk_hit else 0.0)
             if ctx.has_flying and (u.anti_air or u.skill_anti_air):
                 sc += (len(cp.fly_up_hits) + len(cp.fly_lo_hits)) * 8.5
             if u.incantation_medic:
@@ -1904,10 +1978,11 @@ def _construct_seed_from_anchor(
                     else:
                         sc += -8.0 if (blocker_cells and tile.dist_to_blue < min_blk_dist) else -65.0
                 if (not ctx.cfg.ranged_threat_only_when_positive) or ctx.ranged_ratio > 1e-6:
-                    if cell[0] <= max_blk_col:
-                        sc += 7.0
-                    elif cell[0] > max_blk_col + 1:
-                        sc -= 10.0 * (cell[0] - max_blk_col - 1)
+                    if not (ctx.leader_cells and cp.leader_cov > 0):
+                        if cell[0] <= max_blk_col:
+                            sc += 7.0
+                        elif cell[0] > max_blk_col + 1:
+                            sc -= 10.0 * (cell[0] - max_blk_col - 1)
             else:
                 if tile.is_sealed_ground:
                     sc += 18.0
@@ -1926,6 +2001,8 @@ def _construct_seed_from_anchor(
 
             cov_r = (cp.route_hits | cp.sk_route_hits) if pr.has_distinct_skill_range else cp.route_hits
             sc += len(cov_r & choke_set) * (22.0 if is_boss else 14.0) + len(cov_r) * 4.5
+            if ctx.leader_cells and cp.leader_cov > 0:
+                sc += cp.leader_cov * 110.0 + (26.0 if cp.leader_atk_hit else 0.0) + (22.0 if cp.leader_sk_hit else 0.0)
             if u.distant_dmg_mult > 1.0 and choke_set:
                 if any(topo.manhat_dist[(cell, c)] >= 3 for c in (cov_r & choke_set)):
                     sc += 18.0

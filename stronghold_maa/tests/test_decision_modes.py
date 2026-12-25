@@ -294,7 +294,7 @@ def test_interface_mode_visible_to_every_automation_route():
     nodes = package["option"]["决策大脑"]["cases"][1]["pipeline_override"].keys()
     for case, key in zip(mode["cases"], (MODEL, ASSISTED), strict=True):
         assert case["pipeline_override"].keys() == nodes
-        assert all(node["custom_action_param"] == {"decision_mode": key}
+        assert all(node["attach"] == {"decision_mode": key}
                    for node in case["pipeline_override"].values())
     for task in package["task"]:
         assert ("决策大脑" in task.get("option", [])) == ("ONNX 决策模式" in task.get("option", []))

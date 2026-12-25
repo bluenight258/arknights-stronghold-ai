@@ -51,6 +51,11 @@ def _expected_equipment_gain(r: PendingReceipt, s: PacketMatchState, changed: se
                 and not item.get("elite"))
 
 
+def is_in_place_turn(r: PendingReceipt) -> bool:
+    """In-place facing change on the same board cell cannot use two-endpoint occupancy checks."""
+    return r.kind == "layout" and r.origin is not None and r.origin == r.target
+
+
 def movement_snapshot_current(r: PendingReceipt, s: PacketMatchState) -> bool:
     """A drag with two distinct endpoints and no change to the packet inventory."""
     if (r.kind not in ("layout", "bench") or not r.name or not r.round or r.money is None
@@ -273,8 +278,13 @@ def read_shop_observation(r: PendingReceipt, *, owner: Any, actor: Any, context:
     if st.level != r.level:
         return None
     if r.kind == "refresh":
-        paid = (not r.free and same_credits and type(r.refresh_cost) is int and r.refresh_cost > 0
-                and st.money == r.money - r.refresh_cost)
+        if r.refresh_cost is None:
+            ocr_cost = getattr(st, "refresh_cost", None)
+            eff_cost = ocr_cost if (type(ocr_cost) is int and ocr_cost > 0) else 1
+        else:
+            eff_cost = r.refresh_cost
+        paid = (not r.free and same_credits and type(eff_cost) is int and eff_cost > 0
+                and st.money == r.money - eff_cost)
         free = r.free > 0 and st.free_refreshes == r.free - 1 and st.money == r.money
         if (paid or free) and not sold and len(cards) >= len(offers) and any(
                 (offers.get(i) or {}).get("name") != c.name for i, c in cards.items()):
@@ -420,7 +430,7 @@ def inspect_target(
         result = _checked_review_frame(
             owner=owner, actor=actor, context=context, round_num=round_num, money=target.money, trace=trace,
             expected_expanded=expected_expanded, require_expanded=needs_open,
-            allow_open=allow_open and bench_target,
+            allow_open=allow_open and needs_open,
         )
         if result is None:
             return None
@@ -455,13 +465,13 @@ def inspect_target(
     frame = checked_frame(allow_open=True)
     if frame is None:
         return False
-    if not frame[1] and bench_target:
+    if not frame[1] and needs_open:
         time.sleep(.12)
         if checked_frame(False, allow_open=True) is None or not before_click():
             return False
         owner._check_auto_input("click_inspect_uncertain")
         actor.ensure_shop_open(False)
-        # The zoom changes every bench coordinate. Always recapture instead
+        # The zoom changes every bench and board coordinate. Always recapture instead
         # of mapping the old frame to an expanded shelf.
         time.sleep(.2)
         frame = checked_frame(True)

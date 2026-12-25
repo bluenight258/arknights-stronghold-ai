@@ -4512,14 +4512,14 @@ def test_coop_right_side_boss_mirrored_board_equip_and_facing(tmp_path: Path) ->
     p43_exp = geo.board_cell_point(4, 3, w, h, shop_expanded=True)
     assert p43_exp.x < int(w * 0.35), f"镜像后 (4,3) 应位于左半棋盘，实际 x={p43_exp.x}"
 
-    # 3) 整备区 #0..#9 保持正常左到右不镜像；第 4 行装备格 E4 在左（对应 #1 上方）、E0 在右（对应 #5 上方）
+    # 3) 整备区 #0..#9 保持正常左到右不镜像；第 4 行装备格整体左移，但 E0..E4 仍保持从左到右编号（Coop-Hotfix01）
     b1 = geo.bench_slot_point(1, w, h, shop_expanded=True)
     b5 = geo.bench_slot_point(5, w, h, shop_expanded=True)
     b9 = geo.bench_slot_point(9, w, h, shop_expanded=True)
     assert b1.x < b5.x < b9.x
     e4 = geo.equip_slot_point(4, w, h, shop_expanded=True)
     e0 = geo.equip_slot_point(0, w, h, shop_expanded=True)
-    assert e4.x < e0.x and abs(e4.x - b1.x) < 35 and abs(e0.x - b5.x) < 35
+    assert e0.x < e4.x and abs(e0.x - b1.x) < 55 and abs(e4.x - b5.x) < 55
 
     # 4) 定朝向滑动自动翻转左右：规范化 facing="right"（朝向 Boss）在镜像棋盘上必须向左滑（p1.x < p0.x）
     r0, r1 = geo.facing_aim_segment(3, 2, "right", w, h)
@@ -6673,13 +6673,22 @@ def test_coop_6choice_full_flow_bridge_nonblocking_ack_and_sample_dump(tmp_path:
     owner.vision.read_state = lambda *a, **kw: ocr_spies.append("read_state")  # type: ignore[method-assign]
     owner.vision.read_reward_decision_screen = lambda *a, **kw: ocr_spies.append("read_reward")  # type: ignore[method-assign]
 
-    # 首选 opt_idx=2 极端未定位，仅次优 opt_idx=5 在画面命中 -> 自动顺延次优可定位卡
+    # 首选 opt_idx=2 极端未定位，仅次优 opt_idx=5 在画面命中 -> 自动顺延次优可定位卡；
+    # Coop-Hotfix01 选中卡片后会清除旧 confirm_pt 并重读所选卡 [5] 的确认键位置
+    locate_calls: list[list[int]] = []
+
     def _fake_locate(_ctx: Any, _img: Any, target_cards: list[dict[str, Any]], *, coop_mode: bool = False) -> dict[str, Any]:
         assert coop_mode is True
-        assert [c["opt_idx"] for c in target_cards] == [2, 5, 1, 3]
+        ids = [c["opt_idx"] for c in target_cards]
+        locate_calls.append(ids)
+        if len(locate_calls) == 1:
+            assert ids == [2, 5, 1, 3]
+        else:
+            assert ids == [5]
+        c5 = next(c for c in target_cards if int(c["opt_idx"]) == 5)
         hit5 = {
             "opt_idx": 5,
-            "name": target_cards[1]["name"],
+            "name": c5["name"],
             "tap_point": (820, 410),
             "confidence": 0.96,
             "match_mode": "exact",

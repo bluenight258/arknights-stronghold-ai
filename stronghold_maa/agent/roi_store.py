@@ -107,8 +107,8 @@ def normalize_and_validate_roi_config(raw: Any) -> tuple[dict[str, Any] | None, 
         vp_clean = _clean_norm_rect(raw_vp, min_span=0.35)
         if vp_clean is None:
             return None, "viewport 必须为合法的 4 元归一化数组 [x, y, w, h]（宽高 >= 0.35）"
-        # 只折叠完整画面，不能吞掉用户手动设置的 1 像素裁边。
-        if vp_clean == [0.0, 0.0, 1.0, 1.0]:
+        # 仅在 auto / 16:9 模式下将完整画面折为 None；custom 模式必须完整保留 [0.0, 0.0, 1.0, 1.0] 以支持非 16:9 全屏校准。
+        if mode in ("auto", "16:9") and vp_clean == [0.0, 0.0, 1.0, 1.0]:
             vp_clean = None
 
     raw_rois = raw.get("rois")

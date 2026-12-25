@@ -591,6 +591,19 @@ async function captureFreshRoiFrame() {
   const btn = document.getElementById("btnRoiGrab");
   if (btn) btn.disabled = true;
   try {
+    let baseTs = Number((typeof latestAvailableShotTs !== "undefined" ? latestAvailableShotTs : 0) || (typeof lastShotTs !== "undefined" ? lastShotTs : 0) || 0);
+    let wasAlreadyRunning = false;
+    try {
+      const preRes = await fetch("/api/status");
+      if (preRes.ok) {
+        const preSt = await preRes.json();
+        const preTs = Number(preSt && preSt.screenshot_ts ? preSt.screenshot_ts : 0);
+        if (Number.isFinite(preTs) && preTs > 0) baseTs = preTs;
+        wasAlreadyRunning = preSt && preSt.status === "running";
+      }
+    } catch (_err) {}
+    if (visit !== roiVisitId || !dlg?.open) return;
+
     const r = await fetch("/api/capture-frame", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -602,10 +615,44 @@ async function captureFreshRoiFrame() {
       showToast(data.message || data.error || "抓帧失败，请确认模拟器或游戏窗口已连接");
       return;
     }
+
+    const maxWaitMs = wasAlreadyRunning ? 2500 : 15000;
+    const startedAt = Date.now();
+    let sawRunning = false;
+    let gotNewFrame = false;
+    while (Date.now() - startedAt < maxWaitMs) {
+      await new Promise(resolve => setTimeout(resolve, 200));
+      if (visit !== roiVisitId || !dlg?.open) return;
+      try {
+        const stRes = await fetch("/api/status");
+        if (!stRes.ok) continue;
+        const st = await stRes.json();
+        const curTs = Number(st && st.screenshot_ts ? st.screenshot_ts : 0);
+        const curStatus = String((st && st.status) || "idle");
+        if (curStatus === "running" || curStatus === "stopping") {
+          sawRunning = true;
+        }
+        if (Number.isFinite(curTs) && curTs > baseTs) {
+          gotNewFrame = true;
+          break;
+        }
+        if (!wasAlreadyRunning && curStatus === "idle" && (sawRunning || Date.now() - startedAt >= 400)) {
+          break;
+        }
+      } catch (_err) {}
+    }
+
+    if (visit !== roiVisitId || !dlg?.open) return;
     const frame = await _fetchRoiConfig(roiState.aspectMode, true, true);
     if (!frame || visit !== roiVisitId || !dlg.open) return;
     _loadRoiSnapshotImage();
-    showToast("已抓取最新静帧");
+    if (gotNewFrame) {
+      showToast("已抓取最新静帧");
+    } else if (wasAlreadyRunning) {
+      showToast("已刷新当前静帧");
+    } else {
+      showToast("抓帧任务已结束但未生成新截图，请确认模拟器或游戏窗口已连接");
+    }
   } catch (e) {
     if (visit === roiVisitId && dlg?.open) showToast(`抓帧失败：${e.message || e}`);
   } finally {

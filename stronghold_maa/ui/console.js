@@ -222,6 +222,7 @@ async function startTask() {
     prefer_hotkeys: byId("chkHotkeys").checked,
     auto_next: byId("chkAutoNext") ? byId("chkAutoNext").checked : true,
     farm_badges: farmBadges,
+    pause_before_ready: byId("chkPauseBeforeReady") ? Boolean(byId("chkPauseBeforeReady").checked) : false,
     reset_memory: byId("chkResetMemoryOnStart") ? byId("chkResetMemoryOnStart").checked : true,
     ui_scale: parseFloat(byId("selScale").value || "1.0"),
   };
@@ -570,6 +571,7 @@ async function onSelMapChange() {
   if (edMap && !memEditorDirty) {
     edMap.value = mid;
     syncCustomSelect(edMap);
+    if (typeof syncEdScalarBaseline === "function") syncEdScalarBaseline("edMapId", mid);
   }
 
   if (lastTaskStatus === "running") {

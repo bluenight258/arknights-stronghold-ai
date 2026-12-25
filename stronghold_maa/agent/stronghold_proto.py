@@ -888,7 +888,7 @@ def is_plausible_arknights_header(msg: int, length: int, expected_dir: str | Non
     role = classify_arknights_msg_role(msg)
     if role is None:
         return False
-    if expected_dir is not None:
+    if expected_dir is not None and msg != 311:
         inferred = infer_arknights_msg_dir(msg)
         if inferred is not None and inferred != expected_dir:
             return False
@@ -1189,7 +1189,7 @@ class StrongholdFlowTracker:
     def _slice(self, flow: _DirectFlowState, out: list[ProtoFrame]) -> None:
         while len(flow.buf) >= 8:
             flen, msg = struct.unpack_from("!II", flow.buf, 0)
-            if flen > MAX_FRAME_LEN:
+            if flen > MAX_FRAME_LEN or not is_plausible_arknights_header(msg, flen, flow.dir):
                 self.resets += 1
                 sync_off = _find_custom_prefix_sync_offset(flow.buf, flow.dir)
                 if sync_off > 0:
@@ -1716,19 +1716,17 @@ class LocalProxyFlowRouter:
     ) -> None:
         while len(half.buf) >= 8:
             flen, msg = struct.unpack_from("!II", half.buf, 0)
-            if flen > MAX_FRAME_LEN:
+            expected_dir = self._dir_of(conn, half.side)
+            if flen > MAX_FRAME_LEN or not is_plausible_arknights_header(msg, flen, expected_dir):
                 if conn.role == "pending":
                     self._reject_conn(conn)
                     break
                 self.resets += 1
-                sync_off = _find_custom_prefix_sync_offset(half.buf, self._dir_of(conn, half.side))
+                sync_off = _find_custom_prefix_sync_offset(half.buf, expected_dir)
                 if sync_off > 0:
                     del half.buf[:sync_off]
                     continue
                 half.buf.clear()
-                break
-            if conn.role == "pending" and not is_plausible_arknights_header(msg, flen, self._dir_of(conn, half.side)):
-                self._reject_conn(conn)
                 break
             if len(half.buf) < 8 + flen:
                 break
@@ -4863,7 +4861,8 @@ class StrongholdBinaryDecoder:
         parsed = parse_room_ban_pool(data)
         if parsed is None:
             return
-        if self.phase == "spectator" and parsed.sets:
+        was_spectator = self.phase == "spectator"
+        if was_spectator:
             self._reset_match_state()
         self.room_state = parsed.state
         self.mode_id = parsed.mode_id
@@ -4872,6 +4871,20 @@ class StrongholdBinaryDecoder:
         if self.round_num is None:
             self.phase = "prematch"
         if not parsed.sets:
+            if was_spectator:
+                out.append(
+                    (
+                        "ban_sync",
+                        {
+                            "source": "prematch",
+                            "room_state": parsed.state,
+                            "mode_id": parsed.mode_id,
+                            "battle_addr": parsed.battle_addr,
+                            "source_msg": 802,
+                        },
+                        ts_sec,
+                    )
+                )
             return
         banned_core, banned_add = self._split_banned_bonds(parsed.sets[0].banned_bonds)
         unk_bonds: list[int | str] = []
@@ -5221,6 +5234,12 @@ class StrongholdBinaryDecoder:
                 for o in offers:
                     if not self.catalog.is_char(o.chess) and not self.catalog.is_item(o.chess):
                         unk_chess.append(o.chess)
+            elif 0 <= head.shelf < len(data) and data[head.shelf] == 0:
+                shop_cards = []
+                self.last_shop_cards = []
+                self.last_in_promo_pick = False
+                self.last_frozen = False
+                frozen = False
 
         wave_limit = segs[0].offset if segs else len(data)
         wave_entries = parse_wave(data, wave_limit, round_num)
@@ -5436,11 +5455,17 @@ class StrongholdBinaryDecoder:
         if not (1 <= round_num <= 30):
             return
         if self.round_num != round_num:
+            prev_round = self.round_num
             self.round_num = round_num
             self.round_kills = 0
             self.round_leaks = 0
             if self.phase == "idle":
                 self.phase = "prep"
+                self.is_ready = False
+            elif prev_round is not None and round_num > prev_round:
+                if self.phase in ("waiting", "battle", "idle"):
+                    self.phase = "prep"
+                self.is_ready = False
             self._begin_wave(round_num)
 
         if data[2] <= 120:
@@ -5547,7 +5572,7 @@ class StrongholdBinaryDecoder:
             return
         ack_seq = _u32(data, 0)
         seat = data[7]
-        if self._seat_confirmed and 1 <= seat <= 4 and seat != self.my_seat:
+        if self.my_seat is not None and 1 <= seat <= 4 and seat != self.my_seat:
             return
         if self.my_seat is None and 1 <= seat <= 4 and data[8] == 0 and data[9] <= 120:
             self.my_seat = seat
@@ -5555,9 +5580,17 @@ class StrongholdBinaryDecoder:
         if data[9] <= 120:
             self.last_hp = data[9]
         if 1 <= data[10] <= 30:
-            if self.round_num != data[10]:
-                self._begin_wave(data[10])
-            self.round_num = data[10]
+            new_round = data[10]
+            prev_round = self.round_num
+            if prev_round != new_round:
+                self.round_num = new_round
+                self.round_kills = 0
+                self.round_leaks = 0
+                if prev_round is not None and new_round > prev_round:
+                    if self.phase in ("waiting", "battle", "idle"):
+                        self.phase = "prep"
+                    self.is_ready = False
+                self._begin_wave(new_round)
             if self.phase == "idle":
                 self.phase = "prep"
         if 1 <= data[11] <= 6:
@@ -5619,7 +5652,7 @@ class StrongholdBinaryDecoder:
             "in_promo_pick": in_promo_pick,
             "is_rest_phase": (self.phase in ("idle", "prep") and not self.decision_active),
             "is_battle": self.phase in ("battle", "assist"),
-            "shop_expanded": True,
+            "is_ready": self.is_ready,
             "roster_known": bool(self.roster is not None),
             "replace_shop": True,
             "incremental": False,
@@ -5823,28 +5856,45 @@ class StrongholdBinaryDecoder:
         units_raw = parse_layout(data)
         if units_raw is None:
             return
-        self.layout = units_raw
-        self.layout_known = True
         units_proj, summons_proj, bench_proj, equip_proj = self._project_layout(self.roster, units_raw)
         rk = bool(self.roster is not None)
         out.append(
             (
                 "board_sync",
-                {"units": units_proj, "summons": summons_proj, "incremental": False, "roster_known": rk, "source_msg": 327},
+                {
+                    "units": units_proj,
+                    "summons": summons_proj,
+                    "incremental": False,
+                    "roster_known": rk,
+                    "source_msg": 327,
+                    "source_dir": "c2s",
+                },
                 ts_sec,
             )
         )
         out.append(
             (
                 "bench_sync",
-                {"bench": bench_proj, "incremental": False, "roster_known": rk, "source_msg": 327},
+                {
+                    "bench": bench_proj,
+                    "incremental": False,
+                    "roster_known": rk,
+                    "source_msg": 327,
+                    "source_dir": "c2s",
+                },
                 ts_sec,
             )
         )
         out.append(
             (
                 "equip_sync",
-                {"equip_bag": equip_proj, "incremental": False, "roster_known": rk, "source_msg": 327},
+                {
+                    "equip_bag": equip_proj,
+                    "incremental": False,
+                    "roster_known": rk,
+                    "source_msg": 327,
+                    "source_dir": "c2s",
+                },
                 ts_sec,
             )
         )
@@ -5864,6 +5914,7 @@ class StrongholdBinaryDecoder:
             else:
                 self.decision_current_seat = None
                 completed = True
+                self.decision_active = False
         else:
             self.decision_current_seat = None
             completed = False

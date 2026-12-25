@@ -42,6 +42,8 @@ class AlphaArkTurn:
         self.k, self.actions = scale, actions
         self.actor = None
         self.ended = False
+        self.ready_submitted: bool | None = None
+        self.ready_clicked: bool | None = None
         self._pending_refresh = None
         self._pending_freeze = False
         self._last_offer = None
@@ -53,14 +55,110 @@ class AlphaArkTurn:
         self._last_current_promo = False
         self._placement_notes = []
 
-    def result(self):
+    @staticmethod
+    def _same_round_token(a: Any, b: Any) -> bool:
+        if a is None or b is None:
+            return False
+        if a == b:
+            return True
+        return {a, b} == {15, "?"}
+
+    def result(
+        self,
+        ready_submitted: bool | None = None,
+        ready_clicked: bool | None = None,
+    ):
         out = dict(engine=self.brain.active_engine_name, posture="alphaark",
                    actions=self.actions, gestures=len(self.actor.history) if self.actor else 0)
         if self._preview is not None:
-            out.update(gestures=0, preview=self._preview)
+            out.update(gestures=0, preview=self._preview, ready_submitted=False, ready_clicked=False)
+        else:
+            inferred_ready = False
+            if self.ended:
+                st_cur = getattr(self, "st", None)
+                token_fn = getattr(self.owner, "_state_round_token", None)
+                cur_tok = (
+                    token_fn(st_cur)
+                    if (callable(token_fn) and st_cur is not None)
+                    else getattr(st_cur, "round_num", None)
+                )
+                submitted_tok = getattr(self.owner, "_alpha_ready_submitted_round", None)
+                if self._same_round_token(cur_tok, submitted_tok):
+                    inferred_ready = True
+            sub = (
+                bool(ready_submitted)
+                if ready_submitted is not None
+                else (bool(self.ready_submitted) if self.ready_submitted is not None else inferred_ready)
+            )
+            clk = (
+                bool(ready_clicked)
+                if ready_clicked is not None
+                else (bool(self.ready_clicked) if self.ready_clicked is not None else sub)
+            )
+            out["ready_submitted"] = sub
+            out["ready_clicked"] = clk
         if self._placement_notes:
             out["placement_notes"] = self._placement_notes
         return out
+
+    def _bump_deploy_cap(self, target_cap: int, *, locked=(), reason: str = "") -> None:
+        env = getattr(self.brain, "env", None)
+        if env is None:
+            return
+        locked_all = set(locked) | set(getattr(self, "locked", ()) or ()) | set(
+            getattr(self.brain, "_override_locked_fields", ()) or ()
+        )
+        if "deploy_cap" in locked_all:
+            return
+        cur_cap = int(getattr(env, "_deploy_cap", getattr(env, "deploy_cap", 8)) or 8)
+        new_cap = min(9, max(cur_cap, int(target_cap)))
+        if new_cap > cur_cap and hasattr(env, "_deploy_cap"):
+            env._deploy_cap = new_cap
+            if reason:
+                _safe_print(f"  [人口上限更新] {reason}，部署上限 {cur_cap} → {new_cap}")
+
+    def _calibrate_deploy_cap_from_board(self, st, *, locked=()) -> None:
+        env = getattr(self.brain, "env", None)
+        if env is None:
+            return
+        cur_cap = int(getattr(env, "_deploy_cap", getattr(env, "deploy_cap", 8)) or 8)
+        if cur_cap >= 9:
+            return
+        o = self.owner
+        summons = set(getattr(o, "summon_board_cells", ()) or ())
+        records = getattr(o, "board_unit_records", None) or {}
+        board_meta = getattr(o, "board_unit_meta", None) or {}
+        confirmed_cells = {
+            cell
+            for cell, nm in records.items()
+            if cell not in summons
+            and nm
+            and not (board_meta.get(cell) or {}).get("uncertain")
+        }
+        occupied_non_summon = set(getattr(o, "occupied_board_cells", ()) or ()) - summons
+        unknown_board = occupied_non_summon - confirmed_cells
+        if len(confirmed_cells) > cur_cap:
+            self._bump_deploy_cap(
+                len(confirmed_cells),
+                locked=locked,
+                reason=f"已确认场上干员数 {len(confirmed_cells)} 超过当前上限",
+            )
+            return
+        rem = getattr(st, "remaining_deploy", None)
+        if (
+            not unknown_board
+            and not getattr(o, "_pending_board_merges", None)
+            and confirmed_cells
+            and rem is not None
+            and 0 <= int(rem) <= 9
+        ):
+            total = len(confirmed_cells) + int(rem)
+            if cur_cap < total <= 9:
+                self._bump_deploy_cap(
+                    total,
+                    locked=locked,
+                    reason=f"已确认盘面 {len(confirmed_cells)} + 剩余可部署 {int(rem)} = {total}",
+                )
 
     def check(self):
         self.owner._check_auto_input()
@@ -716,6 +814,7 @@ class AlphaArkTurn:
             if visible != set(range(10)):
                 raise AlphaArkError("免费晋升满员与整备区识别不一致，重新核对")
             o._last_detected_bench_occ = sorted(visible)
+        self._calibrate_deploy_cap_from_board(st, locked=locked)
         seat = brain.observe(o, st, locked, map_id=map_id)
         if not preview and self._resolve_unread(seat):
             return Step()
@@ -876,6 +975,7 @@ class AlphaArkTurn:
             self.brain.sync_live_state(st, map_id=None if "map_id" in locked else map_id)
         except Exception:
             pass
+        self._calibrate_deploy_cap_from_board(st, locked=locked)
         seat = self.brain.observe(self.owner, st, locked, map_id=map_id)
         if seat.unknown_board or not seat.state["board"]:
             return False
@@ -1402,6 +1502,10 @@ class AlphaArkTurn:
             o._consume_equipped_slot(slot)
             o._last_detected_equip_occ = [s for s in result[1] if s != slot] if (ghost_slot or occluded_after) else list(result[1])
         if consumable:
+            if name == "人事部文档":
+                env = getattr(self.brain, "env", None)
+                cur_cap = int(getattr(env, "_deploy_cap", getattr(env, "deploy_cap", 8)) or 8) if env is not None else 8
+                self._bump_deploy_cap(cur_cap + 1, reason="消耗「人事部文档」")
             if cell is not None and (recruit or name in _BOARD_IDENTITY_CONSUMABLES):
                 o._mark_board_cell_operated(
                     cell, tgt["name"], op_kind="consumable_target",

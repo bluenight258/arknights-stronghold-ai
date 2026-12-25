@@ -60,6 +60,29 @@ from agent.onnx_brain import (
 
 _TOOLKIT_INITED = False
 _CLEANUP_EXIT_REGISTERED = False
+_STOP_FILE_ENV = "STRONGHOLD_STOP_FILE"
+
+
+def _start_stop_file_watcher(on_stop: Any) -> threading.Event:
+    """监听 web_ui 传入的每任务停止标记文件（跨越 Windows CREATE_NO_WINDOW 边界实时触发优雅退出）。"""
+    done = threading.Event()
+    raw_path = os.environ.get(_STOP_FILE_ENV, "").strip()
+    if not raw_path:
+        return done
+    stop_path = Path(raw_path)
+
+    def _watch() -> None:
+        while not done.is_set():
+            try:
+                if stop_path.exists():
+                    on_stop()
+                    return
+            except OSError:
+                pass
+            done.wait(0.05)
+
+    threading.Thread(target=_watch, name="run-live-stop-watcher", daemon=True).start()
+    return done
 
 
 def _single_instance(fn):
@@ -325,6 +348,21 @@ def _connect_target(preference: str, windows, devices, adb_address: str = "", ld
     return kind, None, 3
 
 
+def _resolve_action_param(context: Any, argv: Any) -> dict[str, Any]:
+    """合并节点基础 custom_action_param 与 MaaFramework override_pipeline 的平铺 attach。"""
+    cfg = StrongholdAgentController._parse_param(getattr(argv, "custom_action_param", None))
+    node_name = str(getattr(argv, "node_name", "") or "")
+    if node_name and context is not None and hasattr(context, "get_node_data"):
+        try:
+            node_data = context.get_node_data(node_name)
+            attach = node_data.get("attach") if isinstance(node_data, dict) else None
+            if isinstance(attach, dict) and attach:
+                cfg = {**cfg, **attach}
+        except Exception:
+            pass
+    return cfg
+
+
 def _register_local_resource(core: StrongholdAgentController):
     from maa.custom_action import CustomAction
     from maa.custom_recognition import CustomRecognition
@@ -347,7 +385,7 @@ def _register_local_resource(core: StrongholdAgentController):
             ctrl = context.tasker.controller
             ok = run_custom_action_safely(
                 "Stronghold_HandleManualControl",
-                lambda: core.execute_manual_control(context, ctrl, argv.custom_action_param),
+                lambda: core.execute_manual_control(context, ctrl, _resolve_action_param(context, argv)),
             )
             return CustomAction.RunResult(success=ok)
 
@@ -365,7 +403,7 @@ def _register_local_resource(core: StrongholdAgentController):
             ctrl = context.tasker.controller
             ok = run_custom_action_safely(
                 "Stronghold_PickReward",
-                lambda: core.execute_pick_reward(context, ctrl, argv.custom_action_param),
+                lambda: core.execute_pick_reward(context, ctrl, _resolve_action_param(context, argv)),
             )
             return CustomAction.RunResult(success=ok)
 
@@ -395,7 +433,7 @@ def _register_local_resource(core: StrongholdAgentController):
             fb = tuple(argv.box) if getattr(argv, "node_name", "") == "Stronghold_AutoStrategyConfirm" else None
             ok = run_custom_action_safely(
                 "Stronghold_PickStrategy",
-                lambda: core.execute_pick_strategy(context, ctrl, argv.custom_action_param, fallback_box=fb),
+                lambda: core.execute_pick_strategy(context, ctrl, _resolve_action_param(context, argv), fallback_box=fb),
             )
             return CustomAction.RunResult(success=ok)
 
@@ -405,7 +443,7 @@ def _register_local_resource(core: StrongholdAgentController):
             ctrl = context.tasker.controller
             ok = run_custom_action_safely(
                 "Stronghold_MatchFlow",
-                lambda: core.execute_match_flow(context, ctrl, argv.custom_action_param, box=tuple(argv.box)),
+                lambda: core.execute_match_flow(context, ctrl, _resolve_action_param(context, argv), box=tuple(argv.box)),
             )
             return CustomAction.RunResult(success=ok)
 
@@ -423,7 +461,7 @@ def _register_local_resource(core: StrongholdAgentController):
             ctrl = context.tasker.controller
             ok = run_custom_action_safely(
                 "Stronghold_ExecuteRestTurn",
-                lambda: core.execute_rest_turn(context, ctrl, argv.custom_action_param),
+                lambda: core.execute_rest_turn(context, ctrl, _resolve_action_param(context, argv)),
             )
             return CustomAction.RunResult(success=ok)
 
@@ -631,6 +669,8 @@ def run_task(
         raise ValueError("此便携版本仅支持 AlphaArk 模式")
     avoid_list = sorted(DEFAULT_AVOID_COVENANTS) if avoid_covenants is None else list(avoid_covenants)
     core = StrongholdAgentController()
+    # Node.js 抓包沿用 "packet_fast" 以向前端/悬浮窗同步通道状态；
+    # 因其不创建原生 core._packet_bridge，main.py build_ai_memory_snapshot() 会正常执行作战顾问与悬浮窗预测。
     core._perception_mode = eff_perception_mode
     core.set_play_mode(eff_play_mode)
     if brain_mode in ("astra", "nana"):
@@ -667,6 +707,7 @@ def run_task(
     if mode not in ("check", "advisor") and selected_mode == MODEL and brain.session is None:
         print(f"AI 原始决策无法加载 {preview_model_path}，未连接设备。请检查模型或切换规则辅助。", flush=True)
         return 4
+    core._active_brain = brain
     brain.set_avoid_covenants(avoid_list)
     print("=" * 72, flush=True)
     cfg_desc = (focus_faction or "通才自动选阵") if brain_mode in (*RULE_BRAIN_MODES, "teacher") else model_path
@@ -705,6 +746,8 @@ def run_task(
             prefer_hotkeys=prefer_hotkeys,
             ui_scale=ui_scale,
             eff_play_mode=eff_play_mode,
+            map_id=map_id,
+            strategy_id=strategy_id,
         )
 
     from maa.tasker import Tasker
@@ -749,6 +792,42 @@ def run_task(
     if on_tasker_created is not None:
         on_tasker_created(tasker)
 
+    stop_requested = threading.Event()
+    prev_term = signal.getsignal(signal.SIGTERM) if hasattr(signal, "SIGTERM") else None
+    prev_break = signal.getsignal(signal.SIGBREAK) if hasattr(signal, "SIGBREAK") else None
+
+    def _trigger_graceful_stop() -> None:
+        if stop_requested.is_set():
+            return
+        stop_requested.set()
+        try:
+            tasker.post_stop()
+        except Exception:
+            pass
+
+    def _on_graceful_stop(_signum, _frame):
+        _trigger_graceful_stop()
+
+    stop_watch_done = _start_stop_file_watcher(_trigger_graceful_stop)
+
+    def _restore_signals() -> None:
+        stop_watch_done.set()
+        try:
+            if prev_term is not None and hasattr(signal, "SIGTERM"):
+                signal.signal(signal.SIGTERM, prev_term)
+            if prev_break is not None and hasattr(signal, "SIGBREAK"):
+                signal.signal(signal.SIGBREAK, prev_break)
+        except Exception:
+            pass
+
+    try:
+        if hasattr(signal, "SIGTERM"):
+            signal.signal(signal.SIGTERM, _on_graceful_stop)
+        if hasattr(signal, "SIGBREAK"):
+            signal.signal(signal.SIGBREAK, _on_graceful_stop)
+    except Exception:
+        pass
+
     if mode == "advisor":
         entry = "Stronghold_ScreenSelfCheck"
         override = _build_check_override(ui_scale, strategy_id, play_mode=eff_play_mode)
@@ -756,10 +835,12 @@ def run_task(
         try:
             if use_node:
                 core.configure_info_source(common_param)
-            while True:
+            while not stop_requested.is_set():
                 job = tasker.post_task(entry, override)
                 job.wait()
-                time.sleep(1.0)
+                if stop_requested.wait(1.0):
+                    break
+            return 0
         except KeyboardInterrupt:
             print("\n🛑 收到手动停止信号，已退出只读手操顾问。", flush=True)
             tasker.post_stop().wait()
@@ -767,6 +848,7 @@ def run_task(
         finally:
             if use_node:
                 core.close_packet_bridge()
+            _restore_signals()
 
     if mode == "check":
         entry = "Stronghold_ScreenSelfCheck"
@@ -818,14 +900,40 @@ def run_task(
             pause_on_ack_timeout=True,
             on_status=lambda msg: print(msg, flush=True),
         )
-        # 首帧零 OCR 地图预热（<5ms RGB 模板匹配，收到开局 s2c:300 后将以协议为准）
+        explicit_map_id = str(map_id or "").strip()
+        explicit_strategy_id = str(strategy_id or "").strip()
+        if explicit_strategy_id.lower() in ("auto", "default"):
+            explicit_strategy_id = ""
+        if explicit_strategy_id:
+            if hasattr(packet_bridge, "seed_initial_strategy"):
+                try:
+                    packet_bridge.seed_initial_strategy(explicit_strategy_id, force=True)
+                except TypeError:
+                    packet_bridge.seed_initial_strategy(explicit_strategy_id)
+            elif getattr(packet_bridge, "pf", None) is not None:
+                packet_bridge.pf.state.strategy_id = explicit_strategy_id
+            core.match_strategy_id = explicit_strategy_id
+            if hasattr(brain, "set_strategy"):
+                try:
+                    brain.set_strategy(explicit_strategy_id)
+                except Exception:
+                    pass
+            print(f"[策略预热] 已显式透传开局策略={explicit_strategy_id}（收到开局协议帧后将以协议为准）", flush=True)
+        if explicit_map_id:
+            try:
+                packet_bridge.seed_initial_map(explicit_map_id, force=True)
+            except TypeError:
+                packet_bridge.seed_initial_map(explicit_map_id)
+            core.match_map_id = explicit_map_id
+            print(f"[地图预热] 已显式透传地图={explicit_map_id}（优先于首帧颜色启发式，收到开局协议帧 s2c:300 后将以协议为准）", flush=True)
+        # 首帧获取分辨率；仅在未显式指定 --map 时执行零 OCR 颜色地图预热
         try:
             boot_job = ctrl.post_screencap().wait()
             boot_img = boot_job.get() if getattr(boot_job, "succeeded", False) else None
             if boot_img is not None and getattr(boot_img, "shape", None) is not None and len(boot_img.shape) >= 2:
                 packet_bridge.set_screen_size(int(boot_img.shape[1]), int(boot_img.shape[0]))
             vis = getattr(core, "vision", None)
-            if boot_img is not None and vis is not None and hasattr(vis, "recognize_board_map"):
+            if not explicit_map_id and boot_img is not None and vis is not None and hasattr(vis, "recognize_board_map"):
                 for exp_flag in (True, False):
                     try:
                         det_mid, _sc, _mg = vis.recognize_board_map(boot_img, shop_expanded=exp_flag)
@@ -847,10 +955,16 @@ def run_task(
 
     print(f"🚀 已启动任务 [{entry}]（按 Ctrl+C 可随时安全停止）...\n")
     try:
+        if stop_requested.is_set():
+            print("\n🛑 启动前已收到优雅停止信号，安全退出。", flush=True)
+            return 0
         if use_node:
             core.configure_info_source(common_param)
         job = tasker.post_task(entry, override)
         job.wait()
+        if stop_requested.is_set():
+            print("\n🛑 收到优雅停止信号，已安全结束任务。", flush=True)
+            return 0
         if not job.succeeded:
             print("❌ 实机任务未正常完成，请查看框架日志。", flush=True)
             return 6
@@ -869,6 +983,7 @@ def run_task(
             except Exception:
                 pass
             core._packet_bridge = None
+        _restore_signals()
 
 
 def _run_packet_fast_task(
@@ -883,6 +998,8 @@ def _run_packet_fast_task(
     prefer_hotkeys: bool,
     ui_scale: float,
     eff_play_mode: str,
+    map_id: str | None = None,
+    strategy_id: str | None = None,
 ) -> int:
     """抓包快速模式专用运行入口（绝不注册或触发 OCR 节点，check/dry/advisor 零触控）。"""
     from agent.actions import ActionTimings, COOP_ACTION_TIMINGS, NativeMaaActions
@@ -894,9 +1011,12 @@ def _run_packet_fast_task(
     stop_event = threading.Event()
     prev_int = signal.getsignal(signal.SIGINT)
     prev_term = signal.getsignal(signal.SIGTERM) if hasattr(signal, "SIGTERM") else None
+    prev_break = signal.getsignal(signal.SIGBREAK) if hasattr(signal, "SIGBREAK") else None
 
     def _on_sig(_signum, _frame):
         stop_event.set()
+
+    stop_watch_done = _start_stop_file_watcher(stop_event.set)
 
     def _log_status(msg: str) -> None:
         print(msg, flush=True)
@@ -905,8 +1025,15 @@ def _run_packet_fast_task(
         signal.signal(signal.SIGINT, _on_sig)
         if prev_term is not None:
             signal.signal(signal.SIGTERM, _on_sig)
+        if prev_break is not None and hasattr(signal, "SIGBREAK"):
+            signal.signal(signal.SIGBREAK, _on_sig)
     except Exception:
         pass
+
+    explicit_map_id = str(map_id or "").strip()
+    explicit_strategy_id = str(strategy_id or "").strip()
+    if explicit_strategy_id.lower() in ("auto", "default"):
+        explicit_strategy_id = ""
 
     actor = None
     boot_map_id = ""
@@ -926,7 +1053,7 @@ def _run_packet_fast_task(
                 if img is not None and getattr(img, "shape", None) is not None and len(img.shape) >= 2:
                     h, w = int(img.shape[0]), int(img.shape[1])
                     vis = getattr(core, "vision", None)
-                    if vis is not None and hasattr(vis, "recognize_board_map"):
+                    if not explicit_map_id and vis is not None and hasattr(vis, "recognize_board_map"):
                         for expanded_flag in (True, False):
                             try:
                                 det_mid, _score, _margin = vis.recognize_board_map(img, shop_expanded=expanded_flag)
@@ -957,8 +1084,39 @@ def _run_packet_fast_task(
             actor=actor,
             ack_timeout_sec=(4.5 if is_live_stream else 2.5),
         )
-        if mode in ("single", "auto") and boot_map_id:
-            pf.state.map_id = boot_map_id
+        if explicit_strategy_id:
+            if hasattr(pf, "seed_initial_strategy"):
+                try:
+                    pf.seed_initial_strategy(explicit_strategy_id, force=True)
+                except TypeError:
+                    pf.seed_initial_strategy(explicit_strategy_id)
+            else:
+                pf.state.strategy_id = explicit_strategy_id
+            core.match_strategy_id = explicit_strategy_id
+            if hasattr(brain, "set_strategy"):
+                try:
+                    brain.set_strategy(explicit_strategy_id)
+                except Exception:
+                    pass
+            print(f"[策略预热] 已显式透传开局策略={explicit_strategy_id}（收到开局协议帧后将以协议为准）", flush=True)
+        if explicit_map_id:
+            if hasattr(pf, "seed_initial_map"):
+                try:
+                    pf.seed_initial_map(explicit_map_id, force=True)
+                except TypeError:
+                    pf.seed_initial_map(explicit_map_id)
+            else:
+                pf.state.map_id = explicit_map_id
+            core.match_map_id = explicit_map_id
+            print(f"[地图预热] 已显式透传地图={explicit_map_id}（优先于首帧颜色启发式，收到开局协议帧 s2c:300 后将以协议为准）", flush=True)
+        elif mode in ("single", "auto") and boot_map_id:
+            if hasattr(pf, "seed_initial_map"):
+                try:
+                    pf.seed_initial_map(boot_map_id, force=False)
+                except TypeError:
+                    pf.seed_initial_map(boot_map_id)
+            else:
+                pf.state.map_id = boot_map_id
             core.match_map_id = boot_map_id
             print(f"[地图预热] 首帧零 OCR 颜色匹配识别地图={boot_map_id}（收到开局协议帧 s2c:300 后将以协议为准）", flush=True)
         print(f"🚀 已启动抓包快速模式 [mode={mode}]（源={packet_source or 'auto'} · 零 OCR / 零点击查名）...", flush=True)
@@ -994,6 +1152,8 @@ def _run_packet_fast_task(
                     "round_entry_settle_sec": (1.5 if is_live_stream else 0.0),
                     "ack_timeout_retries": (1 if is_live_stream else 0),
                     "pause_on_ack_timeout": is_live_stream,
+                    **({"map_id": explicit_map_id} if explicit_map_id else {}),
+                    **({"strategy_id": explicit_strategy_id} if explicit_strategy_id else {}),
                 },
                 stop_event=stop_event,
                 on_status=_log_status,
@@ -1008,6 +1168,8 @@ def _run_packet_fast_task(
                     "round_entry_settle_sec": (1.5 if is_live_stream else 0.0),
                     "ack_timeout_retries": (1 if is_live_stream else 0),
                     "pause_on_ack_timeout": is_live_stream,
+                    **({"map_id": explicit_map_id} if explicit_map_id else {}),
+                    **({"strategy_id": explicit_strategy_id} if explicit_strategy_id else {}),
                 },
                 stop_event=stop_event,
                 on_status=_log_status,
@@ -1030,6 +1192,7 @@ def _run_packet_fast_task(
         print("\n🛑 收到手动停止信号，正在安全关闭抓包通道...", flush=True)
         return 0
     finally:
+        stop_watch_done.set()
         try:
             source.close()
         except Exception:
@@ -1038,6 +1201,8 @@ def _run_packet_fast_task(
             signal.signal(signal.SIGINT, prev_int)
             if prev_term is not None:
                 signal.signal(signal.SIGTERM, prev_term)
+            if prev_break is not None and hasattr(signal, "SIGBREAK"):
+                signal.signal(signal.SIGBREAK, prev_break)
         except Exception:
             pass
 

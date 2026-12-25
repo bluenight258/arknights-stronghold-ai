@@ -2013,13 +2013,21 @@ def test_round_ocr_glitch_spike_and_non_r1_rollback_do_not_wipe_board(game):
     assert ctrl.board_unit_records == {(1, 1): "耶拉", (1, 2): "陨星"}
     assert ctrl._last_posture != "boss_push"
 
-    # 跨回合单帧非 R1 回退（R6 -> R5）同样不得清盘；真 R1 仍应立即重置新局
+    # 跨回合单帧回退（含 R6 -> R5 与单帧 R6 -> R1）均受 2 帧防抖保护不得清盘；连续第 2 帧 R1 才确认重置新局
     brain.predict_action = Mock(return_value=(ACT_END_TURTLE, 1.0))
     ctrl.vision.read_state = Mock(side_effect=[screen(round_num=5, money=4), screen(round_num=5, money=4)])
     ctrl.execute_rest_turn(None, fake, {**CFG, "auto_ready": False, "map_id": None, "max_actions_per_round": 2})
     assert ctrl.match_map_id == "m02"
     assert ctrl.board_unit_records == {(1, 1): "耶拉", (1, 2): "陨星"}
 
+    # 第 1 帧 R1（如 1O/1l/1I/1S 单帧误读）：保护不清盘
+    brain.predict_action = Mock(return_value=(ACT_END_TURTLE, 1.0))
+    ctrl.vision.read_state = Mock(side_effect=[screen(round_num=1, money=4), screen(round_num=1, money=4)])
+    ctrl.execute_rest_turn(None, fake, {**CFG, "auto_ready": False, "map_id": None, "max_actions_per_round": 2})
+    assert ctrl._last_turn_round == 6
+    assert ctrl.board_unit_records == {(1, 1): "耶拉", (1, 2): "陨星"}
+
+    # 连续第 2 帧 R1：确认新局并重置棋盘与地图
     brain.predict_action = Mock(return_value=(ACT_END_TURTLE, 1.0))
     ctrl.vision.read_state = Mock(side_effect=[screen(round_num=1, money=4), screen(round_num=1, money=4)])
     ctrl.execute_rest_turn(None, fake, {**CFG, "auto_ready": False, "map_id": None, "max_actions_per_round": 2})
@@ -2067,7 +2075,7 @@ def test_data_sync_popup_clicks_checkmark_not_ocr_text_box(game):
     pipe = json.loads(pipe_path.read_text(encoding="utf-8"))
     next_nodes = pipe["Stronghold_AutoPlay"]["next"]
     assert "Stronghold_FlowDataSync" in next_nodes
-    assert next_nodes.index("Stronghold_ExecuteRestTurn") < next_nodes.index("Stronghold_FlowDataSync")
+    assert next_nodes.index("Stronghold_FlowDataSync") < next_nodes.index("Stronghold_ExecuteRestTurn")
     assert next_nodes.index("Stronghold_FlowDataSync") < next_nodes.index("Stronghold_WaitRestPhase")
     node = pipe["Stronghold_FlowDataSync"]
     assert node["recognition"] == "OCR"

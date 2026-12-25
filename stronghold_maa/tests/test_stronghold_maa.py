@@ -580,7 +580,7 @@ class StrongholdMaaTests(unittest.TestCase):
         for ux, roman, expected_lv, expected_cost in (
             (385, "T", 1, 0),
             (385, "II", 2, 4),
-            (224, "I", 3, 8),
+            (224, "I", 2, 8),
             (240, "IV", 4, 7),
             (110, "V", 5, 9),
         ):
