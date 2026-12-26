@@ -15,16 +15,22 @@ import time
 import unicodedata
 from typing import Any, Sequence
 
+from .alphaark_rain import RAIN_ID, RAIN_LABEL, RAIN_ROOT, rain_runtime
 from .alphaark_runtime import (
     AlphaArkError,
     BLOODWOLF_ROOT,
+    CARRY_V2_ROOT,
     DAMAZTIC_ROOT,
     ROOT,
     STABLE_ROOT,
+    UNIFIED_METAV3_ROOT,
     bloodwolf_runtime,
+    carry_v2_runtime,
     damaztic_runtime,
     runtime,
     stable_runtime,
+    unified_carry_runtime,
+    unified_metav3_runtime,
 )
 from .onnx_brain import (
     ACT_BUY_START, ACT_FREEZE, ACT_REFRESH, ACT_UPGRADE, OP_PRICE_BY_TIER, SPECIAL_ONE_GOLD_OPS,
@@ -45,10 +51,17 @@ ID = "alphaark"
 STABLE_ID = "alphaark_stable"
 BLOODWOLF_ID = "alphaark_bloodwolf"
 DAMAZTIC_ID = "alphaark_damaztic"
+UNIFIED_METAV3_ID = "unified_metav3"
+UNIFIED_CARRY_ID = "unified_metav3_carry"
+CARRY_V2_ID = "alphaark_carry_v2"
+UNIFIED_IDS = (UNIFIED_METAV3_ID, UNIFIED_CARRY_ID)
 LABEL = "AlphaArk · 经济 v0.3.2 / 摆位 v0.2.0 / 评分 v0.1.0"
 STABLE_LABEL = "AlphaArk · 原版低换位（原版权重 / 极小换位惩罚 + 防互换）"
 BLOODWOLF_LABEL = "AlphaArk · 血狼电表倒转超叠版（P2 速杀超叠 / 原版摆位+评分）"
 DAMAZTIC_LABEL = "AlphaArk · 血狼变形者集群专精版（同构体广度微调 / 原版摆位+评分）"
+UNIFIED_METAV3_LABEL = "UnifiedBrain-MetaV3 · 血狼版（上限） · CPU"
+UNIFIED_CARRY_LABEL = "UnifiedBrain-MetaV3 · 兜底版 V6.1 IT24 · CPU"
+CARRY_V2_LABEL = "AlphaArk · 原版999层兜底V2（终极模拟3倍波 / 原版双网）"
 # 原版低换位衍生版定稿参数（5090 256 局 no_link 与 gate=0.00–0.25 配对曲线 + 6 图 R4–R11 残局实测标定）
 STABLE_MOVE_PENALTY = 0.05
 STABLE_TURN_PENALTY = 0.04
@@ -137,6 +150,15 @@ class AlphaArkUnsupportedEntryError(AlphaArkError):
         self.entries = tuple(dict.fromkeys(str(x).strip() for x in (entries or ()) if str(x).strip()))
 
 
+# Confirmed in live play. These effects need a free equip slot before
+# consumption. A full recipient opens the destructive replacement dialog.
+NEEDS_FREE_SLOT_ON_USE = frozenset({"驮兽储蓄罐", "人事部文档", "随身身份牌"})
+
+
+def equip_capacity(name: str) -> int:
+    return 6 if name == "暴躁铁皮" else 2
+
+
 @dataclass
 class Seat:
     state: dict
@@ -151,11 +173,14 @@ class Seat:
             raise AlphaArkError("引擎返回了过期的干员或装备编号")
         return self.pieces[uid]
 
-    def add(self, area: str, row: dict):
+    def add(self, area: str, row: dict, *, display_name: str | None = None):
         uid = row["uid"]
         if uid in self.pieces:
             raise AlphaArkError("整备区或场上出现重复编号")
-        self.pieces[uid] = row
+        # The native model sees its original vocabulary. Touches and receipts
+        # look up this same UID in the display ledger, never by a translated name.
+        self.pieces[uid] = (dict(row, name=display_name, canonical_name=row["name"], is_stand_in=True)
+                            if display_name and display_name != row["name"] else row)
         self.state[area].append(row)
 
 
@@ -504,6 +529,22 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             self._asset_root = STABLE_ROOT
             default_runner = stable_runtime
             init_band = BAND
+        elif variant == CARRY_V2_ID:
+            self.variant = CARRY_V2_ID
+            self._asset_root = CARRY_V2_ROOT
+            default_runner = carry_v2_runtime
+            init_band = BAND
+        elif variant == RAIN_ID:
+            self.variant = RAIN_ID
+            self._asset_root = RAIN_ROOT
+            default_runner = rain_runtime
+            init_band = BAND
+        elif variant in UNIFIED_IDS:
+            self.variant = variant
+            use_carry = variant == UNIFIED_CARRY_ID
+            self._asset_root = UNIFIED_METAV3_ROOT / "carry_v61" if use_carry else UNIFIED_METAV3_ROOT
+            default_runner = unified_carry_runtime if use_carry else unified_metav3_runtime
+            init_band = BAND
         else:
             self.variant = ID
             self._asset_root = ROOT
@@ -516,6 +557,8 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         self.gear = frozenset(names["items"])
         self.supported_maps = self._load_supported_maps(names)
         self.diy_names = self._load_diy()
+        self.stand_in_map: dict[str, str] = {}
+        self.stand_in_variants: dict[str, tuple[str, ...]] = {}
         choice_tables = _load_official_choice_tables(self._asset_root)
         self.bounty_by_id: dict[str, dict[str, Any]] = dict(choice_tables["bounty_by_id"])
         self.tactic_by_id: dict[str, dict[str, Any]] = dict(choice_tables["tactic_by_id"])
@@ -635,6 +678,14 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             return DAMAZTIC_LABEL
         if self.variant == STABLE_ID:
             return STABLE_LABEL
+        if self.variant == CARRY_V2_ID:
+            return CARRY_V2_LABEL
+        if self.variant == RAIN_ID:
+            return RAIN_LABEL
+        if self.variant == UNIFIED_CARRY_ID:
+            return UNIFIED_CARRY_LABEL
+        if self.variant == UNIFIED_METAV3_ID:
+            return UNIFIED_METAV3_LABEL
         if self.variant == BLOODWOLF_ID:
             return BLOODWOLF_LABEL
         if getattr(self, "device_info", {}).get("econ") == "0.3.0":
@@ -693,22 +744,81 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         self.env.catalog = catalog
         return tuple(added)
 
-    def activate_vision(self, vision):
-        if not self.diy_names or hasattr(vision, "_pre_alphaark_names"):
-            return
-        from .vision import _clean_text
+    def operator_name(self, display, entry=None) -> str:
+        """Resolve only a type-1 packet slot or a name in this seat's packet map."""
+        if not display or self._is_placeholder_id(display):
+            return display
+        if isinstance(entry, dict):
+            marked = entry.get("is_stand_in")
+            if "char_type" in entry:
+                marked = type(entry["char_type"]) is int and entry["char_type"] == 1
+            canonical = entry.get("canonical_name")
+        else:
+            marked = getattr(entry, "is_stand_in", None)
+            canonical = getattr(entry, "canonical_name", None)
+        aliases = getattr(self, "stand_in_map", {})
+        if marked is not True and (marked is not None or display not in aliases):
+            return display
+        target = canonical if marked is True and canonical else aliases.get(display)
+        if isinstance(target, str) and target in self.ops and target in self.env.catalog.operators:
+            return target
+        # Never substitute an unverified mapping, even if the display name also
+        # happens to be a different, supported operator.
+        return ""
 
-        vision._pre_alphaark_names = vision.matcher, vision._op_tiers
-        matcher = vision.matcher = deepcopy(vision.matcher)
-        vision._op_tiers = dict(vision._op_tiers)
-        for name in self.diy_names:
-            code = _clean_text(name)
-            matcher.op_names.add(name)
-            matcher.shop_op_names.add(name)
-            vision._op_tiers[name] = matcher.op_tiers[name] = 5
-            matcher.clean_to_entry[code] = matcher.shop_clean_to_entry[code] = (name, "operator")
-            matcher.clean_keys.append(code)
-            matcher.shop_clean_keys.append(code)
+    def _load_stand_ins(self, state):
+        aliases = getattr(state, "stand_in_map", None)
+        if isinstance(aliases, dict):
+            self.stand_in_map = {k: v for k, v in aliases.items()
+                                 if isinstance(k, str) and k and isinstance(v, str) and v}
+            self.stand_in_variants = dict(getattr(state, "stand_in_variants", None) or {})
+            for name in self.stand_in_variants:
+                self.stand_in_map.pop(name, None)
+
+    def sync_live_state(self, state, map_id=None, banned_core=None, banned_add=None):
+        self._load_stand_ins(state)
+        # Do not overwrite the live screen or its shop entries. The receipt,
+        # price check, and OCR fallback must continue to see the original text.
+        view = state
+        for pos, card in (getattr(state, "shop_cards", None) or {}).items():
+            if card.kind != "operator" or card.bought:
+                continue
+            name = self.operator_name(card.name, card)
+            if name == card.name:
+                continue
+            if view is state:
+                view = copy(state)
+                view.shop_cards = state.shop_cards.copy()
+            view.shop_cards[pos] = copy(card)
+            view.shop_cards[pos].name = name
+        super().sync_live_state(view, map_id=map_id, banned_core=banned_core, banned_add=banned_add)
+
+    def activate_vision(self, vision):
+        # Register actual type-1 names for this seat only. A backup's rarity is
+        # not its shop tier; use the original chess slot's spec.
+        tiers = dict.fromkeys(self.diy_names, 5)
+        for name in getattr(self, "stand_in_map", {}):
+            target = self.operator_name(name)
+            if target and target != name:
+                tiers[name] = self.env.catalog.operators[target].tier
+        for name, variants in getattr(self, "stand_in_variants", {}).items():
+            known = [self.env.catalog.operators[n].tier for n in variants
+                     if n in self.ops and n in self.env.catalog.operators]
+            if known:
+                # A shared token can be read, but a mixed tier cannot prove a promotion.
+                tiers[name] = known[0] if len(known) == len(variants) and len(set(known)) == 1 else 0
+        if not tiers and not hasattr(vision, "_pre_alphaark_names"):
+            return
+        if not hasattr(vision, "_pre_alphaark_names"):
+            vision._pre_alphaark_names = vision.matcher, vision._op_tiers
+        elif getattr(vision, "_alphaark_tiers", None) == tiers:
+            return
+        base, base_tiers = vision._pre_alphaark_names
+        matcher = deepcopy(base)
+        for name, tier in tiers.items():
+            matcher.register_shop_operator(name, tier)
+        vision.matcher, vision._op_tiers = matcher, {**base_tiers, **tiers}
+        vision._alphaark_tiers = tiers
 
     def set_custom_preset(self, preset):
         if preset:
@@ -764,6 +874,8 @@ class AlphaArkBrain(OnnxStrongholdBrain):
 
     def reset_for_new_match(self):
         super().reset_for_new_match()
+        self.stand_in_map = {}
+        self.stand_in_variants = {}
         self._new_round(None)
         if self.variant == DAMAZTIC_ID:
             self.set_strategy(DAMAZTIC_BAND)
@@ -1456,7 +1568,8 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         return dict(name=name, uid=uid, elite=bool(meta.get("elite")), items=items)
 
     def _mirror_unit(self, row):
-        unit = UnitInst(self.env.catalog.operators[row["name"]], elite=row["elite"])
+        name = row.get("canonical_name") if row.get("is_stand_in") is True else row["name"]
+        unit = UnitInst(self.env.catalog.operators[name], elite=row["elite"])
         unit.equips = [EquipInst(self.env.catalog.equipments[x["name"]], elite=x["elite"])
                        for x in row["items"] if x["name"] in self.env.catalog.equipments]
         return unit
@@ -1469,7 +1582,8 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             meta = owner.board_unit_meta.get(cell, {})
             if cell in owner.summon_board_cells:
                 continue
-            if (name not in self.ops or name not in self.env.catalog.operators or meta.get("uncertain")
+            canonical = self.operator_name(name, meta)
+            if (canonical not in self.ops or canonical not in self.env.catalog.operators or meta.get("uncertain")
                     or meta.get("name") not in (None, "", name)):
                 blocked.add(cell)
                 if (not meta.get("uncertain") and meta.get("name") in (None, "", name)
@@ -1481,9 +1595,10 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                 continue
             if mp is not None and cell not in mp.tiles:
                 raise AlphaArkError(f"记录的「{name}」不在当前地图内，请重新识别地图")
-            unit = self._unit(name, self.board_uid(cell), meta)
+            unit = self._unit(canonical, self.board_uid(cell), meta)
             direction = str(meta.get("facing", "")).lower()
-            seat.add("board", dict(unit, cell=list(cell), dir=direction if direction in FACING else "right"))
+            seat.add("board", dict(unit, cell=list(cell), dir=direction if direction in FACING else "right"),
+                     display_name=name)
             blocked.discard(cell)
         seat.unknown_board = blocked - set(owner.summon_board_cells)
         if mp is not None:
@@ -1495,7 +1610,8 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             meta = owner.live_bench_meta.get(slot, {})
             if slot not in occ or slot in owner.live_bench_summon_slots or meta.get("is_summon"):
                 continue
-            if (name not in self.ops or name not in self.env.catalog.operators or meta.get("uncertain")
+            canonical = self.operator_name(name, meta)
+            if (canonical not in self.ops or canonical not in self.env.catalog.operators or meta.get("uncertain")
                     or meta.get("name") not in (None, "", name)):
                 if (not meta.get("uncertain") and meta.get("name") in (None, "", name)
                         and self._is_unsupported_operator(name)):
@@ -1504,7 +1620,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                 else:
                     seat.notes.append(f"整备 #{slot} 的「{name or '?'}」待核对")
                 continue
-            seat.add("bench", dict(self._unit(name, 100 + slot, meta), slot=slot))
+            seat.add("bench", dict(self._unit(canonical, 100 + slot, meta), slot=slot), display_name=name)
         q["unknown_bench"] = sorted(occ.difference(x["slot"] for x in q["bench"]))
         bag = set(owner._last_detected_equip_occ)
         occluded_now: set[int] = set()
@@ -1557,9 +1673,12 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         A fresh rank request has no persistent visi:disc counter. Supply just
         that earned discount. Keep the observed price independent for _candidate.
         """
-        if card.kind != "operator" or card.name in SPECIAL_ONE_GOLD_OPS or card.price is None:
+        if card.kind != "operator" or card.price is None:
             return None
-        spec = self.env.catalog.operators.get(card.name)
+        canonical = self.operator_name(card.name, card)
+        if canonical in SPECIAL_ONE_GOLD_OPS:
+            return None
+        spec = self.env.catalog.operators.get(canonical)
         if spec is None:
             return None
         if "远见" in spec.all_covenants:
@@ -1576,6 +1695,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         return None
 
     def _read_shop(self, seat, st):
+        self._load_stand_ins(st)
         q = seat.state
         promo = q["promo"]
         width = int(st.shop_capacity or (4 if q["level"] == 1 else 5 if q["level"] < 4 else 6))
@@ -1602,11 +1722,12 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         for pos, rd in sorted(st.shop_cards.items()):
             if rd.bought:
                 continue
+            canonical = self.operator_name(rd.name, rd) if rd.kind == "operator" else rd.name
             if (pos in st.uncertain_shop_slots or rd.uncertain or rd.slot != pos or pos not in range(6)
                     or rd.kind not in ("operator", "equipment")
-                    or rd.name not in (self.ops if rd.kind == "operator" else self.gear)):
+                    or canonical not in (self.ops if rd.kind == "operator" else self.gear)):
                 if (pos not in st.uncertain_shop_slots and not rd.uncertain and rd.slot == pos and pos in range(6)
-                        and ((rd.kind == "operator" and self._is_unsupported_operator(rd.name))
+                        and ((rd.kind == "operator" and ((rd.name and not canonical) or self._is_unsupported_operator(rd.name)))
                              or (rd.kind == "equipment" and self._is_unsupported_equipment(rd.name)))):
                     if rd.kind == "operator":
                         tag = "新版本表外占位干员" if self._is_placeholder_id(rd.name) else "新版本干员"
@@ -1619,7 +1740,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                     seat.notes.append(f"跳过未确认卡位 #{pos}「{rd.name}」")
                 continue
             shadow = self.env.shop[pos]
-            if shadow.bought or (shadow.kind, shadow.name) != (rd.kind, rd.name):
+            if shadow.bought or (shadow.kind, shadow.name) != (rd.kind, canonical):
                 seat.notes.append(f"商店 #{pos}「{rd.name}」与识别记录不符")
                 continue
             if promo:
@@ -1632,7 +1753,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             if idx in seat.slots:
                 raise AlphaArkError("商店槽位冲突，无法反查点击位置")
             seat.slots[idx] = pos
-            row = dict(idx=idx, kind=rd.kind, name=rd.name)
+            row = dict(idx=idx, kind=rd.kind, name=canonical)
             base_price = None if promo else self._shop_base_price(rd, q.get("layers", {}))
             if base_price is not None:
                 row["price"] = base_price
@@ -1686,6 +1807,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                 raise AlphaArkError("商店卡牌均未确认，已阻止刷新与就绪")
 
     def observe(self, owner, st, locked=(), *, map_id=None):
+        self._load_stand_ins(st)
         e = self.env
         raw_wave_key = getattr(st, "wave_enemy_key", None)
         wave_key = raw_wave_key.strip() if isinstance(raw_wave_key, str) and raw_wave_key.strip() else None
@@ -1762,6 +1884,28 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             for p in plan_rows
         ))
 
+    def _layout_battle_units(self, seat):
+        """Build the same team stats as combat, exactly once for this search."""
+        board = seat.state["board"]
+        # The environment also supplies combat kwargs. Never mix a stale roster
+        # with the current formation, even for two copies of the same operator.
+        if self.env.board != [self._mirror_unit(seat.identity(row["uid"])) for row in board]:
+            raise AlphaArkError("推演阵容与当前场上干员或装备不一致")
+        units = {}
+        for spec in self.env._build_buffed_combat_units():
+            idx = spec.board_index
+            if idx == -1:  # Automatic allies such as Touch have no draggable UID.
+                continue
+            if not 0 <= idx < len(board):
+                raise AlphaArkError("推演干员来源无效")
+            row = board[idx]
+            if spec.name != row["name"] or row["uid"] in units:
+                raise AlphaArkError("推演干员身份不一致")
+            units[row["uid"]] = spec
+        if len(units) != len(board):
+            raise AlphaArkError("推演阵容缺少干员")
+        return units
+
     def _layout_candidate_placed(self, seat, plan_rows, mp, expected, allowed, unit_cache):
         remain = set(expected)
         occupied: set[tuple[int, int]] = set()
@@ -1782,10 +1926,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                 raise AlphaArkError("候选摆位含有未确认的身份、格子或朝向")
             remain.remove(uid)
             occupied.add(cell)
-            unit = unit_cache.get(uid)
-            if unit is None:
-                unit = self._mirror_unit(seat.identity(uid)).to_combat_spec()
-                unit_cache[uid] = unit
+            unit = unit_cache[uid]
             tile = mp.tiles[cell]
             placed.append(PlacedUnit(
                 unit=unit, col=cell[0], row=cell[1], facing=face, is_high=tile.is_high,
@@ -2182,7 +2323,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             meta["error"] = first_error[:200]
         return best, search_entries, meta
 
-    def _rerank_layout_candidates(self, seat, reply, mp, *, started):
+    def _rerank_layout_candidates(self, seat, reply, mp, *, started, unit_cache):
         raw_candidates = reply.get("candidates")
         if not isinstance(raw_candidates, list) or not raw_candidates:
             return {"used": False, "reason": "no_candidates"}
@@ -2263,7 +2404,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         if baseline_entry is None:
             return {"used": False, "reason": "original_candidate_missing"}
         baseline_entry["baseline"] = True
-        unit_cache: dict[int, Any] = {}
+        unit_cache.update(self._layout_battle_units(seat))
         evaluated = []
         errors = 0
         first_error = ""
@@ -2703,7 +2844,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             raise AlphaArkError("地图尚未确认，请在工作台选择本局地图后继续")
         if incoming is not None:
             q["field_uid"] = incoming
-        if self.variant == STABLE_ID:
+        if self.variant in (STABLE_ID, CARRY_V2_ID, *UNIFIED_IDS):
             q.update(
                 move_penalty=STABLE_MOVE_PENALTY,
                 turn_penalty=STABLE_TURN_PENALTY,
@@ -2719,9 +2860,10 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         mp = self.env.catalog.maps[q["map"]]
         allowed = {(c, r) for c, r, _ in q["tiles"]}
         self.last_layout_rerank = None
-        if incoming is None and self.variant == ID and self.enable_battle_sim_rerank:
+        unit_cache: dict[int, Any] = {}
+        if incoming is None and self.variant in (ID, RAIN_ID, CARRY_V2_ID, *UNIFIED_IDS) and self.enable_battle_sim_rerank:
             try:
-                meta = self._rerank_layout_candidates(seat, reply, mp, started=started)
+                meta = self._rerank_layout_candidates(seat, reply, mp, started=started, unit_cache=unit_cache)
             except Exception as exc:
                 meta = {
                     "used": False,
@@ -2740,7 +2882,9 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                 raise AlphaArkError("摆位含有未确认的身份、格子或朝向")
             expected.remove(uid)
             occupied.add(cell)
-            unit = self._mirror_unit(seat.identity(uid)).to_combat_spec()
+            unit = unit_cache.get(uid)
+            if unit is None:
+                unit = self._mirror_unit(seat.identity(uid)).to_combat_spec()
             tile = mp.tiles[cell]
             placed.append(PlacedUnit(
                 unit=unit, col=cell[0], row=cell[1], facing=face, is_high=tile.is_high,
@@ -2760,6 +2904,11 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         q = seat.state
         if q["promo"] and kind != "offer":
             return "晋升遮挡，无法安全执行其它操作"
+        if kind in ("sell", "field", "bench", "equip", "link") and any(
+            ("unverified", row[key]) in blocked for key in ("uid", "item", "target", "source")
+            if isinstance(row.get(key), int)
+        ):
+            return "该格未核实，跳过涉及该格的操作"
         if kind in ("offer", "buy"):
             pos = seat.slots.get(row["idx"])
             if pos is None or q["promo"] != (kind == "offer"):
@@ -2767,8 +2916,14 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             card = st.shop_cards[pos]
             if ACT_BUY_START + pos in blocked:
                 return f"卡位 #{pos} 已屏蔽"
+            label = card.name
             if card.kind == "operator":
-                if self.avoid_covenants.intersection(self.env.catalog.operators[card.name].core_covenants):
+                canonical = self.operator_name(card.name, card)
+                if canonical not in self.ops or canonical not in self.env.catalog.operators:
+                    return f"卡位 #{pos} 干员身份未确认"
+                if canonical != card.name:
+                    label = f"{card.name}（补位→{canonical}）"
+                if self.avoid_covenants.intersection(self.env.catalog.operators[canonical].core_covenants):
                     return f"「{card.name}」在用户避开名单中"
                 if "bench" in locked:
                     return "整备区已锁定"
@@ -2785,7 +2940,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             if kind == "buy" and card.price is not None and int(card.price) != price:
                 raise AlphaArkPriceMismatch(pos, card.name, card.price, price)
             verb = "免费领取" if q["promo"] else "购买"
-            return Choice(kind, f"{verb} #{pos}「{card.name}」({price}金)", row, slot=pos)
+            return Choice(kind, f"{verb} #{pos}「{label}」({price}金)", row, slot=pos)
         if kind == "refresh":
             cost = 0 if q["free"] else (st.refresh_cost if st.refresh_cost is not None else 1)
             if ACT_REFRESH in blocked or q["money"] < cost or "shop" in locked:
@@ -2831,6 +2986,9 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                 return "穿装关闭或目标已锁定"
             if (eq["slot"], None) in rejected_equips:
                 return f"装备 #{eq['slot']} 本回合消耗情况不明，暂不重复使用"
+            if (eq["name"] in NEEDS_FREE_SLOT_ON_USE
+                    and len(tgt.get("items") or ()) >= equip_capacity(tgt.get("canonical_name", tgt["name"]))):
+                return f"「{tgt['name']}」满装，使用「{eq['name']}」需要空装备位"
             if (eq["slot"], row["target"]) in rejected_equips:
                 return f"装备 #{eq['slot']} 对「{tgt['name']}」已拒收（目标可能满装），跳过"
             loc = str(tgt["cell"]) if "cell" in tgt else f"整备 #{tgt['slot']}"
@@ -2852,7 +3010,17 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         if result.get("phase") != ("offer" if seat.state["promo"] else "econ"):
             raise AlphaArkError("当前商店与模型的决策阶段不符")
         reasons = list(seat.notes)
+        skip_substitute_sales = False
         for i, row in enumerate(result["ranked"]):
+            # A failed identity check on the model's preferred sale must not
+            # turn into the sale of a different unit lower in this ranking.
+            if row.get("kind") == "sell":
+                if skip_substitute_sales:
+                    continue
+                if ("unverified", row.get("uid")) in blocked:
+                    skip_substitute_sales = True
+                    reasons.append("原出售目标未核实，本次不改卖其他干员")
+                    continue
             choice = self._candidate(row, seat, st, set(locked), blocked, auto_equip, rejected_equips)
             if isinstance(choice, str):
                 reasons.append(f"{row['kind']} {choice}")
@@ -2865,6 +3033,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             )
             return choice
         if (seat.state["promo"] and st.hand_full and result["ranked"]
+                and any(c.get("kind") == "operator" for c in seat.state["shop"])
                 and all(row["kind"] == "skipOffer" for row in result["ranked"])):
             raise AlphaArkOfferFull("免费晋升时整备区已满，模型仅返回跳过选卡")
         raise AlphaArkError("没有可安全执行的原版候选动作。" + " / ".join(reasons))
@@ -2873,11 +3042,17 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         """只预演一笔整备出售。先确认腾位后有合法的免费选项，绝不按旧卡号直接买。"""
         q = seat.state
         if (not q["promo"] or not st.hand_full or not seat.slots
+                or not any(c.get("kind") == "operator" for c in q["shop"])
                 or {"bench", "shop", "money"} & set(locked) or self.custom_preset
                 or len(q["bench"]) + len(q["unknown_bench"]) != 10):
             return None
-        # 晋升模型在满员时没有卖牌动作。单独对当前名单做一次经济排序，屏蔽整个商店。
-        economy = dict(q, promo=False, shop=[], width=6 if q["level"] >= 4 else 4 if q["level"] == 1 else 5)
+        # 晋升模型在满员时没有卖牌动作。单独对当前名单做一次经济排序：
+        # 新编译的 unified_metav3 支持 waiting_offer=True + SH_OFFER_LOCK=1，与训练期 ECON_OFFER_WAIT+ECON_OFFER_FEAT 100% 对齐；
+        # 旧预编译包保持原请求结构兼容不变。
+        if self.variant in (*UNIFIED_IDS, CARRY_V2_ID):
+            economy = dict(q, promo=False, waiting_offer=True)
+        else:
+            economy = dict(q, promo=False, shop=[], width=6 if q["level"] >= 4 else 4 if q["level"] == 1 else 5)
         if self.variant == STABLE_ID and STABLE_NO_LINK:
             economy["no_link"] = True
         ranked = self.runner.request("rank", economy)
@@ -2887,9 +3062,10 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         for row in ranked["ranked"]:
             piece = bench.get(row.get("uid"))
             if (row["kind"] != "sell" or not piece or piece["elite"] or piece["items"]
-                    or piece["name"] == "伊桑"):
+                    or piece["name"] == "伊桑"
+                    or ("unverified", piece["uid"]) in blocked):
                 continue
-            # 伊桑离场会再补一张牌。场上、未知、召唤物、精锐和带装干员均不能用于腾位。
+            # 伊桑离场会再补一张牌。场上、未知、召唤物、精锐、带装及本批晋升未核实干员均不能用于腾位。
             after = dict(q, bench=[p for p in q["bench"] if p["uid"] != piece["uid"]])
             offers = self.runner.request("rank", after)
             if offers.get("phase") != "offer":
@@ -2901,7 +3077,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                 if isinstance(pick, Choice):
                     card = st.shop_cards[pick.slot]
                     if card.kind == "operator" and card.price == 0 and not card.uncertain and not card.bought:
-                        return piece, pick
+                        return seat.identity(piece["uid"]), pick
             # 同一组晋升卡不可选时不能继续尝试牺牲其他干员。
             break
         return None

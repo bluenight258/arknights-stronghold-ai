@@ -1037,6 +1037,39 @@ def test_additional_edge_cases_big_endian_pcapng_transparent_proxy_and_302_decis
     assert len(ev_res) == 1 and ev_res[0][0] == "battle_result" and ev_res[0][1]["phase"] == "result"
 
 
+@pytest.mark.parametrize("msg", [306, 354])
+def test_local_inventory_observation_excludes_cached_projection(msg: int) -> None:
+    """A partial shop update still exposes cached lists but cannot end OCR recovery."""
+    cat = StrongholdChessCatalog()
+    dec = StrongholdBinaryDecoder(catalog=cat)
+    build = _build_354_payload if msg == 354 else _build_306_payload
+    data = build(seat=1, hp=18, round_num=4, level=2, gold=2, price=5, offers=[(1, 2, 0, 0)],
+                 chars=[(30, 0, [])], items=[], units=[(30, 0, 0, 0, 0)],
+                 bond_ids=cat.bond_identifiers, **({"ack_seq": 3} if msg == 354 else {}))
+    offset = 19 if msg == 354 else 12
+
+    def emit(t, buf):
+        [(kind, raw, _)] = dec.feed_frame(ProtoFrame(ts_ms=t, dir="s2c", msg=msg, data=buf, role="battle"))
+        return StrongholdCatalogMapper().normalize_payload(kind, raw)
+
+    complete = emit(1000, data)
+    assert complete["inventory_observed"] is True
+    if msg == 354:
+        assert emit(1500, data)["inventory_observed"] is False
+        data = struct.pack("!I", 4) + data[4:]
+    truncated = emit(2000, data[:offset + 7])
+    assert truncated["roster_known"] and truncated["units"] == complete["units"]
+    assert truncated["inventory_observed"] is False
+    invalid = bytearray(data)
+    if msg == 354:
+        invalid[:4] = struct.pack("!I", 5)
+    invalid[offset - 8] = 0  # level falls back to previously seen value
+    cached = emit(3000, bytes(invalid))
+    assert cached["level"] == 2 and cached["inventory_observed"] is False
+    dec.reset()
+    assert emit(4000, data)["inventory_observed"] is True
+
+
 def test_mid_round_attach_354_and_328_set_is_rest_phase_true() -> None:
     """回归测试：回合中途接入抓包（错过开局 s2c:300/302）时，收到首个 s2c:354 或 s2c:328 必须正确置位 is_rest_phase=True。"""
     cat = StrongholdChessCatalog()

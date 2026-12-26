@@ -295,6 +295,59 @@ def _timed_layout(demo, monkeypatch, *, coop=False):
     return brain, runner, seat, current, ctl
 
 
+def test_layout_team_bonuses_follow_the_unit_even_when_the_plan_is_reordered(demo, monkeypatch):
+    brain, runner, seat, current, ctl = _timed_layout(demo, monkeypatch, coop=True)
+    # Two identical names, only the second copy is elite and carries gear.
+    board = seat.state["board"]
+    board[1].update(name=board[0]["name"], elite=True,
+                    items=[dict(name="精准狙击镜", elite=False)])
+    brain.env.board = [brain._mirror_unit(row) for row in board]
+    brain.env.strategy_id = seat.state["band"] = "band_ioleta"
+    runner.candidates[0]["plan"] = runner.plan = runner.plan[::-1]
+    build = Mock(wraps=brain.env._build_buffed_combat_units)
+    monkeypatch.setattr(brain.env, "_build_buffed_combat_units", build)
+    predict = Mock(return_value=_fake_battle_prediction(good=True))
+    monkeypatch.setattr(brain, "_predict_layout_candidate", predict)
+    before = copy.deepcopy(seat.state)
+    outcome = brain.layout(seat)
+    assert outcome["sim_rerank"]["used"]
+    assert seat.state == before
+    build.assert_called_once_with()
+    assert predict.call_count >= 2
+    by_cell = {tuple(row["cell"]): i for i, row in enumerate(board)}
+    for call in predict.call_args_list[:2]:
+        for p in call.args[0]:
+            assert p.unit.board_index == by_cell[(p.col, p.row)]
+    first = {p.unit.board_index: p.unit for p in predict.call_args_list[0].args[0]}
+    assert first[1].atk > brain.env.board[1].to_combat_spec().atk
+    assert first[1].elite and not first[0].elite
+    assert {p.unit.board_index for p in brain._placed} == {0, 1}
+    assert all(p.unit is first[p.unit.board_index] for p in brain._placed)
+    # A second call recomputes stats. Do not retain bonuses from another strategy.
+    brain.env.strategy_id = seat.state["band"] = "band_amedic"
+    predict.reset_mock()
+    assert brain.layout(seat)["sim_rerank"]["used"]
+    assert build.call_count == 2
+    new = {p.unit.board_index: p.unit for p in predict.call_args_list[0].args[0]}
+    assert set(new) == {0, 1}  # free medic isn't a draggable unit
+    assert new[1].atk < first[1].atk
+
+
+def test_layout_buffed_stats_not_built_for_disabled_or_stale_search(demo, monkeypatch):
+    brain, runner, seat, current, ctl = _timed_layout(demo, monkeypatch)
+    build = Mock(side_effect=AssertionError("must not build combat stats"))
+    monkeypatch.setattr(brain.env, "_build_buffed_combat_units", build)
+    ctl["battle_sim_rerank"] = False
+    assert brain.layout(seat)["plan"] == runner.plan
+    ctl["battle_sim_rerank"] = True
+    brain.env.board.reverse()
+    result = brain.layout(seat)
+    assert result["plan"] == runner.plan
+    assert not result["sim_rerank"]["used"]
+    assert "推演阵容" in result["sim_rerank"]["error"]
+    build.assert_not_called()
+
+
 def test_layout_legacy_engine_skips_simulation(demo, monkeypatch):
     brain, runner, seat, _, _ = _timed_layout(demo, monkeypatch)
     runner.candidates.clear()

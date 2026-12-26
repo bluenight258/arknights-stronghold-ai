@@ -52,6 +52,10 @@ class OcrDragShop:
         if vis.has_detail_panel(image):
             return None
         ready, expanded = vis.is_rest_ui_ready_fast(image, k=actor.k)
+        if (before and ready and self.turn in (14, 15, "?")
+                and getattr(self.owner, "_play_mode", None) == "coop"
+                and hasattr(vis.geo, "confirm_boss_rest_camera")):
+            vis.geo.confirm_boss_rest_camera(image, shop_expanded=expanded)
         free_cards = before and vis._has_free_pick_prices(image)
         if free_cards and not self.promo:
             raise AutoInputStopped("出现免费选择，取消原拖动，重新识别奖励")
@@ -100,7 +104,21 @@ class OcrDragShop:
         # No unconditional toggle in finally: an interrupted touch, a new turn or an
         # overlay must never receive the following click. Deployment and replacement
         # dialogs have dedicated recovery paths when the toggle is unavailable.
-        if not expanded or self._sample(actor, before=False) is not False:
+        if not expanded:
+            return
+        if self.promo:
+            # The first post-sale frame can still show the sell overlay or
+            # drawer animation. Only an explicitly closed drawer may be opened.
+            for _ in range(4):
+                wait()
+                current = self._sample(actor, before=False, verify=True)
+                if current is True:
+                    return
+                if current is False:
+                    break
+            else:
+                raise AutoInputStopped("晋升腾位后未确认商店开合，不重复出售")
+        elif self._sample(actor, before=False) is not False:
             return
         wait()
         if self._sample(actor, before=False, verify=True) is not False:

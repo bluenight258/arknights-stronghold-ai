@@ -178,6 +178,17 @@ def _resolve_rl_data_dir(data_dir: Path | None = None) -> Path:
     return _DEFAULT_RL_DATA
 
 
+def operator_identity(row: dict[str, Any]) -> dict[str, Any]:
+    """Keep protocol identity separate from the name used for OCR and touch verification."""
+    if row.get("is_summon") or not ("is_stand_in" in row or "char_type" in row):
+        return {}
+    marked = row.get("is_stand_in") is True
+    if "char_type" in row:
+        marked = type(row["char_type"]) is int and row["char_type"] == 1
+    canonical = row.get("canonical_name") if marked else row.get("name")
+    return {"is_stand_in": marked, "canonical_name": canonical.strip() if isinstance(canonical, str) else ""}
+
+
 def _safe_int(val: Any) -> int | None:
     if val is None or isinstance(val, bool):
         return None
@@ -520,6 +531,8 @@ class StrongholdCatalogMapper:
             "uncertain": False,
             "inspect_status": "confirmed" if not bought else "none",
         }
+        if kind == "operator" and not bought:
+            out.update(operator_identity(card))
         if "elite" in card and card["elite"] is not None:
             out["elite"] = bool(card["elite"])
         elif elite_hint is not None:
@@ -615,6 +628,10 @@ class StrongholdCatalogMapper:
                         "is_summon": bool(u.get("is_summon", False)),
                     }
                 )
+                norm_board[-1].update(operator_identity(u))
+                entity_id = u.get("entity_id")
+                if nm and not norm_board[-1]["is_summon"] and type(entity_id) is int and entity_id > 0:
+                    norm_board[-1]["entity_id"] = entity_id
             out["units"] = norm_board
 
         # 召唤物兼容字段：若解码器单独输出 summons 列表，同步合并为 is_summon=True 的 board 单元
@@ -689,6 +706,13 @@ class StrongholdCatalogMapper:
                         "is_summon": bool(b.get("is_summon", False)),
                     }
                 )
+                if occupied and nm:
+                    norm_bench[-1].update(operator_identity(b))
+                # An on-sell reward can immediately fill the vacated slot. Only
+                # the protocol instance ID distinguishes it from the old unit.
+                entity_id = b.get("entity_id")
+                if occupied and nm and type(entity_id) is int and entity_id > 0:
+                    norm_bench[-1]["entity_id"] = entity_id
             out["bench"] = norm_bench
 
         # 装备区归一化
@@ -717,6 +741,9 @@ class StrongholdCatalogMapper:
                         "equip_role": str(e.get("equip_role", e.get("role", "any")) or "any"),
                     }
                 )
+                entity_id = e.get("entity_id")
+                if occupied and nm and type(entity_id) is int and entity_id > 0:
+                    norm_eq[-1]["entity_id"] = entity_id
             out["equip_bag"] = norm_eq
 
         return out

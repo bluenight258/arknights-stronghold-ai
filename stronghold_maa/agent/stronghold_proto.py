@@ -226,6 +226,18 @@ def proto_dir_to_facing(direction: int) -> str:
     return PROTO_FACING_MAP.get(int(direction), "right")
 
 
+def is_coupon_offer(cards: list[dict[str, Any]]) -> bool:
+    """精锐一次性促销券先给六件，首次领取后可剩五件，保留真实空格。"""
+    return (len(cards) in (5, 6)
+            and all(isinstance(c, dict) and c.get("kind") == "equipment"
+                    and type(c.get("slot")) is int and 0 <= c["slot"] < 6
+                    and isinstance(c.get("name"), str) and c["name"].strip()
+                    and type(c.get("price")) is int and c["price"] == 0
+                    and not any(c.get(k) for k in ("locked", "bought", "uncertain"))
+                    for c in cards)
+            and len({c["slot"] for c in cards}) == len(cards))
+
+
 def proto_shop_slot_to_screen(proto_index: int) -> int | None:
     """将协议商店卡位（右起 0..5，装备在最大索引）转为屏幕左起物理槽位 0..5（右对齐，装备在 6-width）。"""
     idx = int(proto_index)
@@ -350,6 +362,23 @@ class Roster:
     end: int
     unknown_char_ids: tuple[int, ...] = ()
     unknown_item_ids: tuple[int, ...] = ()
+
+
+def _single_removed_item(before: Roster | None, after: Roster | None) -> int | None:
+    """Identify a single removed loose item, even if a hidden item fills its slot."""
+    if (not before or not after or len(before.items) != len(after.items) + 1
+            or before.unknown_item_ids or after.unknown_item_ids
+            or before.unknown_char_ids or after.unknown_char_ids
+            or len(before.chars) != len(after.chars) or set(before.chars) != set(after.chars)):
+        return None
+    ids = {x.entity_id for x in before.chars + before.items}
+    if len(ids) != len(before.chars) + len(before.items) or any(i <= 0 for i in ids):
+        return None
+    removed = set(before.items) - set(after.items)
+    if len(removed) != 1:
+        return None
+    uid = removed.pop().entity_id
+    return None if any(uid in ch.equips for ch in before.chars) else uid
 
 
 @dataclass(frozen=True)
@@ -3737,6 +3766,11 @@ class StrongholdBinaryDecoder:
         self._active_battle_flow_key: str = ""
         self._hydrated_flow_key: str = ""
         self._diy_map_cache: dict[str, str] = {}
+        # Only the local seat may change the model vocabulary. Keep the chess key
+        # even if more than one slot shares a backup operator's display name.
+        self._stand_in_ids: dict[str, str] = {}
+        self.stand_in_map: dict[str, str] = {}
+        self.stand_in_variants: dict[str, tuple[str, ...]] = {}
         self._banned_core_cache: list[str] = []
         self._banned_add_cache: list[str] = []
 
@@ -3779,6 +3813,7 @@ class StrongholdBinaryDecoder:
         self.last_frozen: bool = False
         self._entity_names: dict[int, str] = {}
         self._last_c2s_action: str = ""
+        self._last_local_shop_ack = 0
         self._wave_enemy_key: str | None = None
         self._wave_enemies: list[dict[str, Any]] = []
         self._wave_extra_enemies: list[dict[str, Any]] = []
@@ -3845,6 +3880,7 @@ class StrongholdBinaryDecoder:
         self.last_frozen = False
         self._entity_names.clear()
         self._last_c2s_action = ""
+        self._last_local_shop_ack = 0
         self._wave_enemy_key = None
         self._wave_enemies = []
         self._wave_extra_enemies = []
@@ -3852,6 +3888,9 @@ class StrongholdBinaryDecoder:
         self.enemy_buff_summary = {}
         self._clear_decision_state()
         self._diy_map_cache.clear()
+        self._stand_in_ids.clear()
+        self.stand_in_map.clear()
+        self.stand_in_variants.clear()
         self._banned_core_cache.clear()
         self._banned_add_cache.clear()
         self.unknown_chess_ids.clear()
@@ -4032,6 +4071,8 @@ class StrongholdBinaryDecoder:
             "banned_core": list(self._banned_core_cache),
             "banned_add": list(self._banned_add_cache),
             "diy_map": dict(self._diy_map_cache),
+            "stand_in_map": dict(self.stand_in_map),
+            "stand_in_ids": dict(self._stand_in_ids),
             "entity_names": {str(k): v for k, v in self._entity_names.items()},
             "roster": roster_doc,
             "layout_known": self.layout_known,
@@ -4133,6 +4174,12 @@ class StrongholdBinaryDecoder:
         if isinstance(diy_raw, dict) and diy_raw:
             self._diy_map_cache = {str(k): str(v) for k, v in diy_raw.items()}
             self.catalog.set_diy_map(self._diy_map_cache)
+        # These slots were collected only from type-1 rows on our own seat.
+        # Old cache entries have neither field. Do not guess from a roster name.
+        saved_slots = entry.get("stand_in_ids")
+        if self.my_seat is not None and isinstance(saved_slots, dict):
+            self._set_stand_ins({k: v for k, v in saved_slots.items()
+                                 if isinstance(k, str) and isinstance(v, str)})
         ent_raw = entry.get("entity_names")
         if isinstance(ent_raw, dict):
             for k, v in ent_raw.items():
@@ -4178,7 +4225,10 @@ class StrongholdBinaryDecoder:
             }
         if isinstance(entry.get("last_shop_cards"), list):
             self.last_shop_cards = [dict(c) for c in entry["last_shop_cards"] if isinstance(c, dict)]
-        if isinstance(entry.get("last_in_promo_pick"), bool):
+        if is_coupon_offer(self.last_shop_cards):
+            # 旧版缓存把无标题的六选二误记成普通商店。
+            self.last_in_promo_pick = True
+        elif isinstance(entry.get("last_in_promo_pick"), bool):
             self.last_in_promo_pick = bool(entry["last_in_promo_pick"])
         else:
             self.last_in_promo_pick = (
@@ -4222,9 +4272,10 @@ class StrongholdBinaryDecoder:
         elif self.active_enemy_effects:
             self.enemy_buff_summary = self.catalog.summarize_enemy_effects(self.active_enemy_effects)
 
-        if self.map_id or self._banned_core_cache or self._banned_add_cache:
+        if self.map_id or self._banned_core_cache or self._banned_add_cache or self._stand_in_ids:
             ban_payload: dict[str, Any] = {
                 "source": "battle_cache",
+                **self._stand_in_payload(),
                 "map_id": self.map_id,
                 "banned_core": list(self._banned_core_cache),
                 "banned_add": list(self._banned_add_cache),
@@ -4254,6 +4305,7 @@ class StrongholdBinaryDecoder:
                 "restored_from_cache": True,
                 "source_msg": 0,
             }
+            sync_payload.update(self._stand_in_payload())
             if self.my_seat is not None:
                 sync_payload["my_seat"] = self.my_seat
             if self.mode_id:
@@ -4380,6 +4432,16 @@ class StrongholdBinaryDecoder:
             elif msg == 337 and self.phase == "battle":
                 self.round_leaks += 1
 
+        # In co-op the local seat is often identified by 302/306 after 300,
+        # sometimes by a 302 embedded in the same 300. Never borrow seat 1.
+        for kind, payload, _ in out:
+            if (payload.get("source_msg") == 300
+                    or (self.my_seat is not None and not payload.get("is_spectating")
+                        and payload.get("seat", self.my_seat) == self.my_seat
+                        and any(k in payload for k in ("shop_cards", "units", "bench")))):
+                payload.update(self._stand_in_payload())
+                if self.my_seat is not None:
+                    payload.setdefault("my_seat", self.my_seat)
         self.events_emitted += len(out)
         return out
 
@@ -4406,6 +4468,33 @@ class StrongholdBinaryDecoder:
             return str(self.mapper.normalize_covenant(cn))
         return cn
 
+    def _set_stand_ins(self, slots: dict[str, str]) -> None:
+        self._stand_in_ids = slots
+        names: dict[str, set[str]] = {}
+        for key, char_id in slots.items():
+            display = self.catalog.char_names.get(char_id)
+            standard = self.catalog.names.get(key)
+            if display:
+                names.setdefault(display, set()).add(standard or "")
+        # One seat can have four different Sharps. All are valid OCR tokens, but
+        # an ambiguous name must never pick a canonical unit without its chess id.
+        self.stand_in_map = {nm: next(iter(v)) for nm, v in names.items() if len(v) == 1 and "" not in v}
+        self.stand_in_variants = {nm: tuple(sorted(v)) for nm, v in names.items() if len(v) > 1}
+
+    def _stand_in_payload(self) -> dict[str, Any]:
+        data = {"stand_in_map": dict(self.stand_in_map)}
+        if self.stand_in_variants:
+            data["stand_in_variants"] = dict(self.stand_in_variants)
+        return data
+
+    def _operator_fields(self, chess: int, display: str) -> dict[str, Any]:
+        key = self.catalog.base_chess_key(chess)
+        if key in self._stand_in_ids:
+            return {"canonical_name": self.catalog.names.get(key, ""), "is_stand_in": True}
+        if chess == 0 and display in self.stand_in_map:
+            return {"canonical_name": self.stand_in_map[display], "is_stand_in": True}
+        return {"canonical_name": display, "is_stand_in": False}
+
     def _resolve_char(self, chess: int, seat: int | None = None) -> tuple[str, bool]:
         eff_seat = seat if seat is not None else self.my_seat
         base_key = self.catalog.base_chess_key(chess)
@@ -4419,6 +4508,9 @@ class StrongholdBinaryDecoder:
             loadout_char_id=loadout.char_id if loadout else None,
             loadout_char_type=loadout.char_type if loadout else None,
         )
+        if eff_seat == self.my_seat and base_key in self._stand_in_ids:
+            # On reconnect we have the saved type-1 slots but no complete player loadout.
+            name = self.catalog.char_names.get(self._stand_in_ids[base_key]) or f"#{chess}"
         elite = self.catalog.is_elite(chess)
         if self.mapper is not None and hasattr(self.mapper, "normalize_operator") and not name.startswith("#"):
             m_name, _m_el = self.mapper.normalize_operator(name)
@@ -4440,6 +4532,8 @@ class StrongholdBinaryDecoder:
             return
         entries = self.player_loadouts.get(self.my_seat)
         if entries:
+            self._set_stand_ins({self.catalog.upgrade_of.get(e.chess_id, e.chess_id): e.char_id
+                                 for e in entries if e.char_type == 1})
             for e in entries:
                 if e.char_type == 3 and e.char_id:
                     m = _RE_DIY_ANY.search(e.chess_id)
@@ -4499,6 +4593,7 @@ class StrongholdBinaryDecoder:
                 {
                     "slot": int(screen_slot),
                     "proto_slot": int(o.index),
+                    **(self._operator_fields(o.chess, name) if kind == "operator" else {}),
                     "name": name,
                     "kind": kind,
                     "bought": False,
@@ -4513,6 +4608,8 @@ class StrongholdBinaryDecoder:
                 }
             )
         cards.sort(key=lambda item: item["slot"])
+        if len(cards) == len(offers) and is_coupon_offer(cards):
+            all_free, frozen = True, False
         self.last_shop_cards = cards
         self.last_in_promo_pick = bool(all_free)
         self.last_frozen = bool(frozen)
@@ -4742,6 +4839,7 @@ class StrongholdBinaryDecoder:
                             "is_summon": False,
                             "entity_id": eid,
                             "chess": op_chess,
+                            **self._operator_fields(op_chess, op_name),
                         }
                     )
             elif u.x < 1 or u.y < 1:
@@ -4759,6 +4857,7 @@ class StrongholdBinaryDecoder:
                             "is_summon": False,
                             "entity_id": eid,
                             "chess": op_chess,
+                            **self._operator_fields(op_chess, op_name),
                         }
                     )
 
@@ -4784,6 +4883,7 @@ class StrongholdBinaryDecoder:
                         "is_summon": False,
                         "entity_id": ch.entity_id,
                         "chess": ch.chess,
+                        **self._operator_fields(ch.chess, op_name),
                     }
                 )
 
@@ -4929,9 +5029,11 @@ class StrongholdBinaryDecoder:
                     for p in players if self.player_profiles)
         )
         seat, phase, hp = self.my_seat, self.phase, self.last_hp
+        prior_stand_ins = dict(self._stand_in_ids) if same_match else {}
         self._reset_match_state()
         if same_match:
             self.my_seat, self._seat_confirmed = seat, True
+            self._set_stand_ins(prior_stand_ins)
             if phase == "spectator":
                 self.phase, self.last_hp = phase, hp
         if header is not None:
@@ -4949,8 +5051,10 @@ class StrongholdBinaryDecoder:
         for group in loadouts:
             self.player_loadouts[group.seat] = group.entries
             self.player_loadout_by_key[group.seat] = {e.chess_id: e for e in group.entries}
-        if len(players) == 1:
+        if (len(players) == 1 and not same_match and len(loadouts) <= 1
+                and (not loadouts or loadouts[0].seat == players[0].seat)):
             self.my_seat = players[0].seat
+        if self.my_seat is not None:
             self._sync_my_diy_fallback()
 
         banned_core: list[str] = []
@@ -4998,7 +5102,15 @@ class StrongholdBinaryDecoder:
 
         # 断线重连时 s2c:300 尾部内嵌完整 s2c:302 当前回合状态
         if embedded is not None and embedded_phase is not None:
+            before = len(out)
             self._on_302(embedded, ts_sec, out)
+            for kind, sync, _ in out[before:]:
+                if kind == "round_sync" and sync.get("is_rest_phase") and sync.get("code") == 3:
+                    sync["prep_from_sync"] = True
+                    if same_match and sync.get("my_seat") == seat and sync.get("prep_deadline_s"):
+                        # 仅标记同局同席，消费端还需核对回合及截止标识。
+                        payload["resume_prep_deadline_s"] = sync["prep_deadline_s"]
+                        payload["resume_prep_round"] = sync["round_num"]
 
     def _on_303(self, data: bytes, ts_sec: float, out: list[tuple[str, dict[str, Any], float]]) -> None:
         entries = parse_spawn_plan(data)
@@ -5105,6 +5217,8 @@ class StrongholdBinaryDecoder:
             elif self.phase == "spectator" and signal.round < (self.round_num or 0):
                 return
             if not self._seat_confirmed or self.mode_id.startswith("mode_single"):
+                if viewing != self.my_seat:
+                    self._set_stand_ins({})
                 self.my_seat = viewing
                 self._seat_confirmed = True
             own = next((s.head for s in segs if s.head and s.head.seat == self.my_seat
@@ -5362,6 +5476,11 @@ class StrongholdBinaryDecoder:
             "roster_known": bool(self.roster is not None),
             "source_msg": 302,
         }
+        if signal is not None and signal.code == 3 and payload["is_rest_phase"]:
+            # 只作重连去重标识，绝不用服务器时间减去本机系统时间。
+            deadline = _u64(data, 3)
+            if deadline not in (0, 0xFFFFFFFFFFFFFFFF):
+                payload["prep_deadline_s"] = deadline
         if self.my_seat is not None:
             payload["my_seat"] = self.my_seat
         if self.mode_id:
@@ -5463,6 +5582,7 @@ class StrongholdBinaryDecoder:
         if cmd_info is not None and self.catalog.skills and cmd_info["id"] not in self.catalog.skills:
             unk_bands.append(str(cmd_info["id"]))
 
+        previous_roster = self.roster
         contents = parse_player_contents(data, 12, self.catalog.char_ids, self.catalog.item_ids)
         roster = contents[0] if contents is not None else parse_roster(data, self.catalog.char_ids, self.catalog.item_ids)
         if roster is not None:
@@ -5504,8 +5624,16 @@ class StrongholdBinaryDecoder:
             "is_question_round": False,
             "in_promo_pick": in_promo_pick,
             "roster_known": bool(self.roster is not None),
+            # Projection can fall back to a previous roster or level. That is useful
+            # for display, but is not independent evidence after an OCR action.
+            "inventory_observed": (contents is not None and offers is not None
+                                   and data[2] <= 120 and 1 <= data[4] <= 6),
             "source_msg": 306,
         }
+        if payload["inventory_observed"]:
+            removed_id = _single_removed_item(previous_roster, roster)
+            if removed_id is not None:
+                payload["removed_unbound_item_id"] = removed_id
         if self.my_seat is not None:
             payload["my_seat"] = self.my_seat
         if self.mode_id:
@@ -5607,6 +5735,9 @@ class StrongholdBinaryDecoder:
 
         action_name = self._last_c2s_action or "receipt"
         self._last_c2s_action = ""
+        fresh_ack = seat == self.my_seat and ack_seq > self._last_local_shop_ack
+        if fresh_ack:
+            self._last_local_shop_ack = ack_seq
         payload: dict[str, Any] = {
             "ack_seq": ack_seq,
             "action": action_name,
@@ -5621,6 +5752,8 @@ class StrongholdBinaryDecoder:
             "is_battle": self.phase in ("battle", "assist"),
             "shop_expanded": True,
             "roster_known": bool(self.roster is not None),
+            "inventory_observed": (fresh_ack and contents is not None and offers is not None
+                                   and data[9] <= 120 and 1 <= data[10] <= 30 and 1 <= data[11] <= 6),
             "replace_shop": True,
             "incremental": False,
             "source_msg": 354,

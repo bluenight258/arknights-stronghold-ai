@@ -25,6 +25,10 @@ UNIVERSAL_ALPHAARK_IDS: tuple[str, ...] = (
     "alphaark",
     "alphaark_stable",
     "alphaark_bloodwolf",
+    "unified_metav3",
+    "unified_metav3_carry",
+    "alphaark_carry_v2",
+    "alphaark_rain_hs5",
 )
 UNIVERSAL_ONNX_FILENAMES: tuple[str, ...] = (
     "solo20_junge_tiny3.onnx",
@@ -140,6 +144,30 @@ COOP_ONNX_RESERVE_SEC = 18.0
 COOP_ALPHAARK_RESERVE_SEC = 20.0
 COOP_SELF_HEAL_MIN_REMAINING_SEC = 35.0
 COOP_SKIP_REPOSITION_REMAINING_SEC = 14.0
+
+
+@dataclass
+class CoopPrepBudget:
+    """本次休整的用时与全盘对账次数。由抓包桥在锁内更新，纯 OCR 由任务线程持有。"""
+
+    round_num: int
+    started_mono: float
+    epoch: int | None = None
+    seat: int | None = None
+    deadline_id: int | None = None
+    known_start: bool = True
+    heals_used: int = 0
+
+    def status(self, now: float, *, is_alphaark: bool) -> dict[str, Any]:
+        return coop_turn_budget_status(self.round_num, now - self.started_mono, is_alphaark=is_alphaark)
+
+    def reserve_heal(self, now: float) -> bool:
+        # 计次在真正开始扫描前完成。扫描失败、切回抓包和再次进 OCR 都不退还。
+        if (not self.known_start or self.heals_used >= COOP_MAX_AUTO_HEALS
+                or not self.status(now, is_alphaark=True)["allow_self_heal"]):
+            return False
+        self.heals_used += 1
+        return True
 
 
 def coop_turn_prep_limit_sec(round_num: int | None) -> float:
@@ -357,7 +385,7 @@ def default_coop_fallbacks_for_model(model_path: str) -> tuple[str, ...]:
     low = str(model_path or "").strip().lower()
     if low == "alphaark_bloodwolf":
         return COOP_BLOODWOLF_DEFAULT_FALLBACKS
-    if low in ("alphaark", "alphaark_stable"):
+    if low in ("alphaark", "alphaark_stable", "unified_metav3", "unified_metav3_carry", "alphaark_rain_hs5", "alphaark_carry_v2"):
         return COOP_ALPHAARK_DEFAULT_FALLBACKS
     return COOP_ONNX_DEFAULT_FALLBACKS
 
@@ -524,6 +552,12 @@ def _rect_iou(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> flo
     area_a = max(1, (a[2] - a[0]) * (a[3] - a[1]))
     area_b = max(1, (b[2] - b[0]) * (b[3] - b[1]))
     return inter / float(area_a + area_b - inter)
+
+
+def is_coop_inline_confirm(text: str, cy: float, height: int) -> bool:
+    """选中的卡片会向上抬起，在自身底部显示「确认选择」。两行都可能出现。"""
+    label = text.replace(" ", "").strip().lstrip("☑☐✓✔√□▢口囗")
+    return label == "确认选择" and 0.36 * height <= cy <= 0.95 * height
 
 
 def _check_button_lit(img: np.ndarray, pt: tuple[int, int]) -> bool:
@@ -749,7 +783,7 @@ def cluster_coop_reward_options(
         if any(tok in txt for tok in COOP_WAIT_OTHER_TOKENS):
             waiting_for_others = True
             continue
-        if b.cy >= h * 0.62 and _CONFIRM_TEXT_RE.fullmatch(txt):
+        if is_coop_inline_confirm(txt, b.cy, h) or (b.cy >= h * 0.62 and _CONFIRM_TEXT_RE.fullmatch(txt)):
             cand_pt = (int(round(b.cx)), int(round(b.cy)))
             if confirm_pt is None or b.cy > confirm_pt[1]:
                 confirm_pt = cand_pt
@@ -775,6 +809,11 @@ def cluster_coop_reward_options(
             else:
                 continue
         if b.cx >= w * 0.92 or b.cx < w * 0.08 or b.cy < h * 0.14 or b.cy >= h * 0.87:
+            continue
+        # 实机队友头像旁的小图标会读成 C/V，卡片下方透出的图标会读成 MVC/TC。
+        # 仅排除边栏或底部的微小拉丁字母框，不过滤卡面中的数字、阶数和中文。
+        if ((b.cx < w * 0.115 or b.cy >= h * 0.80) and b.w <= w * 0.025
+                and b.h <= h * 0.05 and re.fullmatch(r"[A-Za-z]{1,3}", txt)):
             continue
         # 卡片区在 93% 屏宽截断，背后的「可放置角色」可能只剩两三个字。
         # 只忽略贴着右边界的短残片。不能按出现顺序截前六项，也不能删除正常卡面文案。
@@ -804,7 +843,8 @@ def cluster_coop_reward_options(
             skipped_reasons=["waiting_for_others"],
         )
 
-    if confirm_pt is not None:
+    # 上排确认按钮下方仍然是合法的第二排卡片。
+    if confirm_pt is not None and confirm_pt[1] >= h * 0.62:
         cut_y = confirm_pt[1] - max(18, int(round(h * 0.035)))
         raw_card_boxes = [b for b in raw_card_boxes if b.cy < cut_y]
 

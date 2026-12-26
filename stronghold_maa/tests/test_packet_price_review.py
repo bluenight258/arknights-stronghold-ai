@@ -218,3 +218,35 @@ def test_unchanged_shop_is_blocked_without_consuming_a_shadow_action(game, actio
     assert game.actor.refresh_shop.call_count == int(action == "refresh")
     game.brain.record.assert_not_called()
     game.brain.apply_shadow_action.assert_not_called()
+
+
+def test_coop_price_mismatch_holds_one_slot_and_asks_for_another_action(game):
+    from agent.packet_fast import ACT_BUY_START
+    game.pf.state.mode_id = "mode_multi_abyss"
+    decisions = []
+    def choose(*a, **kw):
+        decisions.append(set(kw["blocked"]))
+        if len(decisions) == 1:
+            raise AlphaArkPriceMismatch(4, "至简", 1, 0)
+        assert not game.actor.click_ready.called
+        return Obj(kind="end", label="done")
+    game.brain.decide.side_effect = choose
+    result = game.run()
+    assert decisions == [set(), {ACT_BUY_START+4}]
+    assert result["ready_clicked"]
+    game.actor.click_ready.assert_called_once()
+    assert not game.actor.buy_shop_card.called and game.pf.state.money == 4
+
+
+@pytest.mark.parametrize("reason", ["action_limit", "repeated_failure", "brain_unavailable"])
+def test_coop_incomplete_economy_is_not_a_ready_decision(game, reason):
+    game.pf.state.mode_id = "mode_multi_abyss"
+    game.pf._prepare_live_action_view = Mock(return_value=True)
+    game.pf._execute_alphaark_choice = Mock(return_value=(False, None))
+    game.brain.decide.side_effect = None
+    game.brain.decide.return_value = Obj(kind="field", slot=2, label="deploy", raw={"uid": 102})
+    if reason == "brain_unavailable":
+        game.pf.brain = None
+    result = game.run(max_actions_per_round=1 if reason=="action_limit" else 4)
+    assert not result["ready_clicked"] and result["observe_aborted"]
+    game.actor.click_ready.assert_not_called()

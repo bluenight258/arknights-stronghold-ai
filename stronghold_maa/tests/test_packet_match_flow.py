@@ -158,6 +158,72 @@ def _make_controller(tmp_path: Path, ocr_label_ref: list[str]) -> StrongholdAgen
     return core
 
 
+@pytest.mark.parametrize("title", ["模拟完成", "模拟中断"])
+def test_coop_records_own_result_before_team_page_and_counts_once(tmp_path, title):
+    from run_live import _auto_flow_override
+
+    node = "Stronghold_SettlementReport"
+    assert not _auto_flow_override(True, {}, play_mode="solo").get(node, {}).get("enabled")
+    single = _auto_flow_override(False, {}, play_mode="coop")[node]
+    assert single["next"] == [] and single["custom_action_param"]["auto_next"] is False
+    report = _auto_flow_override(True, {}, play_mode="coop")[node]
+    assert report["enabled"] and report["next"] == ["Stronghold_AutoPlay"]
+    core = _make_controller(tmp_path, [""])
+    core._play_mode = "coop"
+    core._last_turn_round = 7
+    core.match_strategy_id = "band_ioleta"
+    core._packet_bridge = SimpleNamespace(is_spectating=True)
+    device = _FakeController(np.zeros((720, 1280, 3), np.uint8))
+    core.vision._run_ocr = lambda *a: (
+        [OcrBox(title, 160, 203, 222, 48)] if a[-1].x < 500 else [OcrBox("下一步", 1086, 636, 100, 42)]
+    )
+    result = core.execute_match_flow(None, device, report["custom_action_param"], box=(160, 203, 222, 48))
+    assert result["clicked"] and device.clicks == [(1136, 657)]
+    assert core._match_results == [title] and core._matches_finished == 1
+    assert core._next_opening_strategy == ("coop", "band_ioleta")
+    core.vision._run_ocr = lambda *a: []
+    result = core.execute_match_flow(None, device, {"step": "settlement"}, box=SETTLEMENT_BOX)
+    assert result["clicked"] and len(device.clicks) == 2
+    assert core._match_results == [title] and core._matches_finished == 1
+
+
+@pytest.mark.parametrize("case", ["solo", "paused", "uncertain", "team", "stale", "duplicate", "commands"])
+def test_coop_report_requires_confirmed_next_and_own_title(tmp_path, case):
+    core = _make_controller(tmp_path, [""])
+    device = _FakeController(np.zeros((720, 1280, 3), np.uint8))
+    title = OcrBox("模拟中断" if case != "stale" else "中断连接", 130, 180, 177, 50)
+    button = OcrBox("返回主页" if case == "team" else "下一步", 1086, 636, 100, 42,
+                    score=0.8 if case == "uncertain" else 1.0)
+    core.vision._run_ocr = lambda *a: [title] if a[-1].x < 500 else [button] * (2 if case == "duplicate" else 1)
+    core.read_manual_control = lambda: {"paused": case == "paused", "pending_commands": ["click"] if case == "commands" else []}
+    cfg = {"step": "settlement", "play_mode": "solo" if case == "solo" else "coop", "personal_report": True}
+    result = core.execute_match_flow(None, device, cfg, box=SETTLEMENT_BOX)
+    assert not result["clicked"] and not device.clicks
+    assert not core._match_settled and core._matches_finished == 0
+
+
+@pytest.mark.parametrize("home_x", [915, 1170, None])
+def test_coop_team_return_uses_fresh_home_label_not_search_or_stale_box(tmp_path, home_x):
+    from run_live import _auto_flow_override
+
+    cfg = _auto_flow_override(True, {}, play_mode="coop")
+    assert cfg["Stronghold_FlowReturnHomeOcr"]["roi"][0] < 844
+    assert "Stronghold_FlowReturnHomeOcr" not in _auto_flow_override(True, {}, play_mode="solo")
+    core = _make_controller(tmp_path, [""])
+    core._play_mode = "coop"
+    core._match_settled = True
+    device = _FakeController(np.zeros((720, 1280, 3), np.uint8))
+    boxes = [] if home_x == 1170 else [OcrBox("继续搜寻", 1115, 650, 110, 40, .99)]
+    if home_x:
+        boxes.append(OcrBox("返回主页", home_x-55, 650, 110, 40, .99))
+    core.vision._run_ocr = lambda *args: boxes
+    for node in ("Stronghold_FlowReturnHomeOcr", "Stronghold_FlowReturnHome"):
+        result = core.execute_match_flow(None, device, cfg[node]["custom_action_param"], box=(1115, 650, 110, 40))
+        assert result["clicked"] == bool(home_x)
+    assert device.clicks == ([(home_x, 670)] * 2 if home_x else [])
+    assert core._matches_finished == 0
+
+
 def test_packet_fast_three_matches_repeated_settlement_and_strategy_inheritance(tmp_path: Path) -> None:
     """连续 3 局快速休整 + 跨局继承策略 + 每局 2 次同一结算动画：每局记 1 次、清旧局、不误报卡住。"""
     ocr_text = [""]

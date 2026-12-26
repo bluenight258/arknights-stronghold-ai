@@ -3058,6 +3058,47 @@ def test_hybrid_ready_arrives_after_scheduling(tmp_path: Path, monkeypatch) -> N
     assert st.is_ready
 
 
+def test_teammate_progress_does_not_reopen_our_confirmed_rest_turn(tmp_path, monkeypatch):
+    from agent.packet_fast import BackgroundPacketBridge
+
+    bridge = BackgroundPacketBridge(_ScriptedPacketSource([]), owner=_make_controller(tmp_path), brain=None)
+    st = bridge.pf.state
+    st.round_num, st.my_seat, st.roster_known, st.is_rest_phase = 14, 3, True, True
+    bridge._recover_turn((st.match_epoch, 14), "ack_timeout", {})
+    # The local ready reply can arrive before OCR's submit routine returns.
+    for seq, fields in enumerate((
+        {"source_msg": 307, "is_ready": True},
+        {"source_msg": 310, "is_ready": True, "player_state": 3},
+        {"source_msg": 310, "team_states": [{"seat": 2, "state": 3}]},
+    ), 1):
+        ev = PacketEvent(seq=seq, ts=float(seq), kind="round_sync", payload={
+            "round_num": 14, "my_seat": 3, "is_rest_phase": True, "is_battle": False, **fields,
+        })
+        st.apply_event(ev)
+        bridge._handle_round_or_match_transition([ev])
+    assert st.is_ready and not bridge.is_rest_turn_ready()[0]
+    monkeypatch.setattr(bridge.pf, "execute_rest_turn_packet_fast", lambda *a, **kw: pytest.fail("already ready"))
+    assert not bridge.execute_rest_turn(None)["ready_clicked"]
+    st.apply_event(PacketEvent(seq=4, ts=4., kind="round_sync", payload={
+        "source_msg": 310, "round_num": 14, "my_seat": 3, "player_state": 2, "is_ready": False,
+    }))
+    assert not st.is_ready and bridge.is_rest_turn_ready()[0]
+
+
+@pytest.mark.parametrize("change", [
+    {"round_num": 15}, {"round_num": 1}, {"my_seat": 1}, {"source_msg": 302},
+    {"is_decision_phase": True}, {"is_battle": True, "is_rest_phase": False},
+    {"is_rest_phase": False}, {"is_spectating": True}, {"player_state": 1},
+])
+def test_team_update_never_carries_ready_to_other_phase_or_player(change):
+    st = PacketMatchState(round_num=14, my_seat=3, is_rest_phase=True, is_ready=True)
+    st.apply_event(PacketEvent(seq=2, ts=2., kind="round_sync", payload={
+        "source_msg": 310, "round_num": 14, "my_seat": 3, "is_rest_phase": True,
+        "team_states": [{"seat": 2, "state": 3}], **change,
+    }))
+    assert not st.is_ready
+
+
 def test_ready_only_does_not_confirm_next_turn() -> None:
     actor = _DummyActor()
     following = PacketEvent(seq=2, ts=2., kind="round_sync", payload={
@@ -4487,7 +4528,7 @@ def test_r14_facing_aim_clears_wide_diamond_and_cancels_stuck_red_x(tmp_path: Pa
 
 def test_coop_right_side_boss_mirrored_board_equip_and_facing(tmp_path: Path) -> None:
     """回归测试：联机首领战玩家被分配至 Boss 右侧时（Boss 红色血条在画面左侧），
-    零 OCR 自动识别镜像棋盘：棋盘格与第 4 行装备格绕整备中心 x=2.0 水平镜像（x'=4-x），
+    零 OCR 自动识别镜像棋盘：棋盘格水平镜像，装备格整体左移且槽位编号不翻转，
     整备区 #0..#9 保持原位不镜像，且定朝向滑动自动翻转 left/right（协议仍用规范化坐标）。"""
     import numpy as np
 
@@ -4512,14 +4553,17 @@ def test_coop_right_side_boss_mirrored_board_equip_and_facing(tmp_path: Path) ->
     p43_exp = geo.board_cell_point(4, 3, w, h, shop_expanded=True)
     assert p43_exp.x < int(w * 0.35), f"镜像后 (4,3) 应位于左半棋盘，实际 x={p43_exp.x}"
 
-    # 3) 整备区 #0..#9 保持正常左到右不镜像；第 4 行装备格 E4 在左（对应 #1 上方）、E0 在右（对应 #5 上方）
+    # 3) 整备和装备编号都从左到右。R15 实测拖 x=641 穿上的是 #4，并非 #0。
     b1 = geo.bench_slot_point(1, w, h, shop_expanded=True)
     b5 = geo.bench_slot_point(5, w, h, shop_expanded=True)
     b9 = geo.bench_slot_point(9, w, h, shop_expanded=True)
     assert b1.x < b5.x < b9.x
     e4 = geo.equip_slot_point(4, w, h, shop_expanded=True)
     e0 = geo.equip_slot_point(0, w, h, shop_expanded=True)
-    assert e4.x < e0.x and abs(e4.x - b1.x) < 35 and abs(e0.x - b5.x) < 35
+    assert e0.x < e4.x and abs(e0.x - b1.x) < 35 and abs(e4.x - b5.x) < 35
+    assert abs(e0.x - 292) < 8 and abs(e4.x - 607) < 8
+    for i, expected in enumerate((255, 353, 450, 547, 642)):
+        assert abs(geo.equip_slot_point(i, w, h, shop_expanded=False).x - expected) < 8
 
     # 4) 定朝向滑动自动翻转左右：规范化 facing="right"（朝向 Boss）在镜像棋盘上必须向左滑（p1.x < p0.x）
     r0, r1 = geo.facing_aim_segment(3, 2, "right", w, h)
@@ -6676,6 +6720,10 @@ def test_coop_6choice_full_flow_bridge_nonblocking_ack_and_sample_dump(tmp_path:
     # 首选 opt_idx=2 极端未定位，仅次优 opt_idx=5 在画面命中 -> 自动顺延次优可定位卡
     def _fake_locate(_ctx: Any, _img: Any, target_cards: list[dict[str, Any]], *, coop_mode: bool = False) -> dict[str, Any]:
         assert coop_mode is True
+        if clicks:
+            # 选中后只复查这一张卡，确认键的位置以新帧为准。
+            assert [c["opt_idx"] for c in target_cards] == [5]
+            return {"confirm_point": (640, 640), "ocr_box_count": 9}
         assert [c["opt_idx"] for c in target_cards] == [2, 5, 1, 3]
         hit5 = {
             "opt_idx": 5,
@@ -6685,7 +6733,7 @@ def test_coop_6choice_full_flow_bridge_nonblocking_ack_and_sample_dump(tmp_path:
             "match_mode": "exact",
             "rank_index": 1,
         }
-        return {"matched": hit5, "all_matches": [hit5], "confirm_point": (640, 640), "ocr_box_count": 8}
+        return {"matched": hit5, "all_matches": [hit5], "confirm_point": (310, 338), "ocr_box_count": 8}
 
     owner.vision.locate_decision_card_by_meta = _fake_locate  # type: ignore[method-assign]
 

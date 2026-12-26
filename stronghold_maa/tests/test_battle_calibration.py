@@ -26,6 +26,34 @@ def _pred(leaks: float, hp_loss: float, win_prob: float, seed_count: int, wave_m
     )
 
 
+def test_assist_does_not_finalize_before_personal_hp_update(tmp_path: Path) -> None:
+    from agent.packet_capture import PacketEvent
+    from agent.packet_fast import PacketFastController
+
+    def event(seq, kind, rnd, **values):
+        return PacketEvent(seq=seq, ts=float(seq), kind=kind, payload=dict(
+            round_num=rnd, my_seat=4, mode_id="mode_multi_abyss", **values))
+
+    # R12, 11 leaked enemies, team assistance, then the first R13 sync
+    # confirms a loss of 10 HP. A later value must not replace that snapshot.
+    path = tmp_path / "assist.jsonl"
+    fc = PacketFastController(SimpleNamespace())
+    fc._consume_events([event(1, "battle_start", 12, phase="battle", hp=20)])
+    ledger = fc._calibration_ledger = BattleCalibrationLedger(path, session_id="assist")
+    epoch = fc.state.match_epoch
+    ledger.observe_prediction(match_epoch=epoch, round_num=12, state_digest="r12",
+                              prediction=_pred(0, 0, 1, 3), meta={"hp": 20})
+    assert ledger.freeze(match_epoch=epoch, round_num=12, state_digest="r12")
+    fc._consume_events([event(2, "battle_result", 12, source_msg=311, leaks=11, hp_loss=0, hp=20),
+                        event(3, "battle_start", 12, source_msg=302, phase="assist", hp=20)])
+    assert not path.exists()
+    fc._consume_events([event(4, "round_sync", 13, phase="prep", hp=10, is_battle=False),
+                        event(5, "round_sync", 13, hp=8)])
+    [record] = load_records(path)
+    assert record["actual"]["leaks"] == 11
+    assert record["actual"]["hp_loss"] == 10 and record["actual"]["hp_after"] == 10
+
+
 def test_calibration_ledger_freezes_one_prediction_and_settles_actual(tmp_path: Path) -> None:
     path = tmp_path / "calibration.jsonl"
     ledger = BattleCalibrationLedger(path, session_id="test-session")

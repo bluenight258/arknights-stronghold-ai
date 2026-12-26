@@ -1,4 +1,4 @@
-# Arknights Stronghold AI — 《明日方舟》卫戍协议 V8.3.4 (2.8.01) · AlphaArk 高胜率实机工作台与 RL 训练框架
+# Arknights Stronghold AI — 《明日方舟》卫戍协议 V8.3.5.2 (2.8.01) · 实机工作台与 RL 训练框架
 
 > **本工具免费提供。** 请从[项目发布页](https://github.com/bluenight258/arknights-stronghold-ai/releases)领取，无需购买激活码或加入付费群。 [代码许可与模型使用范围](#许可证与声明)
 
@@ -6,19 +6,23 @@
 
 ---
 
-## 首选推荐：AlphaArk 高胜率系列（开箱即用绿色便携版）
+## Windows 64 位使用指南
 
-**强烈推荐单人 20 难直接优先使用本工作台内置的 AlphaArk 系列模型——经济决策与站位评分胜率极高，表现远超常规单人通才模型与纯规则脚本！**
+完整包包含桌面作战台、悬浮窗、Python 环境、OCR 资源、推理模型和可选的 Node.js 抓包后端。使用 CPU 即可运行。
 
-### 1. 一键下载即用（无需安装 Python / CUDA / Rust）
+### 1. 下载和启动
 
-[下载 Windows 64 位安装程序](https://github.com/bluenight258/arknights-stronghold-ai/releases/download/v8.3.4-2.8.01/StrongholdAI-V8.3.4-Setup-win64.exe) · [免安装 ZIP](https://github.com/bluenight258/arknights-stronghold-ai/releases/download/v8.3.4-2.8.01/StrongholdAI-V8.3.4-FullExperience-Portable-win64.zip) · [V8.3.4 更新说明与 SHA-256](https://github.com/bluenight258/arknights-stronghold-ai/releases/tag/v8.3.4-2.8.01)
+[下载 V8.3.5.2 完整 ZIP](https://github.com/bluenight258/arknights-stronghold-ai/releases/download/v8.3.5.2-2.8.01/StrongholdAI-V8.3.5.2-FullExperience-Portable-win64.zip) · [下载 SHA-256 校验文件](https://github.com/bluenight258/arknights-stronghold-ai/releases/download/v8.3.5.2-2.8.01/StrongholdAI-V8.3.5.2-FullExperience-Portable-win64.zip.sha256) · [更新说明](https://github.com/bluenight258/arknights-stronghold-ai/releases/tag/v8.3.5.2-2.8.01)
 
-1. **安装版**双击 EXE 安装到当前用户目录，从开始菜单打开「卫戍协议助手」。**免安装版**请先完整解压到新的可写目录。两者均内置运行环境、OCR 资源、模型和原生抓包组件。保留旧版与预设，避免混用不同版本的文件。
+1. 本版只发布免安装 ZIP。将它完整解压到新的可写短路径，例如 `D:\SH`。不要直接覆盖旧版或混装旧增量包。原有安装包可从[历史版本](https://github.com/bluenight258/arknights-stronghold-ai/releases)下载。
 2. 首次使用可先运行 `离线自检.bat`，再双击 `启动桌面端控制台.bat`。也可以用 `启动实机控制台.bat` 打开网页版。选择设备，通过「画面自检」确认连接。
-3. 默认使用 OCR 识图。抓包需要提权时，使用安装版开始菜单中的「管理员启动」或运行 `启动桌面端控制台(管理员·抓包推荐).bat`。两个 Windows 发行包都已内置 [Node.js 实验后端](stronghold_maa/packet_sidecar/README.md)，无需另装 Node.js。
+3. 默认使用 OCR 识图。如需管理员权限抓包，运行 `启动桌面端控制台(管理员·抓包推荐).bat`。未安装 Npcap 可选「自动」或「ETW 全网卡」。[Node.js 实验后端](stronghold_maa/packet_sidecar/README.md)已内置，无需另装 Node.js。
 
-**V8.3.4 联机六选一**　选奖时区分自己的顺位和队友的顺位，跳过已被选走的卡片。修正右侧界面残字干扰选卡、同名悬赏辨认以及淘汰后误操作的问题。观战期间等待结算。
+**V8.3.5.2 实机更新**　新增独立可选的兜底 V2、MetaV3 血狼版与兜底版、幻雨高叠层模型。工作台分别记住单人和联机的选择。选复奏、阿米娅等开局策略不会自动更换模型。
+
+本版改进抓包回执超时后的局部复核，修复召唤物与本体共用编号时误判上场失败、精锐促销券漏领和右侧首领战朝向选择问题。抓包识别补位干员时，画面保留实际名字，模型按对应的标准棋子评估。[查看模型与复核说明](stronghold_maa/README.md#模型与开局设置)
+
+**联机六选一**　核对自己的顺位，跳过队友拿走的卡片，等待遮挡选项的动画结束。收到本机选卡回执后继续。淘汰后进入观战，等待结算。
 
 **自动刷角标**　在「作战台」选择「自动托管」，开局策略设为「自动」，打开「自动刷角标」即可连打。只有彩标算满级，金标、无标和 NEW 仍可刷。开关默认关闭。[查看选策规则](stronghold_maa/README.md#自动刷角标)
 
@@ -28,21 +32,26 @@
 
 **遇障强制继续**　新配置默认开启。无法核实的操作会跳过，必要时保留当前阵容直接就绪。画面被遮挡或触控通道断开时等待恢复。手动暂停、停止和就绪前暂停仍然有效。可在「人工接管」中分别调整强制继续和详情查名。
 
-AlphaArk 原版和低换位版沿用经济 v0.3.2、摆位 v0.2.0。原版普通回合默认开启「深度思考」。在「设备与偏好 → 战斗推演摆位」可关闭或设置思考等级。自动档单人深入、联机快速，也可指定快速（40 次 / 1 秒）、均衡（160 次 / 4 秒）、深入（400 次 / 10 秒）。联机会为实际摆位和就绪预留时间。
+AlphaArk 原版和低换位版沿用经济 v0.3.2、摆位 v0.2.0。原版、兜底 V2、MetaV3 和幻雨支持普通回合的「深度思考」。在「设备与偏好 → 战斗推演摆位」可关闭或设置思考等级。自动档单人深入、联机快速，也可指定快速（40 次 / 1 秒）、均衡（160 次 / 4 秒）、深入（400 次 / 10 秒）。联机会为实际摆位和就绪预留时间。
 
 MuMu 能识别但点不动时，先检查游戏是否被广告遮挡，再停止任务并改用「原生 ADB（兼容模式）」。
 
-### 2. AlphaArk 高胜率系列与 5 款通用模型亮点
+### 2. 选择实机模型
 
-本工作台将 **AlphaArk** 经济决策网络与站位生成/评分器完整接入实机自动化闭环，并统一为**单人 / 联机共享的 5 款最新通用 AI 模型**（下拉框一键切换）：
+完整包里有 7 个 AlphaArk 系列选项和 3 个 ONNX 模型。打开「作战台 → 对局设置」，先选单人或联机，再从对应下拉框选择模型。
 
-| 控制台模型标识 | 推荐场景与策略 | 胜率与实机表现说明 |
+| 模型标识 | 适用场景 | 版本与说明 |
 | :--- | :--- | :--- |
 | **`alphaark`**<br>（原版 v0.3.2 · 推荐首选） | 单人 20 难 / 联机通用 · **已解除复奏锁定**（默认优先复奏 `band_bonus`，支持全策略） | 原版经济决策 `v0.3.2` + 站位生成 `v0.2.0` / 评分 `v0.1.0`（五阶自选池含莫菲丝/赤刃明霄陈），兼容旧版 `v0.3.1` 经济与 `v0.2.0` 摆位、`v0.3.0` 经济与 `v0.1.0` 摆位。沿用上游 V3_1_1 规则与战斗修正，实机默认跳过装备「投机骰子」；此前版本已完成多轮规程 20 难实机验收（含高难冰图 `m11`），v0.3.2 为新经济权重，实机表现以实际对局为准。 |
 | **`alphaark_bloodwolf`**<br>（P2 速杀超叠新版 · 强力推荐） | 单人 20 难 / 联机通用 · **已解除复奏锁定**（原生直跑全策略，主打高叠层 + 速杀首领） | 升级至 **`p2_speedstack net_007` + P2 引擎**（解除 300 层观测硬截断至 999 层、屏蔽无效连携枚举、支持全策略直跑）。512 局配对盲测（真实摆位评分）：**R14 通关率 92.2% / R15 隐藏首领通关率 85.4% / 远见+奇迹双电表均值 209.7 层（P90 333 层、最高 525 层）**。 |
+| **`alphaark_stable`** | 希望减少换位 | 采用原版经济与摆位组件，增加换位惩罚并抑制来回交换。 |
+| **`alphaark_carry_v2`** | 原版 999 层兜底 V2 | IT20 经济和摆位权重，使用 GELU 双网。可搭配复奏或阿米娅。 |
+| **`unified_metav3`** | MetaV3 血狼版（上限） | 保留原 3.19M 权重，支持 ReLU 和 999 层盟约输入。与 P2 血狼版分开列出。 |
+| **`unified_metav3_carry`** | MetaV3 兜底版 V6.1 | 单独加载 IT24 权重，可手动切回上限版。 |
+| **`alphaark_rain_hs5`** | 幻雨之秋高叠层 999 | 由幻雨之秋提供 hs-iter5 经济权重，沿用原版摆位。 |
 | **`solo20_junge_tiny3.onnx`**<br>**`solo20_tiny3_recruit.onnx`**<br>**`solo20_tiny3_facing.onnx`** | 单人 20 难 / 联机通用 · V8 3M 轻量自主朝向 / 检索采购模型 | 3 款 3M 轻量通用 ONNX 模型（均配套自主朝向头，其中 `recruit` 额外支持通讯机/寻呼检索采购评估），CPU 毫秒级推理，同时兼容自定义「预设阵容」可视化锁位。 |
 
-> 提示：离线盲测胜率基于同人复刻仿真环境测得，实机表现会受画面识别、触控延迟与自编/禁用组配置影响；AlphaArk 系列模型运行时严格遵循模型原序决策，请关闭自定义预设阵容。联机模式目前支持手动匹配进房后开启局内托管（含 4 人轮选备选链、6 选项动态悬赏识别与倒计时预算收口，尚不含自动匹配与自动连刷）。
+> 表中的离线盲测数据来自仿真环境。实际对局还受画面识别、触控延迟、队友和禁用组配置影响。使用 AlphaArk 系列时请关闭自定义预设阵容。联机可手动匹配后开启局内托管。
 
 ### 3. AlphaArk 上游出处与开源许可声明
 
@@ -125,7 +134,7 @@ pip install -r stronghold_maa/requirements.txt PySide6
 
 ### 2. 准备模型与 OCR 资源
 
-- **最简方式（推荐）**：直接下载 **[GitHub Release `v8.3.4-2.8.01`](https://github.com/bluenight258/arknights-stronghold-ai/releases/tag/v8.3.4-2.8.01)** 中的 `StrongholdAI-V8.3.4-FullExperience-Portable-win64.zip`，解压后即可直接双击运行，也可将其中的 `stronghold_maa/models/` 与 `stronghold_maa/resource/base/model/ocr/` 复制到源码目录复用。
+- **最简方式（推荐）**：直接下载 **[GitHub Release `v8.3.5.2-2.8.01`](https://github.com/bluenight258/arknights-stronghold-ai/releases/tag/v8.3.5.2-2.8.01)** 中的 `StrongholdAI-V8.3.5.2-FullExperience-Portable-win64.zip`，解压后即可按上方步骤启动，也可将其中的 `stronghold_maa/models/` 与 `stronghold_maa/resource/base/model/ocr/` 复制到源码目录复用。
 - **V8 完整 ONNX / 4 人叠层 Wave 22 权重**：可在历史 **[GitHub Release `v8.0-2.8.01`](https://github.com/bluenight258/arknights-stronghold-ai/releases/tag/v8.0-2.8.01)** 按需下载 `models_solo_v8_2801.zip`、`models_coop_wave22.zip` 与 `ocr_resource_ppocrv4.zip` 解压至仓库根目录。
 - **纯规则零权重启动**：无需下载模型，在控制台「推理引擎」直接选 **奈奈纯规则脚本** 或 **Astra 规则脚本** 即可运行。
 
@@ -150,7 +159,7 @@ pip install -r stronghold_maa/requirements.txt PySide6
 | 后端 | 使用条件 | 行为 |
 | --- | --- | --- |
 | 原生 · Python | 现有原生组件 | 支持自动、ETW、Npcap、离线回放和自定义源。无需 Node.js。 |
-| Node.js · 实验 | V8.3.4 安装版和免安装版均内置运行时、辅助程序和数据 | 支持实机自动、ETW、Npcap。整备数据缺失或过期时回退 OCR。 |
+| Node.js · 实验 | V8.3.5.2 完整包内置运行时、辅助程序和数据 | 支持实机自动、ETW、Npcap。整备数据缺失或过期时回退 OCR。 |
 
 用户选择 Node.js 时只启动该后端。程序会在启动前提示缺失的组件。结算后清除旧局状态，下一局继续使用已选策略和连打设置。仅在本地有权限的设备上使用。
 

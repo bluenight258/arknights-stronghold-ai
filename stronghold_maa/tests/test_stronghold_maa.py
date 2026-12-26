@@ -765,6 +765,10 @@ class StrongholdMaaTests(unittest.TestCase):
         # 校验通用最新 AI 模型目录完整挂载、旧十阵营与专精已移出展示表、无裸半角波浪号
         from web_ui import (
             ALPHAARK_BLOODWOLF_DISPLAY_NAME,
+            ALPHAARK_CARRY_V2_DISPLAY_NAME,
+            RAIN_DISPLAY_NAME,
+            UNIFIED_METAV3_DISPLAY_NAME,
+            UNIFIED_CARRY_DISPLAY_NAME,
             ALPHAARK_DISPLAY_NAME,
             ALPHAARK_STABLE_DISPLAY_NAME,
             MODEL_DISPLAY_CATALOG,
@@ -798,6 +802,14 @@ class StrongholdMaaTests(unittest.TestCase):
             expected_names["alphaark_stable"] = ALPHAARK_STABLE_DISPLAY_NAME
         if ctrl.get_alphaark_bloodwolf_status().get("available"):
             expected_names["alphaark_bloodwolf"] = ALPHAARK_BLOODWOLF_DISPLAY_NAME
+        if ctrl.get_unified_metav3_status().get("available"):
+            expected_names["unified_metav3"] = UNIFIED_METAV3_DISPLAY_NAME
+        if ctrl.get_unified_metav3_status(carry=True).get("available"):
+            expected_names["unified_metav3_carry"] = UNIFIED_CARRY_DISPLAY_NAME
+        if ctrl.get_alphaark_carry_v2_status().get("available"):
+            expected_names["alphaark_carry_v2"] = ALPHAARK_CARRY_V2_DISPLAY_NAME
+        if meta.get("alphaark", {}).get("alphaark_rain_hs5_available"):
+            expected_names["alphaark_rain_hs5"] = RAIN_DISPLAY_NAME
         self.assertEqual(model_names, expected_names)
         self.assertEqual(len(meta["models"]), len(expected_names))
         v7_specialists = (

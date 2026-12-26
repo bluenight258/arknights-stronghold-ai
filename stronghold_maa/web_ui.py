@@ -385,6 +385,7 @@ for _p in (str(_ROOT), str(_RL_DIR)):
         sys.path.insert(0, _p)
 
 from agent import generic_adb
+from agent.launch_preferences import load_launch_choices, save_launch_choices
 from agent import ldplayer9 as ld
 from agent.runtime import (
     DEFAULT_FORCE_CONTINUE, control_lock, control_preferences, debug_dir as runtime_debug_dir,
@@ -430,14 +431,24 @@ ALPHAARK_MODEL_ID = "alphaark"
 ALPHAARK_STABLE_ID = "alphaark_stable"
 ALPHAARK_BLOODWOLF_ID = "alphaark_bloodwolf"
 ALPHAARK_DAMAZTIC_ID = "alphaark_damaztic"
+UNIFIED_METAV3_ID = "unified_metav3"
+UNIFIED_CARRY_ID = "unified_metav3_carry"
+ALPHAARK_CARRY_V2_ID = "alphaark_carry_v2"
+RAIN_ID = "alphaark_rain_hs5"
+RAIN_DISPLAY_NAME = "AlphaArk · 幻雨之秋 · 高叠层 999（hs-iter5）"
 ALPHAARK_DISPLAY_NAME = "AlphaArk · 原版（单人/联机通用）"
 ALPHAARK_STABLE_DISPLAY_NAME = "AlphaArk · 原版低换位（单人/联机通用）"
 ALPHAARK_BLOODWOLF_DISPLAY_NAME = "AlphaArk · 血狼电表倒转版（单人/联机通用）"
 ALPHAARK_DAMAZTIC_DISPLAY_NAME = "AlphaArk · 血狼变形者集群专精版（单人 20）"
+UNIFIED_METAV3_DISPLAY_NAME = "MetaV3 · 血狼版（上限）"
+UNIFIED_CARRY_DISPLAY_NAME = "MetaV3 · 兜底版（V6.1）"
+ALPHAARK_CARRY_V2_DISPLAY_NAME = "AlphaArk · 原版999层兜底V2（终极模拟3倍波）"
 ALPHAARK_ARCH_LABEL = "AlphaArk 原版引擎 · 经济 {econ} / 摆位 {placement} / 评分 v0.1.0"
 ALPHAARK_STABLE_ARCH_LABEL = "AlphaArk 原版低换位 · 原版经济 {econ} / 极小换位惩罚 + 防互换摆位 {placement}"
 ALPHAARK_BLOODWOLF_ARCH_LABEL = "AlphaArk 血狼电表倒转版 · P2 速杀超叠 (net_007) / 原版摆位 + 评分 v0.1.0"
 ALPHAARK_DAMAZTIC_ARCH_LABEL = "AlphaArk 血狼变形者集群专精版 · 同构体广度 PPO 微调 / 原版摆位 + 评分 v0.1.0"
+UNIFIED_METAV3_ARCH_LABEL = "UnifiedBrain-MetaV3 · 3.19M 单骨干全合一（经济+逐格摆位共享编码器）+ 双层自进化"
+ALPHAARK_CARRY_V2_ARCH_LABEL = "AlphaArk 原版分离双网 · 原生 GELU 经济 v0.3.2 / 摆位 v0.2.0 + 999 层引擎"
 ALPHAARK_DESC = (
     "原版 AlphaArk 经济决策（{econ}）与站位生成（{placement}）+ 评分（v0.1.0），支持单人 20 难与联机通用。"
     "已解除复奏锁定，默认优先「二重奏(复奏)」(band_bonus)，也可自由指定或锁定任意策略，"
@@ -460,6 +471,20 @@ ALPHAARK_DAMAZTIC_DESC = (
     "远见激活 81.2%（场均 60.6 层 / 最高 297 层 / 百层率 22.7%，较原版均层翻 3.2 倍），"
     "奇迹激活 95.5%（场均 82.5 层 / 最高 223 层 / 百层率 43.8%），双电表同步破 60 层率达 26.8%（原版 3.3%）；"
     "同时保持场均 3.04 件生效跨盟约变形同构体、5/6 阶核心载体占比 55.3%（6 阶 23.6%）、Top 4 干员集中度 37.8% 与场均 7.13 激活盟约，与原版及多策略血狼版完全隔离并存。"
+)
+UNIFIED_METAV3_DESC = (
+    "使用原 MetaV3 上限权重。复奏、阿米娅及其他策略均保持血狼版。单人和联机通用，盟约计入 999 层。"
+)
+UNIFIED_CARRY_DESC = (
+    "固定使用 V6.1 IT24 兜底权重，推荐搭配复奏或阿米娅。单人和联机通用，盟约计入 999 层。"
+)
+ALPHAARK_CARRY_V2_DESC = (
+    "基于原版 AlphaArk 分离双网架构（原生 GELU 经济 v0.3.2 + 逐格摆位 v0.2.0 + 999 层引擎），"
+    "经终极模拟敌人数值（12/23 版）与 3 倍无漏兜底追加波后训练（V1 IT72 接力 V2 IT20），"
+    "全程冻结原版摆位器守护 R14/R15 首领前压。"
+    "真实 4 人终极模拟 +20 同种 64 席盲测（对比原版 v0.3.2）：总零漏波次率 80.6%（原版 73.5%，+7.1%），"
+    "整局全无漏率 16.0%（原版 7.0%，翻 2.3 倍），3 倍追加波兜底击杀率 54.4%（原版 43.8%，+10.6%），"
+    "同时稳守 R14 98.4%（40.5s）与隐藏 95.3%（61.4s）；单人/联机通用，默认优先复奏并支持全策略直跑。"
 )
 
 from agent.preset_store import (  # noqa: E402
@@ -616,6 +641,7 @@ class StrongholdWebController:
         self.override_file = self.debug_dir / "memory_override.json"
         self._last_control_preferences: dict[str, Any] = {}
         self.control_file = self.debug_dir / "manual_control.json"
+        self.launch_file = self.debug_dir.parent / "presets" / "workbench_preferences.json"
         self.overlay_config_file = self.debug_dir / "overlay_config.json"
         self.presets_file = self.root_dir / "presets" / "custom_presets.json"
         self.roi_file = self.root_dir / "presets" / "roi_overrides.json"
@@ -794,7 +820,7 @@ class StrongholdWebController:
         elif "battle_sim_rerank" in patch or "battle_sim_level" in patch:
             level = LEVEL_LABELS[st["battle_sim_level"]]
             status = f"已开启（{level}档）" if st["battle_sim_rerank"] else "已关闭"
-            self.append_log("info", "AlphaArk 原版深度思考" + status)
+            self.append_log("info", "摆位深度思考" + status)
         elif "board_verify_mode" in patch:
             self.append_log(
                 "info",
@@ -1446,11 +1472,23 @@ class StrongholdWebController:
                     f"{ALPHAARK_BLOODWOLF_ID}.onnx",
                     ALPHAARK_DAMAZTIC_ID,
                     f"{ALPHAARK_DAMAZTIC_ID}.onnx",
+                    UNIFIED_METAV3_ID,
+                    UNIFIED_CARRY_ID,
+                    ALPHAARK_CARRY_V2_ID,
+                    RAIN_ID,
+                    f"{UNIFIED_METAV3_ID}.onnx",
+                    f"{RAIN_ID}.onnx",
+                    f"{UNIFIED_CARRY_ID}.onnx",
+                    f"{ALPHAARK_CARRY_V2_ID}.onnx",
                 )
                 or seg.startswith(f"{ALPHAARK_MODEL_ID}:")
                 or seg.startswith(f"{ALPHAARK_STABLE_ID}:")
                 or seg.startswith(f"{ALPHAARK_BLOODWOLF_ID}:")
                 or seg.startswith(f"{ALPHAARK_DAMAZTIC_ID}:")
+                or seg.startswith(f"{UNIFIED_METAV3_ID}:")
+                or seg.startswith(f"{RAIN_ID}:")
+                or seg.startswith(f"{UNIFIED_CARRY_ID}:")
+                or seg.startswith(f"{ALPHAARK_CARRY_V2_ID}:")
             ):
                 return True
         return False
@@ -1602,6 +1640,146 @@ class StrongholdWebController:
         error = str(raw.get("error") or "").strip()
         return {"available": available, "error": "" if available else (error or "AlphaArk 变形者集群专精版未就绪")}
 
+    def _rain_status(self):
+        try:
+            from agent.alphaark_rain import RAIN_ROOT, rain_status
+            if RAIN_ROOT.resolve() != (self.root_dir / "models" / RAIN_ID).resolve():
+                return {"available": False, "error": "幻雨之秋与工作台目录不同"}
+            return rain_status()
+        except Exception as exc:
+            return {"available": False, "error": f"幻雨之秋模型检查失败 {exc}"}
+
+    def _build_rain_entry(self, status):
+        entry = self._build_alphaark_model_entry(status)
+        entry.update(
+            id=RAIN_ID, name=RAIN_ID, display_name=RAIN_DISPLAY_NAME,
+            arch_label="AlphaArk · hs-iter5 · 999 层观测",
+            desc="幻雨之秋微调经济权重，侧重前期减漏怪。沿用原版摆位和评分，支持单人和联机。",
+            size_mb=4.15,
+        )
+        entry["alphaark"].update(variant=RAIN_ID, economy_version="hs-iter5 · 999 层", portable_default=False)
+        return entry
+
+    def get_unified_metav3_status(self, *, carry: bool = False) -> dict[str, Any]:
+        """懒加载查询独立并存的 UnifiedBrain-MetaV3 全合一自进化版状态；未安装时静默返回不可用。"""
+        uni_dir = self.root_dir / "models" / UNIFIED_METAV3_ID
+        if not (uni_dir / "manifest.json").is_file():
+            return {"available": False, "error": "未安装 models/unified_metav3"}
+        try:
+            import importlib
+
+            mod = importlib.import_module("agent.alphaark_runtime")
+            engine_dir = getattr(mod, "UNIFIED_METAV3_ROOT", None)
+            if engine_dir is not None and engine_dir.resolve() != uni_dir.resolve():
+                return {"available": False, "error": "当前工作台与 UnifiedBrain-MetaV3 目录不同"}
+            status_fn = getattr(mod, "unified_metav3_status", None)
+            if not callable(status_fn):
+                return {"available": False, "error": "agent.alphaark_runtime 缺少 unified_metav3_status()"}
+            raw = status_fn(carry=True) if carry else status_fn()
+        except Exception as exc:
+            return {"available": False, "error": f"UnifiedBrain-MetaV3 状态检查异常：{exc}"}
+        if not isinstance(raw, dict):
+            return {"available": False, "error": "UnifiedBrain-MetaV3 状态返回值无效"}
+        available = bool(raw.get("available", False))
+        error = str(raw.get("error") or "").strip()
+        return {"available": available, "error": "" if available else (error or "UnifiedBrain-MetaV3 未就绪")}
+
+    def _build_unified_metav3_model_entry(self, *, carry: bool = False) -> dict[str, Any]:
+        model_id = UNIFIED_CARRY_ID if carry else UNIFIED_METAV3_ID
+        bonus_label = LABELS.get("band_bonus", "二重奏(复奏)")
+        return {
+            "exists": True,
+            "virtual": True,
+            "kind": ALPHAARK_MODEL_ID,
+            "category": "universal",
+            "supports_solo": True,
+            "supports_coop": True,
+            "model_facing": False,
+            "model_items": False,
+            "id": model_id,
+            "display_name": UNIFIED_CARRY_DISPLAY_NAME if carry else UNIFIED_METAV3_DISPLAY_NAME,
+            "desc": UNIFIED_CARRY_DESC if carry else UNIFIED_METAV3_DESC,
+            "preferred_strategies": [bonus_label, LABELS.get("band_amiya", "阿米娅")] if carry else [bonus_label],
+            "coop_fallback_ids": list(COOP_ALPHAARK_DEFAULT_FALLBACKS),
+            "first_choice": bonus_label,
+            "name": model_id,
+            "size_mb": 22.7,
+            "obs_dim": 0,
+            "num_actions": 0,
+            "arch_label": UNIFIED_METAV3_ARCH_LABEL,
+            "updated_at": "-",
+            "alphaark": {
+                "available": True,
+                "error": "",
+                "variant": model_id,
+                "economy_version": "V6.1 IT24" if carry else "Unified-3.19M-MetaV3",
+                "placement_version": "V6.1 IT24" if carry else "Unified-SHGENRS4-MetaV3",
+                "preferred_strategy_id": "band_bonus",
+                "preferred_strategy_label": bonus_label,
+                "portable_default": False,
+            },
+        }
+
+    def get_alphaark_carry_v2_status(self) -> dict[str, Any]:
+        """懒加载查询独立并存的原版 AlphaArk 999 层兜底 V2 版状态；未安装时静默返回不可用。"""
+        v2_dir = self.root_dir / "models" / ALPHAARK_CARRY_V2_ID
+        if not (v2_dir / "manifest.json").is_file():
+            return {"available": False, "error": "未安装 models/alphaark_carry_v2"}
+        try:
+            import importlib
+
+            mod = importlib.import_module("agent.alphaark_runtime")
+            engine_dir = getattr(mod, "CARRY_V2_ROOT", None)
+            if engine_dir is not None and engine_dir.resolve() != v2_dir.resolve():
+                return {"available": False, "error": "当前工作台与原版 999 层兜底 V2 目录不同"}
+            status_fn = getattr(mod, "carry_v2_status", None)
+            if not callable(status_fn):
+                return {"available": False, "error": "agent.alphaark_runtime 缺少 carry_v2_status()"}
+            raw = status_fn()
+        except Exception as exc:
+            return {"available": False, "error": f"原版 999 层兜底 V2 状态检查异常：{exc}"}
+        if not isinstance(raw, dict):
+            return {"available": False, "error": "原版 999 层兜底 V2 状态返回值无效"}
+        available = bool(raw.get("available", False))
+        error = str(raw.get("error") or "").strip()
+        return {"available": available, "error": "" if available else (error or "原版 999 层兜底 V2 未就绪")}
+
+    def _build_alphaark_carry_v2_model_entry(self) -> dict[str, Any]:
+        bonus_label = LABELS.get("band_bonus", "二重奏(复奏)")
+        amiya_label = LABELS.get("band_amiya", "阿米娅")
+        return {
+            "exists": True,
+            "virtual": True,
+            "kind": ALPHAARK_MODEL_ID,
+            "category": "universal",
+            "supports_solo": True,
+            "supports_coop": True,
+            "model_facing": False,
+            "model_items": False,
+            "id": ALPHAARK_CARRY_V2_ID,
+            "display_name": ALPHAARK_CARRY_V2_DISPLAY_NAME,
+            "desc": ALPHAARK_CARRY_V2_DESC,
+            "preferred_strategies": [bonus_label, amiya_label],
+            "coop_fallback_ids": list(COOP_ALPHAARK_DEFAULT_FALLBACKS),
+            "first_choice": bonus_label,
+            "name": ALPHAARK_CARRY_V2_ID,
+            "size_mb": 13.3,
+            "obs_dim": 0,
+            "num_actions": 0,
+            "arch_label": ALPHAARK_CARRY_V2_ARCH_LABEL,
+            "updated_at": "-",
+            "alphaark": {
+                "available": True,
+                "error": "",
+                "variant": ALPHAARK_CARRY_V2_ID,
+                "economy_version": "v0.3.2-carry-v2-999L",
+                "placement_version": "v0.2.0-carry-v2-stable",
+                "preferred_strategy_id": "band_bonus",
+                "preferred_strategy_label": bonus_label,
+                "portable_default": False,
+            },
+        }
+
     def _build_alphaark_damaztic_model_entry(self) -> dict[str, Any]:
         dm_label = LABELS.get("band_damaztic", "变形同构(变形者集群)")
         return {
@@ -1728,10 +1906,14 @@ class StrongholdWebController:
             ALPHAARK_STABLE_ID,
             ALPHAARK_BLOODWOLF_ID,
             ALPHAARK_DAMAZTIC_ID,
+            UNIFIED_METAV3_ID,
+            UNIFIED_CARRY_ID,
+            ALPHAARK_CARRY_V2_ID,
+            RAIN_ID,
         ):
             if "coop" in norm_parts:
-                return "AlphaArk 禁止拼接 models/coop/ 前缀，联机请使用 --play-mode coop --model alphaark、alphaark_stable 或 alphaark_bloodwolf。"
-            return "AlphaArk 模型标识必须为精确小写 alphaark、alphaark_stable 或 alphaark_bloodwolf，禁止拼接 models/ 前缀、.onnx 后缀或修改大小写。"
+                return "AlphaArk 禁止拼接 models/coop/ 前缀，联机请使用 --play-mode coop --model alphaark、alphaark_stable、alphaark_bloodwolf、unified_metav3、unified_metav3_carry、alphaark_carry_v2 或 alphaark_rain_hs5。"
+            return "AlphaArk 模型标识必须为精确小写 alphaark、alphaark_stable、alphaark_bloodwolf、unified_metav3、unified_metav3_carry、alphaark_carry_v2 或 alphaark_rain_hs5，禁止拼接 models/ 前缀、.onnx 后缀或修改大小写。"
         eff_play_mode = normalize_play_mode(play_mode, zone=zone, coop_flag=coop_flag, game_mode=game_mode)
         if raw_model == ALPHAARK_DAMAZTIC_ID and eff_play_mode == PLAY_MODE_COOP:
             return "变形者集群专精版仅支持单人专精，联机请选用原版 AlphaArk 或血狼多策略版。"
@@ -1758,6 +1940,14 @@ class StrongholdWebController:
             aa_st = self.get_alphaark_bloodwolf_status()
         elif raw_model == ALPHAARK_STABLE_ID:
             aa_st = self.get_alphaark_stable_status()
+        elif raw_model == ALPHAARK_CARRY_V2_ID:
+            aa_st = self.get_alphaark_carry_v2_status()
+        elif raw_model == RAIN_ID:
+            aa_st = self._rain_status()
+        elif raw_model == UNIFIED_CARRY_ID:
+            aa_st = self.get_unified_metav3_status(carry=True)
+        elif raw_model == UNIFIED_METAV3_ID:
+            aa_st = self.get_unified_metav3_status()
         else:
             aa_st = self.get_alphaark_status()
         if not aa_st.get("available"):
@@ -1785,6 +1975,14 @@ class StrongholdWebController:
             return ALPHAARK_BLOODWOLF_ID if self.get_alphaark_bloodwolf_status().get("available") else None
         if txt == ALPHAARK_DAMAZTIC_ID:
             return ALPHAARK_DAMAZTIC_ID if self.get_alphaark_damaztic_status().get("available") else None
+        if txt == ALPHAARK_CARRY_V2_ID:
+            return ALPHAARK_CARRY_V2_ID if self.get_alphaark_carry_v2_status().get("available") else None
+        if txt == RAIN_ID:
+            return RAIN_ID if self._rain_status().get("available") else None
+        if txt == UNIFIED_CARRY_ID:
+            return UNIFIED_CARRY_ID if self.get_unified_metav3_status(carry=True).get("available") else None
+        if txt == UNIFIED_METAV3_ID:
+            return UNIFIED_METAV3_ID if self.get_unified_metav3_status().get("available") else None
         if self._is_alphaark_model_intent(txt):
             return None
         while txt.startswith("./"):
@@ -1833,6 +2031,14 @@ class StrongholdWebController:
             return ALPHAARK_BLOODWOLF_DISPLAY_NAME
         if str(model_rel or "").strip() == ALPHAARK_DAMAZTIC_ID:
             return ALPHAARK_DAMAZTIC_DISPLAY_NAME
+        if str(model_rel or "").strip() == ALPHAARK_CARRY_V2_ID:
+            return ALPHAARK_CARRY_V2_DISPLAY_NAME
+        if str(model_rel or "").strip() == RAIN_ID:
+            return RAIN_DISPLAY_NAME
+        if str(model_rel or "").strip() == UNIFIED_CARRY_ID:
+            return UNIFIED_CARRY_DISPLAY_NAME
+        if str(model_rel or "").strip() == UNIFIED_METAV3_ID:
+            return UNIFIED_METAV3_DISPLAY_NAME
         low_key = str(model_rel or "").strip().lower()
         if low_key in self._VIRTUAL_PIVOT_LABELS:
             return self._VIRTUAL_PIVOT_LABELS[low_key]
@@ -1858,6 +2064,15 @@ class StrongholdWebController:
             items.append((1, self._build_alphaark_stable_model_entry(stable)))
         if (not only_aa) and self.get_alphaark_bloodwolf_status().get("available"):
             items.append((2, self._build_alphaark_bloodwolf_model_entry()))
+        if (not only_aa) and self.get_unified_metav3_status().get("available"):
+            items.append((3, self._build_unified_metav3_model_entry()))
+        if (not only_aa) and self.get_unified_metav3_status(carry=True).get("available"):
+            items.append((3, self._build_unified_metav3_model_entry(carry=True)))
+        if (not only_aa) and self.get_alphaark_carry_v2_status().get("available"):
+            items.append((4, self._build_alphaark_carry_v2_model_entry()))
+        rain = self._rain_status() if not only_aa else {}
+        if rain.get("available"):
+            items.append((5, self._build_rain_entry(rain)))
         if (not only_aa) and models_dir.is_dir():
             for fname in UNIVERSAL_ONNX_FILENAMES:
                 fp = models_dir / fname
@@ -1981,6 +2196,10 @@ class StrongholdWebController:
         aa_st = self.get_alphaark_status()
         st_st = self.get_alphaark_stable_status()
         bw_st = self.get_alphaark_bloodwolf_status()
+        uni_st = self.get_unified_metav3_status()
+        rain_st = self._rain_status()
+        carry_st = self.get_unified_metav3_status(carry=True)
+        carry_v2_st = self.get_alphaark_carry_v2_status()
         portable_default = bool(aa_st.get("available") and self._is_alphaark_portable_default())
         models = self.list_available_models()
         coop_models = self.list_coop_models()
@@ -1988,6 +2207,7 @@ class StrongholdWebController:
         presets_state = self._ensure_preset_store().load_state()
         return {
             **self._meta_cache,
+            "launch_preferences": load_launch_choices(self.launch_file),
             "model": default_model,
             "models": models,
             "coop_models": coop_models,
@@ -1996,6 +2216,10 @@ class StrongholdWebController:
                 ALPHAARK_MODEL_ID: list(COOP_ALPHAARK_DEFAULT_FALLBACKS),
                 ALPHAARK_STABLE_ID: list(COOP_ALPHAARK_DEFAULT_FALLBACKS),
                 ALPHAARK_BLOODWOLF_ID: list(COOP_BLOODWOLF_DEFAULT_FALLBACKS),
+                UNIFIED_METAV3_ID: list(COOP_ALPHAARK_DEFAULT_FALLBACKS),
+                RAIN_ID: list(COOP_ALPHAARK_DEFAULT_FALLBACKS),
+                UNIFIED_CARRY_ID: list(COOP_ALPHAARK_DEFAULT_FALLBACKS),
+                ALPHAARK_CARRY_V2_ID: list(COOP_ALPHAARK_DEFAULT_FALLBACKS),
                 "onnx": list(COOP_ONNX_DEFAULT_FALLBACKS),
             },
             "presets_state": presets_state,
@@ -2011,6 +2235,14 @@ class StrongholdWebController:
                 "stable_placement_version": "v" + str(st_st.get("placement") or "0.1.0") + "-stable",
                 "bloodwolf_available": bool(bw_st.get("available")),
                 "bloodwolf_error": str(bw_st.get("error") or ""),
+                "unified_metav3_available": bool(uni_st.get("available")),
+                "unified_metav3_error": str(uni_st.get("error") or ""),
+                RAIN_ID + "_available": bool(rain_st.get("available")),
+                RAIN_ID + "_error": str(rain_st.get("error") or ""),
+                "unified_metav3_carry_available": bool(carry_st.get("available")),
+                "unified_metav3_carry_error": str(carry_st.get("error") or ""),
+                "alphaark_carry_v2_available": bool(carry_v2_st.get("available")),
+                "alphaark_carry_v2_error": str(carry_v2_st.get("error") or ""),
                 "portable_default": portable_default,
                 "economy_version": "v" + str(aa_st.get("econ") or "0.3.2"),
                 "placement_version": "v" + str(aa_st.get("placement") or "0.2.0"),
@@ -2516,7 +2748,16 @@ class StrongholdWebController:
                 if err_msg:
                     return False, err_msg
                 brain = "onnx"
-                if model_sel not in (ALPHAARK_MODEL_ID, ALPHAARK_STABLE_ID, ALPHAARK_BLOODWOLF_ID, ALPHAARK_DAMAZTIC_ID):
+                if model_sel not in (
+                    ALPHAARK_MODEL_ID,
+                    ALPHAARK_STABLE_ID,
+                    ALPHAARK_BLOODWOLF_ID,
+                    ALPHAARK_DAMAZTIC_ID,
+                    UNIFIED_METAV3_ID,
+                    UNIFIED_CARRY_ID,
+                    ALPHAARK_CARRY_V2_ID,
+                    RAIN_ID,
+                ):
                     model_sel = ALPHAARK_MODEL_ID
             try:
                 selected_mode = route_decision_mode(brain, model_sel, payload.get("decision_mode"))
@@ -2549,6 +2790,10 @@ class StrongholdWebController:
                 ALPHAARK_STABLE_ID,
                 ALPHAARK_BLOODWOLF_ID,
                 ALPHAARK_DAMAZTIC_ID,
+                UNIFIED_METAV3_ID,
+                UNIFIED_CARRY_ID,
+                ALPHAARK_CARRY_V2_ID,
+                RAIN_ID,
             )
             prefer_hotkeys = bool(payload.get("prefer_hotkeys", True))
             auto_next = bool(payload.get("auto_next", True))
@@ -4238,7 +4483,21 @@ class StrongholdWebController:
             )
             if err_msg:
                 raise ValueError(err_msg)
-            target_aa = cfg_mp if cfg_mp in (ALPHAARK_MODEL_ID, ALPHAARK_STABLE_ID, ALPHAARK_BLOODWOLF_ID, ALPHAARK_DAMAZTIC_ID) else ALPHAARK_MODEL_ID
+            target_aa = (
+                cfg_mp
+                if cfg_mp
+                in (
+                    ALPHAARK_MODEL_ID,
+                    ALPHAARK_STABLE_ID,
+                    ALPHAARK_BLOODWOLF_ID,
+                    ALPHAARK_DAMAZTIC_ID,
+                    UNIFIED_METAV3_ID,
+                    UNIFIED_CARRY_ID,
+                    ALPHAARK_CARRY_V2_ID,
+                    RAIN_ID,
+                )
+                else ALPHAARK_MODEL_ID
+            )
             if eff_diff:
                 return ctrl._get_brain("onnx", target_aa, difficulty_mode=eff_diff)
             return ctrl._get_brain("onnx", target_aa)
@@ -5169,6 +5428,18 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                 if path == "/api/reset-memory":
                     info = ctrl.reset_session_memory(reason="手动重置", log_if_empty=True)
                     self._send_json(info, HTTPStatus.OK if info.get("ok") else HTTPStatus.INTERNAL_SERVER_ERROR)
+                    return
+                if path == "/api/launch-settings":
+                    ok_orig, orig_err = self._check_local_origin()
+                    if not ok_orig:
+                        self._send_json({"ok": False, "error": orig_err}, HTTPStatus.FORBIDDEN)
+                        return
+                    try:
+                        save_launch_choices(ctrl.launch_file, self._read_json())
+                    except OSError:
+                        self._send_json({"ok": False, "error": "工作台设置保存失败"}, HTTPStatus.INTERNAL_SERVER_ERROR)
+                        return
+                    self._send_json({"ok": True})
                     return
                 if path == "/api/manual/settings":
                     ok_orig, orig_err = self._check_local_origin()

@@ -147,6 +147,43 @@ def test_predict_battle_exact_wave_and_ensemble_and_threats(tmp_path: Path) -> N
     assert asdict(pred_ens)["round_num"] == 6
 
 
+def test_coop_extra_enemy_keeps_known_base_counts_and_separates_cache(tmp_path: Path) -> None:
+    """m10 R4 有两组普通囚犯，实际 4+2+2，追加控潮术师不能让另一组混进推演。"""
+    ctrl = StrongholdAgentController(preview_path=tmp_path / "frame.png")
+    brain = ctrl._get_brain("rule", "rule:auto", difficulty_mode="mode_multi_abyss")
+    brain.set_map("m10")
+    advisor = BattleAdvisor()
+    rows = [
+        {"id": "enemy_1116_liprr", "count": 4},
+        {"id": "enemy_1116_liprr_2", "count": 2},
+        {"id": "enemy_1118_lidbox_2", "count": 2},
+        {"id": "enemy_1161_tidmag", "count": 1, "extra": True},
+    ]
+
+    def predict(enemies):
+        return advisor.predict_battle(
+            brain.env, (), round_num=4, hp=29, max_hp=29, seed_count=3,
+            wave_enemy_key="enemy_1116_liprr", wave_enemies=enemies,
+        )
+
+    est = predict(rows)
+    assert len(est.wave_outcomes) == 1
+    assert est.wave_match == "base_counts"
+    assert est.sim_basis == "round_forecast_ensemble"
+    assert est.expected_leaks == 8
+    assert est.seed_count == 1 and est.win_prob_ci_low is None
+    assert any("追加敌人" in note for note in est.assumptions)
+    # 总计数完全相同，但基础波次的构成不同，不能沿用前一次估算。
+    changed = [*rows[:2], dict(rows[2], extra=True), dict(rows[3], extra=False)]
+    fallback = predict(changed)
+    assert fallback.wave_match == "primary_key" and len(fallback.wave_outcomes) == 2
+    assert predict(rows) is est
+    assert predict(rows[:3]).wave_match == "enemy_counts"
+    # 追加与基础波次同名也要分别计算，不能误减去整种敌人。
+    same_id = predict([*rows[:3], dict(rows[0], count=1, extra=True)])
+    assert same_id.wave_match == "base_counts" and same_id.expected_leaks == 8
+
+
 def test_predict_battle_matches_real_wave_by_enemy_counts_and_falls_back(tmp_path: Path) -> None:
     ctrl = StrongholdAgentController(preview_path=tmp_path / "frame.png")
     brain = ctrl._get_brain("rule", "rule:auto")

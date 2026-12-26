@@ -60,6 +60,9 @@ desktop.ini
 /stronghold_maa/models/alphaark_stable/
 /stronghold_maa/models/alphaark_bloodwolf/
 /stronghold_maa/models/alphaark_damaztic/
+/stronghold_maa/models/unified_metav3/
+/stronghold_maa/models/alphaark_carry_v2/
+/stronghold_maa/models/alphaark_rain_hs5/
 *.chunkpart
 /stronghold_maa/models/staging_*/
 /stronghold_maa/models/coop_backup_*/
