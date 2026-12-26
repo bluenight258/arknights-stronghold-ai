@@ -14329,6 +14329,10 @@ class StrongholdAgentController:
                     ocr_cfg = {**cfg, "_packet_blocked_shop": res.get("blocked_shop", ()),
                                "_packet_recovery_turn": turn,
                                "_packet_recovery_locks": res.get("recovery_locks", ())}
+                    if res.get("layout_recovery"):
+                        # 未确认的格子仍受棋盘锁保护。保留局部操作核验，等待本人站位包；
+                        # 不因这次拖动重新启动续局逐格查名或全盘详情扫描。
+                        ocr_cfg.update(_packet_layout_recovery=True, alphaark_auto_reconcile=False)
                     result = self._execute_rest_turn_ocr_body(context, controller, ocr_cfg)
                 else:
                     if (cfg.get("mode") == "single" or cfg.get("pause_before_ready")
@@ -15004,7 +15008,8 @@ class StrongholdAgentController:
         last_state: Any = None
         entered_valid_rest = False
         # 只有正式 Maa 休整任务可以主动逐格查名。离线 OCR、自检和演练不触发接管。
-        check_roster = not dry_run and context is not None
+        layout_recovery = bool(cfg.get("_packet_layout_recovery") and self._packet_recovery_guard is not None)
+        check_roster = not dry_run and context is not None and not layout_recovery
         prev_sig: tuple[Any, ...] | None = None
         stale_count = 0
         paused_mid_turn = False
@@ -15756,7 +15761,8 @@ class StrongholdAgentController:
                 self._check_auto_input()
                 if "资金不足" in st.raw_ready or st.raw_ready.strip() == "不足":
                     self._pause_for_verification("休整画面出现资金不足提示，停止后续操作")
-            if not dry_run and not st.in_promo_pick and (check_roster or (step_idx == 0 and self._resume_board)):
+            if (not dry_run and not st.in_promo_pick and not layout_recovery
+                    and (check_roster or (step_idx == 0 and self._resume_board))):
                 if st.round_num == 1 or "board" in locked_now:
                     self._resume_board = None
                 if self._resume_board and self._restore_board_candidate(brain, st, image, ui_scale):
@@ -16000,7 +16006,8 @@ class StrongholdAgentController:
                         self._shop_inspect_cache[u_slot] = (old_card, "failed")
                         self._inspected_shop_sig = (eff_rnd_sig, eff_theme_st)
 
-            if step_idx == 0 and not dry_run and not st.in_promo_pick and not self._pending_board_merges:
+            if (step_idx == 0 and not dry_run and not layout_recovery
+                    and not st.in_promo_pick and not self._pending_board_merges):
                 # 若 HUD 可放人口显示本地棋盘超记（常见于三合一/撤退后残留幽灵格），优先标疑重复同名或未详情确认格位
                 if (
                     st.remaining_deploy is not None
@@ -17976,7 +17983,9 @@ class StrongholdAgentController:
             # 部署/换人/前压完成后：先仅点击本回合有操作记忆的格位回核干员名并自动纠偏，若检出实机异常则立即触发主动修复闭环并复核，再补查其余未确认格位进入穿装
             if not dry_run and not shared_only:
                 b_ver = _coop_post_shop_budget()
-                if b_ver is not None and b_ver["skip_reposition"]:
+                if layout_recovery:
+                    _safe_print("  [抓包自检] 本回合移动结果待同步，跳过回合末逐格查名")
+                elif b_ver is not None and b_ver["skip_reposition"]:
                     _safe_print(
                         f"  [联机限时收口] R{self._round_log_tag(st)} 余 {b_ver['remaining_sec']:.1f}s，"
                         "跳过回合末逐格棋盘回核与补查直接就绪"

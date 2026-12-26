@@ -266,6 +266,32 @@ def _split_wheel_bar(roi: Any) -> bool:
     return bool(2 <= len(hits) <= .12 * h and np.any(np.diff(hits) == 1))
 
 
+def layout_input_status(
+    r: PendingReceipt, *, owner: Any, actor: Any, context: Any, trace: PacketFastTrace,
+) -> str:
+    """移动自检只读休整控件、回合、余额和遮罩，不打开任何干员详情。"""
+    vis = owner.vision
+    job = actor.ctrl.post_screencap().wait()
+    img = job.get() if job.succeeded else None
+    if img is None or not img.size or img.shape[:2] != (actor.h, actor.w):
+        return "blocked"
+    if (vis.is_rest_ui_ready_fast(img, k=actor.k) != (True, False)
+            or vis.find_facing_cancel_button_fast(img) is not None or vis._has_free_pick_prices(img)):
+        return "blocked"
+    trace.ocr_calls += 1
+    with vis.same_frame_ocr(context, img):
+        phase = vis.read_state(context, img, read_shop=False, controls_only=True, k=actor.k,
+                               preserve_camera=True)
+        if (not phase.is_rest_phase or phase.is_battle or phase.is_ready or phase.in_promo_pick
+                or phase.round_num != r.round or vis.is_shop_expanded(context, img, k=actor.k)
+                or vis.has_facing_prompt(context, img, include_sell=True)
+                or vis.read_equip_replace_cancel(context, img) is not None):
+            return "blocked"
+        if vis.read_money(context, img, k=actor.k) != r.money:
+            return "balance"
+        return "detail" if vis.has_detail_panel(img) else "clear"
+
+
 def pending_facing_marker(
     r: PendingReceipt, *, owner: Any, actor: Any, context: Any, trace: PacketFastTrace,
     prior: tuple[int, int] | None = None,
