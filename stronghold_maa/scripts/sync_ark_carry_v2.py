@@ -1,8 +1,8 @@
-"""将 5090 训练好的原版 AlphaArk 分离双网 999 层兜底 V2 推理权重打包为独立工作台模型目录。
+"""将 5090 训练好的原版 AlphaArk 分离双网 999 层兜底 V2 / V2.3 推理权重打包为独立工作台模型目录。
 
 仅复制推理期所需的原生权重（best_econ / best_econ.json / best_placement.genrs），
 并复用已校验通过的 999 层 Windows x64 推理引擎（alphaark_cpu.exe）与官方静态数据，
-完全独立落盘到 models/alphaark_carry_v2/，绝不修改任何原版或 MetaV3 目录。
+V2 IT20 和 V2.3 IT64 分目录安装。指定 --checkpoint V23_IT64 可导入四策略版本。
 """
 from __future__ import annotations
 
@@ -17,6 +17,11 @@ import zipfile
 
 MAA = Path(__file__).resolve().parents[1]
 DEFAULT_RUN_DIR = MAA.parent / "stronghold_rl_ai" / "runs" / "ark_carry_v2_solo_abyss_amiya"
+V23_RUN = "ark_carry_v23_multi_abyss_it64"
+V23_WEIGHTS = {
+    "econ-v0.3.2": "31104f7e0236184abfd1d678b0db9b6ab633d72058832a91e02f3a68c038abac",
+    "placement-v0.2.0.genrs": "6e174a1a0a5750dc0453e988891deff1faf7ac440abf8a13f516d2058a5e3c51",
+}
 EXPECTED_ENGINE_SHA256 = "91c43981889fa063cd17fcd31beeba2c991f7d7b377ce6099d6d1250e35b29fc"
 EXPECTED_ECON_JSON_SHA256 = "b64b91aad4e715c2234b2abe6691124f7758ac757077980a92ee06dbd1fc7de6"
 EXPECTED_SCORER_SHA256 = "34b920377950dd3faa16dfab11d4a337c00a9f729dcb4034c5d5a070465d60f4"
@@ -63,6 +68,13 @@ def install(
     dest: Path,
     checkpoint_label: str = "IT20",
 ) -> dict[str, str]:
+    v23 = checkpoint_label.upper() in {"V23_IT64", "IT64"}
+    variant = "alphaark_carry_v23" if v23 else "alphaark_carry_v2"
+    if dest.name in {"alphaark_carry_v2", "alphaark_carry_v23"} and dest.name != variant:
+        raise ValueError(f"目标目录与检查点不匹配，请使用 {variant}")
+    if dest.exists() and (dest / "manifest.json").is_file():
+        if json.loads((dest / "manifest.json").read_bytes()).get("variant") != variant:
+            raise ValueError("拒绝覆盖其他模型")
     manifest_src = metav3_base / "manifest.json"
     if not manifest_src.is_file():
         raise FileNotFoundError(f"缺少 999 层引擎来源清单：{manifest_src}")
@@ -102,6 +114,11 @@ def install(
 
     # 注入原版双网 V2 推理权重
     weights = _verify_native_weights(run_dir)
+    matches_v23 = [weights[name][1] == digest for name, digest in V23_WEIGHTS.items()]
+    if v23 and not all(matches_v23):
+        raise ValueError("V2.3 IT64 经济或摆位权重与发布记录不一致")
+    if not v23 and (any(matches_v23) or run_dir.name == V23_RUN):
+        raise ValueError("导入 V2.3 四策略权重请指定 --checkpoint V23_IT64")
     sources.update(weights)
 
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -122,10 +139,10 @@ def install(
         manifest_obj = {
             "commit": COMMIT,
             "api": 1,
-            "variant": "alphaark_carry_v2",
-            "arch": "AlphaArk-Original-DualNet-999L-CarryV2",
-            "source_run": run_dir.name,
-            "checkpoint": str(checkpoint_label),
+            "variant": variant,
+            "arch": "AlphaArk-Original-DualNet-999L-CarryV23" if v23 else "AlphaArk-Original-DualNet-999L-CarryV2",
+            "source_run": V23_RUN if v23 else run_dir.name,
+            "checkpoint": "IT64" if v23 else str(checkpoint_label),
             "sha256": dict(sorted(out_hashes.items())),
         }
         (staged / "manifest.json").write_text(
@@ -152,19 +169,23 @@ def install(
 
 def main() -> None:
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("--run-dir", type=Path, default=DEFAULT_RUN_DIR)
+    cli.add_argument("--run-dir", "--src", type=Path)
     cli.add_argument("--metav3-base", type=Path, default=MAA / "models" / "unified_metav3")
-    cli.add_argument("--dest", type=Path, default=MAA / "models" / "alphaark_carry_v2")
+    cli.add_argument("--dest", type=Path)
     cli.add_argument("--checkpoint", default="IT20")
     args = cli.parse_args()
+    v23 = args.checkpoint.upper() in {"V23_IT64", "IT64"}
+    variant = "alphaark_carry_v23" if v23 else "alphaark_carry_v2"
+    default_run = DEFAULT_RUN_DIR.parent / V23_RUN if v23 else DEFAULT_RUN_DIR
+    dest = args.dest or MAA / "models" / variant
     hashes = install(
         metav3_base=args.metav3_base,
-        run_dir=args.run_dir,
-        dest=args.dest,
+        run_dir=args.run_dir or default_run,
+        dest=dest,
         checkpoint_label=args.checkpoint,
     )
     print(
-        f"alphaark_carry_v2 已独立安装到 {args.dest}（共 {len(hashes)} 个校验组件，"
+        f"{variant} 已独立安装到 {dest}（共 {len(hashes)} 个校验组件，"
         f"econ={hashes['econ-v0.3.2'][:16]}, gen={hashes['placement-v0.2.0.genrs'][:16]}）"
     )
 

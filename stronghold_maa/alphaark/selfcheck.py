@@ -23,7 +23,7 @@ def main():
     require(status["available"], status["error"])
     print("      ", runtime.request("status"))
     from agent.alphaark_runtime import (
-        bloodwolf_status, carry_v2_status, stable_status, unified_metav3_status,
+        bloodwolf_status, carry_v2_status, carry_v23_status, stable_status, unified_metav3_status,
     )
     from agent.alphaark_rain import rain_status
     for folder, check in (
@@ -32,6 +32,7 @@ def main():
         ("unified_metav3", unified_metav3_status),
         ("unified_metav3/carry_v61", lambda: unified_metav3_status(carry=True)),
         ("alphaark_carry_v2", carry_v2_status),
+        ("alphaark_carry_v23", carry_v23_status),
         ("alphaark_rain_hs5", rain_status),
     ):
         if (root / "models" / folder).is_dir():

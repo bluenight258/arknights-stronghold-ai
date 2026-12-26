@@ -19,6 +19,8 @@ BLOODWOLF_ROOT = Path(__file__).resolve().parents[1] / "models" / "alphaark_bloo
 DAMAZTIC_ROOT = Path(__file__).resolve().parents[1] / "models" / "alphaark_damaztic"
 UNIFIED_METAV3_ROOT = Path(__file__).resolve().parents[1] / "models" / "unified_metav3"
 CARRY_V2_ROOT = Path(__file__).resolve().parents[1] / "models" / "alphaark_carry_v2"
+CARRY_V23_ROOT = CARRY_V2_ROOT.with_name("alphaark_carry_v23")
+CARRY_V23_MANIFEST_SHA256 = "7d31bc211b34e9027451de40b2641aa6f8bbb08ed154b199472d5eda5aad994b"
 CARRY_V2_ENGINE_SHA256 = "91c43981889fa063cd17fcd31beeba2c991f7d7b377ce6099d6d1250e35b29fc"
 COMMIT = "7fe74d65d6de1d714be5e34b2bdf54d84c04758b"
 VERSION = {"econ": "0.3.2", "placement": "0.2.0", "scorer": "0.1.0"}
@@ -340,29 +342,34 @@ def unified_metav3_status(*, carry: bool = False) -> dict[str, Any]:
     return {"available": True, "error": "", "variant": variant, **VERSION}
 
 
-def _check_carry_v2_install(*, force: bool = False) -> None:
+def _check_native_carry_install(root: Path, variant: str, *, force: bool) -> None:
+    v23 = variant == "alphaark_carry_v23"
+    label = "V2.3 IT64" if v23 else "V2"
     if os.name != "nt" or platform.machine().lower() not in {"amd64", "x86_64"}:
         raise AlphaArkError("需要 Windows x64")
-    manifest = CARRY_V2_ROOT / "manifest.json"
+    manifest = root / "manifest.json"
     if not manifest.is_file():
-        raise AlphaArkError("缺少 models/alphaark_carry_v2，未安装原版 999 层兜底 V2 版")
-    meta = json.loads(manifest.read_bytes())
+        raise AlphaArkError(f"缺少 models/{variant}，未安装原版 999 层兜底 {label}")
+    raw = manifest.read_bytes()
+    if v23 and hashlib.sha256(raw).hexdigest() != CARRY_V23_MANIFEST_SHA256:
+        raise AlphaArkError("V2.3 IT64 组件清单与发布版本不符")
+    meta = json.loads(raw)
     hashes = meta["sha256"]
     if (
         meta.get("api") != 1
         or meta.get("commit") != COMMIT
-        or meta.get("variant") != "alphaark_carry_v2"
+        or meta.get("variant") != variant
         or not _REQUIRED.issubset(hashes)
         or hashes.get("alphaark_cpu.exe") != CARRY_V2_ENGINE_SHA256
         or hashes.get("econ-v0.3.2.json") != WEIGHTS["econ-v0.3.2.json"]
         or hashes.get("placement-scorer-v0.1.0.bin") != WEIGHTS["placement-scorer-v0.1.0.bin"]
     ):
-        raise AlphaArkError("原版 999 层兜底 V2 版清单、引擎或原生 GELU 规格校验不符")
+        raise AlphaArkError(f"原版 999 层兜底 {label} 清单、引擎或原生 GELU 规格校验不符")
     with _verify_lock:
         for name, expected in hashes.items():
             if any(x in name for x in ("..", "\\", ":")) or name.startswith("/"):
                 raise AlphaArkError("组件清单路径无效")
-            path = CARRY_V2_ROOT / name
+            path = root / name
             try:
                 st = path.stat()
             except OSError as exc:
@@ -371,17 +378,32 @@ def _check_carry_v2_install(*, force: bool = False) -> None:
             if not force and _verified.get(path) == key:
                 continue
             if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
-                raise AlphaArkError(f"原版 999 层兜底 V2 组件校验失败 {name}")
+                raise AlphaArkError(f"原版 999 层兜底 {label} 组件校验失败 {name}")
             _verified[path] = key
 
 
-def carry_v2_status() -> dict[str, Any]:
-    """查询独立并存的原版 AlphaArk 999 层兜底 V2 版是否就绪。"""
+def _check_carry_v2_install(*, force: bool = False) -> None:
+    _check_native_carry_install(CARRY_V2_ROOT, "alphaark_carry_v2", force=force)
+
+
+def _check_carry_v23_install(*, force: bool = False) -> None:
+    _check_native_carry_install(CARRY_V23_ROOT, "alphaark_carry_v23", force=force)
+
+
+def _native_carry_status(variant: str, check) -> dict[str, Any]:
     try:
-        _check_carry_v2_install()
+        check()
     except (AlphaArkError, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         return {"available": False, "error": str(exc)}
-    return {"available": True, "error": "", "variant": "alphaark_carry_v2", **VERSION}
+    return {"available": True, "error": "", "variant": variant, **VERSION}
+
+
+def carry_v2_status() -> dict[str, Any]:
+    return _native_carry_status("alphaark_carry_v2", _check_carry_v2_install)
+
+
+def carry_v23_status() -> dict[str, Any]:
+    return _native_carry_status("alphaark_carry_v23", _check_carry_v23_install)
 
 
 def _read_frames(stream, inbox: queue.Queue) -> None:
@@ -517,6 +539,10 @@ carry_v2_runtime = AlphaArkRuntime(
     root=CARRY_V2_ROOT,
     checker=_check_carry_v2_install,
 )
+carry_v23_runtime = AlphaArkRuntime(
+    root=CARRY_V23_ROOT,
+    checker=_check_carry_v23_install,
+)
 atexit.register(runtime.close)
 atexit.register(stable_runtime.close)
 atexit.register(bloodwolf_runtime.close)
@@ -524,3 +550,4 @@ atexit.register(damaztic_runtime.close)
 atexit.register(unified_metav3_runtime.close)
 atexit.register(unified_carry_runtime.close)
 atexit.register(carry_v2_runtime.close)
+atexit.register(carry_v23_runtime.close)

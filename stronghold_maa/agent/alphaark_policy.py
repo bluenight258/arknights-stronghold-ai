@@ -20,12 +20,14 @@ from .alphaark_runtime import (
     AlphaArkError,
     BLOODWOLF_ROOT,
     CARRY_V2_ROOT,
+    CARRY_V23_ROOT,
     DAMAZTIC_ROOT,
     ROOT,
     STABLE_ROOT,
     UNIFIED_METAV3_ROOT,
     bloodwolf_runtime,
     carry_v2_runtime,
+    carry_v23_runtime,
     damaztic_runtime,
     runtime,
     stable_runtime,
@@ -54,6 +56,8 @@ DAMAZTIC_ID = "alphaark_damaztic"
 UNIFIED_METAV3_ID = "unified_metav3"
 UNIFIED_CARRY_ID = "unified_metav3_carry"
 CARRY_V2_ID = "alphaark_carry_v2"
+CARRY_V23_ID = "alphaark_carry_v23"
+NATIVE_CARRY_IDS = (CARRY_V2_ID, CARRY_V23_ID)
 UNIFIED_IDS = (UNIFIED_METAV3_ID, UNIFIED_CARRY_ID)
 LABEL = "AlphaArk · 经济 v0.3.2 / 摆位 v0.2.0 / 评分 v0.1.0"
 STABLE_LABEL = "AlphaArk · 原版低换位（原版权重 / 极小换位惩罚 + 防互换）"
@@ -61,6 +65,7 @@ BLOODWOLF_LABEL = "AlphaArk · 血狼电表倒转超叠版（P2 速杀超叠 / �
 DAMAZTIC_LABEL = "AlphaArk · 血狼变形者集群专精版（同构体广度微调 / 原版摆位+评分）"
 UNIFIED_METAV3_LABEL = "UnifiedBrain-MetaV3 · 血狼版（上限） · CPU"
 UNIFIED_CARRY_LABEL = "UnifiedBrain-MetaV3 · 兜底版 V6.1 IT24 · CPU"
+CARRY_V23_LABEL = "AlphaArk · 四策略兜底 V2.3 IT64（999 层 / 原版双网）"
 CARRY_V2_LABEL = "AlphaArk · 原版999层兜底V2（终极模拟3倍波 / 原版双网）"
 # 原版低换位衍生版定稿参数（5090 256 局 no_link 与 gate=0.00–0.25 配对曲线 + 6 图 R4–R11 残局实测标定）
 STABLE_MOVE_PENALTY = 0.05
@@ -529,10 +534,11 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             self._asset_root = STABLE_ROOT
             default_runner = stable_runtime
             init_band = BAND
-        elif variant == CARRY_V2_ID:
-            self.variant = CARRY_V2_ID
-            self._asset_root = CARRY_V2_ROOT
-            default_runner = carry_v2_runtime
+        elif variant in NATIVE_CARRY_IDS:
+            self.variant = variant
+            v23 = variant == CARRY_V23_ID
+            self._asset_root = CARRY_V23_ROOT if v23 else CARRY_V2_ROOT
+            default_runner = carry_v23_runtime if v23 else carry_v2_runtime
             init_band = BAND
         elif variant == RAIN_ID:
             self.variant = RAIN_ID
@@ -678,8 +684,8 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             return DAMAZTIC_LABEL
         if self.variant == STABLE_ID:
             return STABLE_LABEL
-        if self.variant == CARRY_V2_ID:
-            return CARRY_V2_LABEL
+        if self.variant in NATIVE_CARRY_IDS:
+            return CARRY_V23_LABEL if self.variant == CARRY_V23_ID else CARRY_V2_LABEL
         if self.variant == RAIN_ID:
             return RAIN_LABEL
         if self.variant == UNIFIED_CARRY_ID:
@@ -2844,7 +2850,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             raise AlphaArkError("地图尚未确认，请在工作台选择本局地图后继续")
         if incoming is not None:
             q["field_uid"] = incoming
-        if self.variant in (STABLE_ID, CARRY_V2_ID, *UNIFIED_IDS):
+        if self.variant in (STABLE_ID, *NATIVE_CARRY_IDS, *UNIFIED_IDS):
             q.update(
                 move_penalty=STABLE_MOVE_PENALTY,
                 turn_penalty=STABLE_TURN_PENALTY,
@@ -2861,7 +2867,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         allowed = {(c, r) for c, r, _ in q["tiles"]}
         self.last_layout_rerank = None
         unit_cache: dict[int, Any] = {}
-        if incoming is None and self.variant in (ID, RAIN_ID, CARRY_V2_ID, *UNIFIED_IDS) and self.enable_battle_sim_rerank:
+        if incoming is None and self.variant in (ID, RAIN_ID, *NATIVE_CARRY_IDS, *UNIFIED_IDS) and self.enable_battle_sim_rerank:
             try:
                 meta = self._rerank_layout_candidates(seat, reply, mp, started=started, unit_cache=unit_cache)
             except Exception as exc:
@@ -3049,7 +3055,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         # 晋升模型在满员时没有卖牌动作。单独对当前名单做一次经济排序：
         # 新编译的 unified_metav3 支持 waiting_offer=True + SH_OFFER_LOCK=1，与训练期 ECON_OFFER_WAIT+ECON_OFFER_FEAT 100% 对齐；
         # 旧预编译包保持原请求结构兼容不变。
-        if self.variant in (*UNIFIED_IDS, CARRY_V2_ID):
+        if self.variant in (*UNIFIED_IDS, *NATIVE_CARRY_IDS):
             economy = dict(q, promo=False, waiting_offer=True)
         else:
             economy = dict(q, promo=False, shop=[], width=6 if q["level"] >= 4 else 4 if q["level"] == 1 else 5)

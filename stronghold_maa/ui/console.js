@@ -533,6 +533,8 @@ async function loadMeta() {
     unified_metav3_carry_error: String(aa.unified_metav3_carry_error || ""),
     alphaark_carry_v2_available: Boolean(aa.alphaark_carry_v2_available),
     alphaark_carry_v2_error: String(aa.alphaark_carry_v2_error || ""),
+    alphaark_carry_v23_available: Boolean(aa.alphaark_carry_v23_available),
+    alphaark_carry_v23_error: String(aa.alphaark_carry_v23_error || ""),
     portable_default: Boolean(aa.portable_default),
     economy_version: String(aa.economy_version || "v0.3.2"),
     placement_version: String(aa.placement_version || "v0.2.0"),

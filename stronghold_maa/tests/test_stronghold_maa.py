@@ -766,6 +766,7 @@ class StrongholdMaaTests(unittest.TestCase):
         from web_ui import (
             ALPHAARK_BLOODWOLF_DISPLAY_NAME,
             ALPHAARK_CARRY_V2_DISPLAY_NAME,
+            ALPHAARK_CARRY_V23_DISPLAY_NAME,
             RAIN_DISPLAY_NAME,
             UNIFIED_METAV3_DISPLAY_NAME,
             UNIFIED_CARRY_DISPLAY_NAME,
@@ -808,6 +809,8 @@ class StrongholdMaaTests(unittest.TestCase):
             expected_names["unified_metav3_carry"] = UNIFIED_CARRY_DISPLAY_NAME
         if ctrl.get_alphaark_carry_v2_status().get("available"):
             expected_names["alphaark_carry_v2"] = ALPHAARK_CARRY_V2_DISPLAY_NAME
+        if ctrl.get_alphaark_carry_v23_status().get("available"):
+            expected_names["alphaark_carry_v23"] = ALPHAARK_CARRY_V23_DISPLAY_NAME
         if meta.get("alphaark", {}).get("alphaark_rain_hs5_available"):
             expected_names["alphaark_rain_hs5"] = RAIN_DISPLAY_NAME
         self.assertEqual(model_names, expected_names)

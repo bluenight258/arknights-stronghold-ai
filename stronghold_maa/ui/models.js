@@ -243,7 +243,7 @@ function defaultFallbacksForModelId(modelId) {
   if (id === RAIN_ID) return [...(defaultCoopFallbacks[id] || DEFAULT_COOP_FALLBACKS.alphaark)];
   if (id === ALPHAARK_STABLE_ID) return [...(defaultCoopFallbacks.alphaark_stable || DEFAULT_COOP_FALLBACKS.alphaark_stable)];
   if (id === ALPHAARK_BLOODWOLF_ID) return [...(defaultCoopFallbacks.alphaark_bloodwolf || DEFAULT_COOP_FALLBACKS.alphaark_bloodwolf)];
-  if (id === ALPHAARK_CARRY_V2_ID) return [...(defaultCoopFallbacks.alphaark_carry_v2 || DEFAULT_COOP_FALLBACKS.alphaark_carry_v2)];
+  if (id === ALPHAARK_CARRY_V2_ID || id === ALPHAARK_CARRY_V23_ID) return [...(defaultCoopFallbacks[id] || DEFAULT_COOP_FALLBACKS[id])];
   if (isMetaV3Model(id)) return [...(defaultCoopFallbacks[id] || DEFAULT_COOP_FALLBACKS.unified_metav3)];
   return [...(defaultCoopFallbacks.onnx || DEFAULT_COOP_FALLBACKS.onnx)];
 }
@@ -824,7 +824,22 @@ function setBrainZone(zone, preferredModelId, opts) {
   onBrainChange();
 }
 
+// 所有入口共用一次型号映射，缺失的新权重不能借用原版的就绪状态。
+function alphaArkEngineStatus(id) {
+  let prefix = "";
+  if (id === ALPHAARK_STABLE_ID) prefix = "stable_";
+  else if (id === ALPHAARK_BLOODWOLF_ID) prefix = "bloodwolf_";
+  else if (isMetaV3Model(id) || id === RAIN_ID || id === ALPHAARK_CARRY_V2_ID || id === ALPHAARK_CARRY_V23_ID) {
+    prefix = id + "_";
+  }
+  return {
+    available: Boolean(alphaArkMeta[prefix + "available"]),
+    error: alphaArkMeta[prefix + "error"] || "",
+  };
+}
+
 function alphaArkVersions(id) {
+  if (id === ALPHAARK_CARRY_V23_ID) return ["v0.3.2-carry-v2.3-IT64", "v0.2.0-carry-v2.3-IT64"];
   if (id === ALPHAARK_CARRY_V2_ID) return ["v0.3.2-carry-v2-999L", "v0.2.0-carry-v2-stable"];
   if (id === ALPHAARK_STABLE_ID) return [
     alphaArkMeta.stable_economy_version || "v0.3.0",
@@ -856,14 +871,16 @@ function renderAlphaArkInlineCard() {
   const metaEl = byId("alphaArkInlineMeta");
   const warnEl = byId("alphaArkInlineWarn");
   if (titleEl) {
-    titleEl.textContent = curId === RAIN_ID ? RAIN_TITLE : isUni
+    titleEl.textContent = curId === ALPHAARK_CARRY_V23_ID ? "AlphaArk · 四策略兜底 V2.3 IT64" : curId === RAIN_ID ? RAIN_TITLE : isUni
       ? (isCarry ? "MetaV3 · 兜底版 V6.1" : "MetaV3 · 血狼版（上限）")
       : (isCarryV2 ? "AlphaArk · 原版999层兜底V2" : (isBw ? "AlphaArk · 血狼电表倒转版" : (isStable ? "AlphaArk · 原版低换位 CPU" : "AlphaArk · 原版 CPU")));
   }
   const [ecoVer, plcVer] = isCarry ? ["V6.1 IT24", "V6.1 IT24"]
       : isUni ? ["Unified-3.19M-MetaV3", "Unified-SHGENRS4-MetaV3"] : alphaArkVersions(curId);
   if (metaEl) {
-    metaEl.textContent = isUni
+    metaEl.textContent = curId === ALPHAARK_CARRY_V23_ID
+      ? "复奏 / 阿米娅 / 私募基金 / 重点监护 · 999 层"
+      : isUni
       ? (isCarry ? "IT24 · 推荐复奏 / 阿米娅 · 999 层" : "原通用权重 · 固定血狼版 · 999 层")
       : (isCarryV2
         ? "原版双网 GELU · 终极模拟3倍波 V2 IT20 · 999 层"
@@ -874,12 +891,7 @@ function renderAlphaArkInlineCard() {
 
   const presetConflict = Boolean(presetsState && presetsState.enabled && activePresetLive);
   document.body.classList.toggle("alphaark-conflict", presetConflict);
-  const engineReady = isUni || curId === RAIN_ID
-    ? alphaArkMeta[curId + "_available"]
-    : (isCarryV2 ? alphaArkMeta.alphaark_carry_v2_available : (isBw ? alphaArkMeta.bloodwolf_available : (isStable ? alphaArkMeta.stable_available : alphaArkMeta.available)));
-  const engineErr = isUni || curId === RAIN_ID
-    ? alphaArkMeta[curId + "_error"]
-    : (isCarryV2 ? alphaArkMeta.alphaark_carry_v2_error : (isBw ? alphaArkMeta.bloodwolf_error : (isStable ? alphaArkMeta.stable_error : alphaArkMeta.error)));
+  const { available: engineReady, error: engineErr } = alphaArkEngineStatus(curId);
   const warns = [];
   if (!engineReady) {
     warns.push(`引擎不可用：${engineErr || "未检测到 AlphaArk 运行时或权重"}`);
@@ -1006,15 +1018,11 @@ function renderSelectedModelInfo() {
     renderCoopInlineCard(brainZone === "coop" ? (activeEntry || { id: selVal }) : null);
     renderAlphaArkInlineCard();
     const disp = (activeEntry && activeEntry.display_name) || (selVal === RAIN_ID && RAIN_TITLE)
+      || (selVal === ALPHAARK_CARRY_V23_ID && ALPHAARK_CARRY_V23_DISPLAY_NAME)
       || (isUni ? (isCarry ? UNIFIED_CARRY_DISPLAY_NAME : UNIFIED_METAV3_DISPLAY_NAME) : (isCarryV2 ? ALPHAARK_CARRY_V2_DISPLAY_NAME : (isBw ? ALPHAARK_BLOODWOLF_DISPLAY_NAME : (isStable ? ALPHAARK_STABLE_DISPLAY_NAME : ALPHAARK_DISPLAY_NAME))));
     const [ecoVer, plcVer] = isCarry ? ["V6.1 IT24", "V6.1 IT24"]
       : isUni ? ["Unified-3.19M-MetaV3", "Unified-SHGENRS4-MetaV3"] : alphaArkVersions(selVal);
-    const engineReady = isUni || selVal === RAIN_ID
-      ? alphaArkMeta[selVal + "_available"]
-      : (isCarryV2 ? alphaArkMeta.alphaark_carry_v2_available : (isBw ? alphaArkMeta.bloodwolf_available : (isStable ? alphaArkMeta.stable_available : alphaArkMeta.available)));
-    const engineErr = isUni || selVal === RAIN_ID
-      ? alphaArkMeta[selVal + "_error"]
-      : (isCarryV2 ? alphaArkMeta.alphaark_carry_v2_error : (isBw ? alphaArkMeta.bloodwolf_error : (isStable ? alphaArkMeta.stable_error : alphaArkMeta.error)));
+    const { available: engineReady, error: engineErr } = alphaArkEngineStatus(selVal);
     const presetConflict = Boolean(presetsState && presetsState.enabled && activePresetLive);
     const modeTag = brainZone === "coop" ? "联机模式 · 通用引擎" : "单人 20 · 通用引擎";
     const stLine = !engineReady
@@ -1142,7 +1150,7 @@ function renderCoopModels() {
 
   grid.innerHTML = list.map(m => {
     const selected = curId === m.id;
-    const tagTxt = m.id === RAIN_ID ? "hs-iter5 · 999 层" : isMetaV3Model(m.id)
+    const tagTxt = m.id === ALPHAARK_CARRY_V23_ID ? "四策略兜底 · V2.3 IT64" : m.id === RAIN_ID ? "hs-iter5 · 999 层" : isMetaV3Model(m.id)
       ? (m.id === UNIFIED_CARRY_ID ? "兜底 · V6.1 IT24" : "血狼 · 上限")
       : (m.id === ALPHAARK_CARRY_V2_ID ? "原版双网 · 999层兜底V2" : (isAlphaArkModelId(m.id) ? "AlphaArk 通用" : "3M 通用 ONNX"));
     const fbIds = m.coop_fallback_ids || defaultFallbacksForModelId(m.id);
@@ -1230,6 +1238,9 @@ function validateAlphaArkStart(brainCfg) {
       || s === UNIFIED_METAV3_ID
       || s === `${UNIFIED_METAV3_ID}.onnx`
       || s.startsWith(`${UNIFIED_METAV3_ID}:`)
+      || s === ALPHAARK_CARRY_V23_ID
+      || s === ALPHAARK_CARRY_V23_ID + ".onnx"
+      || s.startsWith(ALPHAARK_CARRY_V23_ID + ":")
       || s === ALPHAARK_CARRY_V2_ID
       || s === `${ALPHAARK_CARRY_V2_ID}.onnx`
       || s.startsWith(`${ALPHAARK_CARRY_V2_ID}:`)
@@ -1239,7 +1250,7 @@ function validateAlphaArkStart(brainCfg) {
     return "AlphaArk 仅支持 ONNX 路由（--brain onnx --model alphaark），禁止与阵营或规则脚本混用。";
   }
   if (parts.includes("coop") || !isAlphaArkModelId(mp)) {
-    return "AlphaArk 模型标识必须为精确小写 alphaark、alphaark_stable、alphaark_bloodwolf、unified_metav3、unified_metav3_carry、alphaark_carry_v2 或 alphaark_rain_hs5，不能拼接 models/ 或 .onnx 后缀。";
+    return "AlphaArk 模型标识必须为精确小写 alphaark、alphaark_stable、alphaark_bloodwolf、unified_metav3、unified_metav3_carry、alphaark_carry_v2、alphaark_carry_v23 或 alphaark_rain_hs5，不能拼接 models/ 或 .onnx 后缀。";
   }
   if (String((brainCfg && brainCfg.focus_faction) || "").trim()) {
     return "AlphaArk 不支持指定目标阵营参数，请清空后再启动。";
@@ -1247,20 +1258,7 @@ function validateAlphaArkStart(brainCfg) {
   if (presetsState && presetsState.enabled && activePresetLive) {
     return `AlphaArk 不支持与自定义预设阵容混用，请先关闭预设「${activePresetLive.name || "当前预设"}」后再启动。`;
   }
-  const ready = isMetaV3Model(mp) || mp === RAIN_ID
-    ? alphaArkMeta[mp + "_available"]
-    : (mp === ALPHAARK_CARRY_V2_ID
-      ? alphaArkMeta.alphaark_carry_v2_available
-      : (mp === ALPHAARK_BLOODWOLF_ID
-        ? alphaArkMeta.bloodwolf_available
-        : (mp === ALPHAARK_STABLE_ID ? alphaArkMeta.stable_available : alphaArkMeta.available)));
-  const err = isMetaV3Model(mp) || mp === RAIN_ID
-    ? alphaArkMeta[mp + "_error"]
-    : (mp === ALPHAARK_CARRY_V2_ID
-      ? alphaArkMeta.alphaark_carry_v2_error
-      : (mp === ALPHAARK_BLOODWOLF_ID
-        ? alphaArkMeta.bloodwolf_error
-        : (mp === ALPHAARK_STABLE_ID ? alphaArkMeta.stable_error : alphaArkMeta.error)));
+  const { available: ready, error: err } = alphaArkEngineStatus(mp);
   if (!ready) {
     return `AlphaArk 引擎不可用：${err || "请先确认模型与运行环境已就绪"}`;
   }

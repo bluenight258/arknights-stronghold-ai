@@ -28,6 +28,7 @@ UNIVERSAL_ALPHAARK_IDS: tuple[str, ...] = (
     "unified_metav3",
     "unified_metav3_carry",
     "alphaark_carry_v2",
+    "alphaark_carry_v23",
     "alphaark_rain_hs5",
 )
 UNIVERSAL_ONNX_FILENAMES: tuple[str, ...] = (
@@ -73,6 +74,11 @@ COOP_ALPHAARK_DEFAULT_FALLBACKS: tuple[str, ...] = (
     "band_mlynar",
     "band_pepe",
     "band_bond",
+)
+# 复奏、阿米娅、小贾斯汀（私募基金）、华法琳（重点监护）。
+CARRY_V23_PREFERRED = ("band_bonus", "band_amiya", "band_fund", "band_takecare")
+COOP_CARRY_V23_FALLBACKS = CARRY_V23_PREFERRED + tuple(
+    band for band in COOP_ALPHAARK_DEFAULT_FALLBACKS if band not in CARRY_V23_PREFERRED
 )
 
 # - 血狼电表倒转超叠版（P2 速杀超叠）：复奏优先且原生支持全策略，与原版互不串台
@@ -383,6 +389,8 @@ def parse_strategy_fallbacks(raw: Any) -> tuple[str, ...]:
 def default_coop_fallbacks_for_model(model_path: str) -> tuple[str, ...]:
     """返回指定模型在联机模式下的默认有序策略表（全为已核实可用策略）。"""
     low = str(model_path or "").strip().lower()
+    if low == "alphaark_carry_v23":
+        return COOP_CARRY_V23_FALLBACKS
     if low == "alphaark_bloodwolf":
         return COOP_BLOODWOLF_DEFAULT_FALLBACKS
     if low in ("alphaark", "alphaark_stable", "unified_metav3", "unified_metav3_carry", "alphaark_rain_hs5", "alphaark_carry_v2"):

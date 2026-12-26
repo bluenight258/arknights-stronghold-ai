@@ -9,6 +9,7 @@ const RAIN_ID = "alphaark_rain_hs5";
 const RAIN_TITLE = "AlphaArk · 幻雨之秋 · 999 层";
 const UNIFIED_CARRY_ID = "unified_metav3_carry";
 const ALPHAARK_CARRY_V2_ID = "alphaark_carry_v2";
+const ALPHAARK_CARRY_V23_ID = "alphaark_carry_v23";
 function isMetaV3Model(id) {
   return id === UNIFIED_METAV3_ID || id === UNIFIED_CARRY_ID;
 }
@@ -20,12 +21,14 @@ const ALPHAARK_MODEL_IDS = new Set([
   RAIN_ID,
   UNIFIED_CARRY_ID,
   ALPHAARK_CARRY_V2_ID,
+  ALPHAARK_CARRY_V23_ID,
 ]);
 const ALPHAARK_DISPLAY_NAME = "AlphaArk · 原版（单人/联机通用）";
 const ALPHAARK_STABLE_DISPLAY_NAME = "AlphaArk · 原版低换位（单人/联机通用）";
 const ALPHAARK_BLOODWOLF_DISPLAY_NAME = "AlphaArk · 血狼电表倒转版（单人/联机通用）";
 const UNIFIED_METAV3_DISPLAY_NAME = "MetaV3 · 血狼版（上限）";
 const UNIFIED_CARRY_DISPLAY_NAME = "MetaV3 · 兜底版（V6.1）";
+const ALPHAARK_CARRY_V23_DISPLAY_NAME = "AlphaArk · 四策略兜底 V2.3 IT64（999 层）";
 const ALPHAARK_CARRY_V2_DISPLAY_NAME = "AlphaArk · 原版999层兜底V2（终极模拟3倍波）";
 
 const COOP_UI_STORAGE_KEY = "stronghold_coop_ui_prefs_v1";
@@ -54,6 +57,11 @@ const DEFAULT_COOP_FALLBACKS = {
   alphaark_carry_v2: [
     "band_bonus", "band_amiya", "band_ioleta", "band_sarkazb", "band_weakness",
     "band_cannot", "band_smith", "band_lmlee", "band_harold", "band_damaztic",
+    "band_jesica", "band_kjerag", "band_mlynar", "band_pepe", "band_bond",
+  ],
+  alphaark_carry_v23: [
+    "band_bonus", "band_amiya", "band_fund", "band_takecare", "band_ioleta", "band_sarkazb",
+    "band_weakness", "band_cannot", "band_smith", "band_lmlee", "band_harold", "band_damaztic",
     "band_jesica", "band_kjerag", "band_mlynar", "band_pepe", "band_bond",
   ],
   onnx: [
@@ -164,6 +172,8 @@ let alphaArkMeta = {
   bloodwolf_error: "",
   alphaark_carry_v2_available: false,
   alphaark_carry_v2_error: "",
+  alphaark_carry_v23_available: false,
+  alphaark_carry_v23_error: "",
   portable_default: false,
   economy_version: "v0.3.2",
   placement_version: "v0.2.0",

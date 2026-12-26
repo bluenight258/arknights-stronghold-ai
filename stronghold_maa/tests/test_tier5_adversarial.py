@@ -514,6 +514,8 @@ class TestTier5Adversarial(unittest.TestCase):
                 expected_virtual.append("unified_metav3_carry")
             if (not only_aa) and wctrl.get_alphaark_carry_v2_status().get("available"):
                 expected_virtual.append("alphaark_carry_v2")
+            if (not only_aa) and wctrl.get_alphaark_carry_v23_status().get("available"):
+                expected_virtual.append("alphaark_carry_v23")
             if not only_aa and meta.get("alphaark", {}).get("alphaark_rain_hs5_available"):
                 expected_virtual.append("alphaark_rain_hs5")
             self.assertEqual(virtual, expected_virtual)

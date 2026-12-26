@@ -9216,6 +9216,7 @@ class StrongholdAgentController:
                         "unified_metav3",
                         "unified_metav3_carry",
                         "alphaark_carry_v2",
+                        "alphaark_carry_v23",
                         "alphaark_rain_hs5",
                     )
                     can_reuse_active = False
@@ -9594,6 +9595,7 @@ class StrongholdAgentController:
                 "unified_metav3",
                 "unified_metav3_carry",
                 "alphaark_carry_v2",
+                "alphaark_carry_v23",
                 "alphaark_rain_hs5",
             ):
                 from agent.alphaark_runtime import AlphaArkError
@@ -9844,7 +9846,7 @@ class StrongholdAgentController:
         farm_badges = cfg.get("farm_badges") is True
         is_alphaark_orig = model_path in (
             "alphaark", "alphaark_stable", "unified_metav3", "unified_metav3_carry",
-            "alphaark_rain_hs5", "alphaark_carry_v2",
+            "alphaark_rain_hs5", "alphaark_carry_v2", "alphaark_carry_v23",
         )
         is_alphaark_bw = model_path == "alphaark_bloodwolf"
         is_alphaark_dm = model_path == "alphaark_damaztic"
@@ -12493,10 +12495,10 @@ class StrongholdAgentController:
         norm_mode = self._normalize_brain_mode(mode)
         low_mp = str(model_path).lower()
         if ("alphaark" in low_mp or "unified_metav3" in low_mp) and (
-                model_path not in ("alphaark", "alphaark_stable", "alphaark_bloodwolf", "alphaark_damaztic", "unified_metav3", "unified_metav3_carry", "alphaark_rain_hs5", "alphaark_carry_v2")
+                model_path not in ("alphaark", "alphaark_stable", "alphaark_bloodwolf", "alphaark_damaztic", "unified_metav3", "unified_metav3_carry", "alphaark_rain_hs5", "alphaark_carry_v2", "alphaark_carry_v23")
                 or norm_mode != "onnx"
                 or focus_faction):
-            raise ValueError("AlphaArk 只能通过模型标识 alphaark / alphaark_stable / alphaark_bloodwolf / alphaark_damaztic / unified_metav3 / unified_metav3_carry / alphaark_rain_hs5 / alphaark_carry_v2 运行，不能搭配阵营脚本")
+            raise ValueError("AlphaArk 只能通过模型标识 alphaark / alphaark_stable / alphaark_bloodwolf / alphaark_damaztic / unified_metav3 / unified_metav3_carry / alphaark_rain_hs5 / alphaark_carry_v2 / alphaark_carry_v23 运行，不能搭配阵营脚本")
         is_rule = norm_mode in RULE_BRAIN_MODES
         model_path = self._effective_model_path(norm_mode, model_path, focus_faction)
         eff_focus = self._infer_model_focus_faction(model_path, focus_faction) if is_rule else None
@@ -12504,7 +12506,7 @@ class StrongholdAgentController:
         eff_diff = str(difficulty_mode or "").strip() if not is_rule else ""
         key = (norm_mode, "" if is_rule else model_path, eff_focus or "", selected_mode, eff_diff)
         if key not in self._brains:
-            if model_path in ("alphaark", "alphaark_stable", "alphaark_bloodwolf", "alphaark_damaztic", "unified_metav3", "unified_metav3_carry", "alphaark_rain_hs5", "alphaark_carry_v2"):
+            if model_path in ("alphaark", "alphaark_stable", "alphaark_bloodwolf", "alphaark_damaztic", "unified_metav3", "unified_metav3_carry", "alphaark_rain_hs5", "alphaark_carry_v2", "alphaark_carry_v23"):
                 from agent.alphaark_policy import AlphaArkBrain
                 br = AlphaArkBrain(
                     data_dir=self.data_dir,
@@ -14400,6 +14402,7 @@ class StrongholdAgentController:
             "unified_metav3",
             "unified_metav3_carry",
             "alphaark_carry_v2",
+            "alphaark_carry_v23",
             "alphaark_rain_hs5",
         )
         model_only = route_decision_mode(

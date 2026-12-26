@@ -235,6 +235,7 @@ def route_decision_mode(brain: str, model_path: str, requested: Any = None) -> s
         "unified_metav3",
         "unified_metav3_carry",
         "alphaark_carry_v2",
+        "alphaark_carry_v23",
         "alphaark_rain_hs5",
     ):
         return ASSISTED
