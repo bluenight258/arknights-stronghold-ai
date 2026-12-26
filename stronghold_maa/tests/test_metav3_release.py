@@ -92,7 +92,7 @@ def test_builder_rejects_partial_or_changed_model(tmp_path, case):
         assert not (dest / MODEL / "manifest.json").exists()
 
 
-@pytest.mark.parametrize("variant", ["alphaark_carry_v2", "alphaark_rain_hs5"])
+@pytest.mark.parametrize("variant", ["alphaark_carry_v2", "alphaark_carry_v23", "alphaark_rain_hs5"])
 def test_999_extra_manifests_and_components_are_checked(tmp_path, variant):
     src, dst = tmp_path / "src", tmp_path / "dst"
     base = src / "models" / variant

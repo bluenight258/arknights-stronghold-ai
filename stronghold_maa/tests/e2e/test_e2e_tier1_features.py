@@ -223,6 +223,7 @@ def test_t1_f1_05_meta_models_parsed_without_torch(live_server: dict[str, Any]) 
             ("unified_metav3", "unified_metav3_available"),
             ("unified_metav3_carry", "unified_metav3_carry_available"),
             ("alphaark_carry_v2", "alphaark_carry_v2_available"),
+            ("alphaark_carry_v23", "alphaark_carry_v23_available"),
             ("alphaark_rain_hs5", "alphaark_rain_hs5_available"),
         )
         if aa_meta.get(flag_key)

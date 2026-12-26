@@ -32,7 +32,7 @@ ALPHAARK_DIR = "StrongholdAI-AlphaArk"
 ALPHAARK_ZIP = "StrongholdAI-AlphaArk-{aa_econ}-win64.zip"
 COMPLETE_DIR = "StrongholdAI-V8.2-AlphaArk-Portable"
 COMPLETE_ZIP = "StrongholdAI-V8.2-AlphaArk-Portable-win64.zip"
-FULL_EXPERIENCE_VERSION = "8.3.5.2"
+FULL_EXPERIENCE_VERSION = "8.3.5.4"
 FULL_EXPERIENCE_DIR = f"StrongholdAI-V{FULL_EXPERIENCE_VERSION}-FullExperience-Portable"
 FULL_EXPERIENCE_ZIP = f"{FULL_EXPERIENCE_DIR}-win64.zip"
 NEUTRAL_ZIP_TIME = (2026, 1, 1, 0, 0, 0)
@@ -481,9 +481,10 @@ def _stage_project_files(
     )
 
 
-# Only the two released runner/weight combinations are eligible for redistribution.
+# Only the released runner/weight combinations are eligible for redistribution.
 # Pin the manifests (including file lists), then verify every file before staging.
 _EXTRA_ALPHAARK_MODELS = {
+    "alphaark_carry_v23": "7d31bc211b34e9027451de40b2641aa6f8bbb08ed154b199472d5eda5aad994b",
     "alphaark_carry_v2": "a990a938abd9f907175f0d15c843df2148587436a37813201f546c2e2838e8ed",
     "alphaark_rain_hs5": "5dd641cd083a725482cc3aa704f612308ab511a0f9218f446bdf497ddde2e592",
 }
@@ -999,6 +1000,9 @@ def _customize_full_experience(stage_root: Path) -> None:
 
 ## 这版改了什么
 
+- 在「通用 AI 模型」选择「AlphaArk · 四策略兜底 V2.3 IT64（999 层）」。复奏、阿米娅、私募基金和重点监护排在联机默认备选前四位。原有 V2 IT20 独立保留。
+- 可露希尔主题下，选卡和确认购买共用当前画面的主题坐标。单人空场遇到识别中断时，允许在同回合恢复部署。
+- 移动回执超时时，每席每回合最多借用一次计划内的独立移动核对站位。买卖、装备和余额仍需对应回执或画面证据。
 - 选奖时等待居中的「轮到你选」动画消失。只在本人轮次选择可定位的卡，用新画面找确认按钮，按本人回执记录实选结果。
 - 满整备区晋升时，核实到干员、精英或装备变化会更新记录后重新决策。证据不足就跳过该槽，避免反复点名或误卖。
 - 抓包购买等待期间，核对待付款画面。回合、卡位、名字、原价和余额都吻合时才补一次确认。已成交不会再买一次。
@@ -1013,7 +1017,7 @@ def _customize_full_experience(stage_root: Path) -> None:
 安装版和免安装版都建议使用新目录。请保留旧版和自己的预设，不要用旧包的模型目录覆盖新包。此版本已包含此前 MuMu 修复，无需另装覆盖包。
 
 - MuMu 建议先用「自动」。如果能看见棋盘却点不动，先确认游戏在前台、没有广告遮挡，再停止任务，切换到「原生 ADB（兼容模式）」。
-- 在「设备与偏好 → 战斗推演摆位」开启或关闭「深度思考」。默认开启。AlphaArk 原版、兜底 V2、幻雨和 MetaV3 等支持此功能的模型在普通回合使用。自动档单人深入、联机快速。也可指定快速（40 次 / 1 秒）、均衡（160 次 / 4 秒）或深入（400 次 / 10 秒）。次数和时间均为上限，联机预留 14 秒用于摆位和就绪。
+- 在「设备与偏好 → 战斗推演摆位」开启或关闭「深度思考」。默认开启。AlphaArk 原版、兜底 V2 与 V2.3、幻雨和 MetaV3 等支持此功能的模型在普通回合使用。自动档单人深入、联机快速。也可指定快速（40 次 / 1 秒）、均衡（160 次 / 4 秒）或深入（400 次 / 10 秒）。次数和时间均为上限，联机预留 14 秒用于摆位和就绪。
 
 ## 选择感知模式
 
@@ -1079,6 +1083,7 @@ Node.js 的原始许可见 `runtime/node/LICENSE`。
     for folder, label in (
         ("unified_metav3", "MetaV3 血狼版（上限）保留原 MetaV3 权重。"),
         ("unified_metav3/carry_v61", "MetaV3 兜底版 V6.1 使用 IT24，推荐搭配复奏或阿米娅。"),
+        ("alphaark_carry_v23", "四策略兜底 V2.3 IT64 使用独立的 999 层经济与摆位权重，推荐复奏、阿米娅、私募基金、重点监护。"),
         ("alphaark_carry_v2", "AlphaArk 原版999层兜底V2 使用 IT20 经济及摆位权重，采用原生 GELU 双网。"),
         ("alphaark_rain_hs5", "幻雨之秋高叠层 999 使用 hs-iter5 经济权重和原版摆位。"),
     ):
