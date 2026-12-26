@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from .packet_capture import PacketEvent
     from .packet_fast import PacketMatchState
+    from .packet_layout import LayoutProbe, LayoutStep
     from .packet_ocr_review import ShopObservation
 
 Cell = tuple[int, int]
@@ -85,8 +86,16 @@ class PendingReceipt:
         self.shop = state.shop_cards.copy()
         self.board = state.board_units.copy()
         self.bench = state.bench_units.copy()
+        moving = self.kind in ("layout", "bench")
         self.bench_entity_ids = (getattr(state, "bench_entity_ids", {}).copy()
-                                 if self.kind in ("sell", "equip", "layout") else {})
+                                 if moving or self.kind in ("sell", "equip") else {})
+        self.board_entity_ids = getattr(state, "board_entity_ids", {}).copy() if moving else {}
+        self.summons = getattr(state, "summon_board_cells", {}).copy() if moving else {}
+        self.client_layout_seen = False
+        self.client_positions: dict[str, list] = {}
+        self.detail_closed = False
+        self.next_layout_step: LayoutStep | None = None
+        self.layout_probe: LayoutProbe | None = None
         self.recruit_gifts: dict[str, str] = {}
         self.bag = state.equip_bag.copy()
         self.equip_entity_ids = (getattr(state, "equip_entity_ids", {}).copy()
@@ -119,6 +128,15 @@ class PendingReceipt:
         action = _ALIASES.get(action, action)
         self.last_event = event.kind + ("/" + action if ack and action else "")
         if p.get("source_msg") == 327:
+            if self.kind in ("layout", "bench"):
+                self.client_layout_seen = True
+                for key in ("units", "bench"):
+                    if isinstance(p.get(key), list):
+                        self.client_positions[key] = p[key]
+            return False
+        if p.get("source_msg") == 328 and (
+            self.kind not in ("", "layout", "bench") or p.get("layout_observed") is False
+        ):
             return False
         if self.seat is not None and (
             state.my_seat != self.seat
@@ -139,6 +157,8 @@ class PendingReceipt:
         if ack and (p.get("ok") is False or p.get("success") is False or p.get("error")):
             self.rejected = True
             return False
+        if self.layout_probe is not None:
+            return self.layout_probe.matches(self, event, state)
         if self.kind == "ready":
             return state.is_ready or state.is_battle or (typed and "is_ready" not in p)
         if self.kind == "layout":
@@ -158,6 +178,10 @@ class PendingReceipt:
                 if bool(unit.get("elite", False)) != bool(source.get("elite", False)):
                     return False
                 if (unit.get("equip_items") or []) != (source.get("equip_items") or []):
+                    return False
+            if self.origin is not None and self.origin in self.board_entity_ids:
+                uid = self.board_entity_ids[self.origin]
+                if state.board_entity_ids.get(self.target) != uid:
                     return False
             if self.facing and unit["facing"] != self.facing:
                 return False
@@ -205,6 +229,11 @@ class PendingReceipt:
                                 return False
             return self.board.get(self.target) != unit
         if self.kind == "bench":
+            if self.origin in self.board_entity_ids and "bench" in p:
+                uid = self.board_entity_ids[self.origin]
+                return (self.origin not in state.board_units and uid not in state.board_entity_ids.values()
+                        and any(eid == uid and not state.bench_units[slot].get("is_summon")
+                                for slot, eid in state.bench_entity_ids.items()))
             if "units" in p:
                 return self.origin in self.board and self.origin not in state.board_units
             return typed or ("bench" in p and any(
@@ -625,6 +654,8 @@ class PendingReceipt:
     def can_retry(self, state: PacketMatchState) -> bool:
         if self.rejected or self.interrupted(state) or self.promo != state.in_promo_pick:
             return False
+        if self.layout_probe is not None or self.client_layout_seen:
+            return False  # 已有移动提交或第二步结果未明，禁止重复拖原来的格子。
         if self.kind in ("freeze", "refresh"):
             # Replaying a toggle can undo it. A second roll can spend gold twice.
             return False

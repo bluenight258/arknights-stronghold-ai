@@ -4372,7 +4372,7 @@ class StrongholdBinaryDecoder:
 
         persist_needed = False
         for frame in frames:
-            if frame.msg in (300, 302, 303, 306, 310, 327, 328, 354):
+            if frame.msg in (300, 302, 303, 306, 310, 328, 354):
                 persist_needed = True
             events.extend(self.feed_frame(frame))
         if persist_needed and flow_key and self._context_cache_path is not None:
@@ -5893,6 +5893,31 @@ class StrongholdBinaryDecoder:
             payload["mode_id"] = self.mode_id
         out.append(("battle_result", payload, ts_sec))
 
+    def _layout_observed(self, rows: tuple[UnitPos, ...]) -> bool:
+        """328 只报位置。投影会给漏掉的干员补空槽，不能拿补出来的整备格当作实测。"""
+        if self.roster is None:
+            return False
+        expected = {c.entity_id for c in self.roster.chars}
+        seen: set[int] = set()
+        occupied: set[object] = set()
+        for u in rows:
+            if u.f == 1:  # 背包坐标不说明已穿戴装备，也不证明发生了交易。
+                continue
+            if u.f != 3:
+                if u.e not in expected or u.e in seen:
+                    return False
+                seen.add(u.e)
+            if u.x >= 2 and u.y >= 3:
+                pos = proto_xy_to_col_row(u.x, u.y)
+            elif u.x < 1 or u.y < 1:
+                pos = proto_bench_y_to_screen(u.y)
+            else:
+                return False
+            if pos is None or pos in occupied:
+                return False
+            occupied.add(pos)
+        return seen == expected
+
     def _on_328(self, data: bytes, ts_sec: float, out: list[tuple[str, dict[str, Any], float]]) -> None:
         receipt = parse_layout_receipt(data, self.catalog.bond_identifiers)
         if receipt is None:
@@ -5903,8 +5928,10 @@ class StrongholdBinaryDecoder:
         if receipt.seat != self.my_seat:
             return
 
-        self.layout = receipt.units
-        self.layout_known = True
+        observed = self._layout_observed(receipt.units)
+        if observed:
+            self.layout = receipt.units
+            self.layout_known = True
         for row in receipt.rows:
             self.bond_rows[row.identifier] = row
 
@@ -5936,6 +5963,7 @@ class StrongholdBinaryDecoder:
             "covenant_layers": covenant_layers,
             "bond_deltas": bond_deltas,
             "source_msg": 328,
+            "layout_observed": observed,
         }
         if self.my_seat is not None:
             payload["my_seat"] = self.my_seat
@@ -5956,8 +5984,10 @@ class StrongholdBinaryDecoder:
         units_raw = parse_layout(data)
         if units_raw is None:
             return
-        self.layout = units_raw
-        self.layout_known = True
+        # A request is useful as a seat hint when attaching mid-match, never as
+        # the board to persist or use when an unrelated sync lacks a layout.
+        if self.my_seat is None and not self.layout_known:
+            self.layout = units_raw
         units_proj, summons_proj, bench_proj, equip_proj = self._project_layout(self.roster, units_raw)
         rk = bool(self.roster is not None)
         out.append(
