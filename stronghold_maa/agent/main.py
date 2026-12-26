@@ -14337,10 +14337,8 @@ class StrongholdAgentController:
         self._packet_recovery_guard = lambda: bridge.recovery_current(turn)
         try:
             with bridge.suspend_projection_for_ocr():
-                # Use OCR until a newer local inventory agrees at a clean step boundary.
-                if res.get("ocr_turn"):
-                    if res["degraded_reason"] != "ocr_confirmed_waiting_sync" and not control["force_continue"]:
-                        return res
+                # Both the normal and empty-board handoff must preserve this turn's locks.
+                def run_ocr():
                     ocr_cfg = {**cfg, "_packet_blocked_shop": res.get("blocked_shop", ()),
                                "_packet_recovery_turn": turn,
                                "_packet_recovery_locks": res.get("recovery_locks", ())}
@@ -14348,7 +14346,12 @@ class StrongholdAgentController:
                         # 未确认的格子仍受棋盘锁保护。保留局部操作核验，等待本人站位包；
                         # 不因这次拖动重新启动续局逐格查名或全盘详情扫描。
                         ocr_cfg.update(_packet_layout_recovery=True, alphaark_auto_reconcile=False)
-                    result = self._execute_rest_turn_ocr_body(context, controller, ocr_cfg)
+                    return self._execute_rest_turn_ocr_body(context, controller, ocr_cfg)
+
+                if res.get("ocr_turn"):
+                    if res["degraded_reason"] != "ocr_confirmed_waiting_sync" and not control["force_continue"]:
+                        return res
+                    result = run_ocr()
                 else:
                     if (cfg.get("mode") == "single" or cfg.get("pause_before_ready")
                             or not self._can_force_recover(cfg)):
@@ -14361,6 +14364,14 @@ class StrongholdAgentController:
                         )
                     finally:
                         self._unattended = unattended
+                    if (res["degraded_reason"] == "observe_aborted" and result.get("empty_board_blocked")
+                            and not (result.get("ready_submitted") or result.get("ready_clicked"))
+                            and bridge.recovery_current(turn) and self._can_force_recover(cfg)):
+                        _safe_print(f"  [抓包恢复] R{turn[1]} 空场无法就绪，本回合交由 OCR 接管采购与部署")
+                        recovered = run_ocr()
+                        result = {**recovered,
+                                  "actions": [*result.get("actions", []), *recovered.get("actions", [])],
+                                  "gestures": result.get("gestures", 0) + recovered.get("gestures", 0)}
         finally:
             self._packet_recovery_guard = previous_guard
         if result.get("ready_submitted") or result.get("ready_clicked"):
@@ -14754,6 +14765,7 @@ class StrongholdAgentController:
             self._blocked_recovery_round = None
             if not self._guard_auto_ready(state, image, scale, retry=strict_skip, manual_skip=manual_skip):
                 _safe_print("  [强制继续] 场上未确认有干员且仍可能购买或部署，等待重新识别")
+                result["empty_board_blocked"] = bool(state.round_num and state_round == expected_round)
                 break
             self._last_live_state = state
             self._last_planned_units = ()

@@ -1,4 +1,5 @@
 """Closure readiness and first purchase after switching skin. No device or private images."""
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -168,3 +169,61 @@ def test_timeout_in_lobby_does_not_release_new_input(game, case):
     assert ctrl.vision.read_state.call_args.kwargs == {
         "read_shop": False, "k": .9, "controls_only": True, "preserve_camera": True,
     }
+
+
+def _solo_game(game):
+    ctrl, _, device = game
+    ctrl._write_manual_control({**ctrl.read_manual_control(), "force_continue": True, "paused": False})
+    ctrl._watching_teammate = Mock(return_value=False)
+    ctrl._clear_screen_overlays_for_force_continue = Mock(return_value=False)
+    ctrl.vision.read_state = Mock(return_value=screen(
+        round_num=1, remaining_deploy=8, money=4, shop_expanded=False,
+        shop_cards={}, raw_ready="准备就绪", is_rest_phase=True))
+    ctrl.vision.detect_occupied_bench_slots = Mock(return_value=[8])
+    ctrl.vision.read_equip_replace_cancel = Mock(return_value=None)
+    ctrl._execute_rest_turn_ocr_body = Mock(return_value={
+        "ok": True, "actions": ["部署"], "ready_submitted": False, "gestures": 1,
+    })
+    bridge = Mock()
+    bridge.recovery_current.return_value = True
+    bridge.suspend_projection_for_ocr.side_effect = nullcontext
+    packet = dict(recover_turn=(5, 1), degraded_reason="observe_aborted", ocr_turn=False,
+                  blocked_shop=(19,), recovery_locks=("equip_bag",), actions=["开始"])
+    cfg = dict(mode="auto", auto_ready=True, play_mode="solo")
+    return ctrl, device, bridge, packet, cfg
+
+
+def test_empty_board_handoff_preserves_the_recovery_turn_and_locks(game, monkeypatch):
+    monkeypatch.setattr("agent.main.time.sleep", lambda _: None)
+    ctrl, device, bridge, packet, cfg = _solo_game(game)
+    out = ctrl._recover_packet_turn(object(), device, cfg, bridge, packet)
+    ctrl._execute_rest_turn_ocr_body.assert_called_once()
+    sent = ctrl._execute_rest_turn_ocr_body.call_args.args[-1]
+    assert sent["_packet_recovery_turn"] == (5, 1)
+    assert sent["_packet_recovery_locks"] == ("equip_bag",)
+    assert sent["_packet_blocked_shop"] == (19,)
+    assert out["actions"][0] == "开始" and out["actions"][-1] == "部署"
+    assert not device.clicks and not device.swipes
+    assert not ctrl.read_manual_control()["paused"]
+    bridge.recovery_ready.assert_not_called()
+
+
+@pytest.mark.parametrize("case", ["manual", "stop", "next-turn", "ready", "wrong-kind", "unknown"])
+def test_empty_board_does_not_override_new_control_or_a_missing_turn(game, case):
+    ctrl, device, bridge, packet, cfg = _solo_game(game)
+    if case == "wrong-kind":
+        packet["degraded_reason"] = "ack_timeout"
+
+    def finish(*args, **kwargs):
+        if case == "manual":
+            ctrl._write_manual_control({**ctrl.read_manual_control(), "paused": True})
+        if case == "stop":
+            ctrl._write_manual_control({**ctrl.read_manual_control(), "force_continue": False})
+        if case == "next-turn":
+            bridge.recovery_current.return_value = False
+        return dict(empty_board_blocked=case != "unknown", ready_clicked=case == "ready")
+
+    ctrl._force_submit_ready_continue = Mock(side_effect=finish)
+    ctrl._recover_packet_turn(object(), device, cfg, bridge, packet)
+    ctrl._execute_rest_turn_ocr_body.assert_not_called()
+    assert not device.clicks and not device.swipes
