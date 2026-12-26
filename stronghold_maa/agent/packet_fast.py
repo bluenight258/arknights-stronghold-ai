@@ -2669,6 +2669,9 @@ class PacketFastController:
             target = fresh.shop_cards.get(slot)
             if target is not None:
                 card.tap_point, card.norm_rect = target.tap_point, target.norm_rect
+        # The drawer can be the first frame where we recognize a different skin.
+        # Update the confirmation button and the selected card together.
+        st.theme = fresh.theme
         st.upgrade_button_center = fresh.upgrade_button_center
         st.refresh_button_center = fresh.refresh_button_center
         st.freeze_button_center = fresh.freeze_button_center
@@ -3314,6 +3317,8 @@ class PacketFastController:
                 and not detail_open
                 and self.state.round_num is not None
             ):
+                if not self._shop_input_blocked:
+                    self._sync_live_theme_from_image(img, vis)
                 geo = getattr(owner, "geo", None) or getattr(actor, "geo", None)
                 if geo is not None and hasattr(geo, "update_viewport_from_image"):
                     try:
@@ -3339,6 +3344,17 @@ class PacketFastController:
             return shop_exp, detail_open
         except Exception:
             return None, None
+
+    def _sync_live_theme_from_image(self, img: Any, vis: Any) -> None:
+        """零 OCR 同步界面主题皮肤（terminal/closure/ursus），确保非经典皮肤下商店卡槽与复核坐标一致。"""
+        if img is None or vis is None or not hasattr(vis, "detect_shop_theme"):
+            return
+        try:
+            det = vis.detect_shop_theme(img, default=self.state.theme or "terminal")
+            if isinstance(det, str) and det in ("terminal", "closure", "ursus") and det != self.state.theme:
+                self.state.theme = det
+        except Exception:
+            pass
 
     def _probe_live_shop_expanded(self) -> bool | None:
         """通过实机控制器做一次零 OCR 毫秒级像素采样，判断商店抽屉当前是否真的展开。"""
@@ -7876,16 +7892,18 @@ class BackgroundPacketBridge:
         image: Any,
         vision: Any,
         *,
-        k: float = 1.0,
+        k: float | None = None,
         stale_sec: float = 8.0,
         clock_fn: Callable[[], float] = time.monotonic,
     ) -> bool:
         """
         假就绪死锁自愈（零 OCR）：
         若点击「准备就绪」后因吞触控或确认弹窗被取消导致服务端始终未收到就绪/开战报文，
-        超过 `stale_sec` 秒且右上角青绿「准备就绪」按钮仍在画面中，则解除 `_last_ready_round` 锁定重新接管。
+        超过 `stale_sec` 秒且右上角青绿或玫红「准备就绪」按钮仍在画面中，则解除 `_last_ready_round` 锁定重新接管。
         """
         with self._lock:
+            if k is None:
+                k = self.pf.state.ui_scale or 1.0
             st = self.pf.state
             rd = st.round_num
             if rd is None or self._last_ready_round != rd or st.is_battle or st.is_ready:
@@ -7918,16 +7936,18 @@ class BackgroundPacketBridge:
         image: Any,
         vision: Any,
         *,
-        k: float = 1.0,
+        k: float | None = None,
         clock_fn: Callable[[], float] = time.monotonic,
     ) -> tuple[bool, str]:
         """
         零 OCR 客户端画面就绪门控：
         服务端通常比客户端动画早 5–12 秒发出下回合 `s2c:302` 休整报文。本方法在 `<1ms` 内检测
-        右上角青绿「准备就绪」与底部「刷新/冻结」展开像素，确保客户端真正播完战后结算、角色复活与商店滑出后再出手，
+        右上角青绿或玫红「准备就绪」与底部「刷新/冻结」展开像素，确保客户端真正播完战后结算、角色复活与商店滑出后再出手，
         同时不阻塞 `Stronghold_PickReward / Stronghold_PickBounty` 截获回合间三选一弹窗。
         """
         with self._lock:
+            if k is None:
+                k = self.pf.state.ui_scale or 1.0
             rd = self.pf.state.round_num
             if rd is None or image is None or vision is None or not hasattr(vision, "is_rest_ui_ready_fast"):
                 return True, "skip_no_vision"
@@ -7947,6 +7967,8 @@ class BackgroundPacketBridge:
 
             ready_vis, shop_vis = vision.is_rest_ui_ready_fast(image, k=k)
             st = self.pf.state
+            if ready_vis and shop_vis:
+                self.pf._sync_live_theme_from_image(image, vision)
             turn = (st.match_epoch, rd, st.my_seat) if st.my_seat is not None else None
             if (ready_vis and shop_vis and turn is not None and st.theme == "terminal"
                     and not st.in_promo_pick and hasattr(getattr(vision, "geo", None), "resolve_viewport")):
@@ -7996,6 +8018,7 @@ class BackgroundPacketBridge:
                 if self._ui_ready_btn_since <= 0.0:
                     self._ui_ready_btn_since = now
                 if (now - self._ui_ready_btn_since) >= 3.5:
+                    self.pf._sync_live_theme_from_image(image, vision)
                     self.pf.state.shop_expanded = False
                     self._ui_confirmed_round = rd
                     return True, "ready_shop_collapsed"
@@ -8010,7 +8033,7 @@ class BackgroundPacketBridge:
             boss_transition = (self.pf.state.is_coop_mode and rd in (14, 15)
                                and self._ui_confirmed_round != rd)
             if (now - self._ui_wait_since) >= 16.0 and not boss_transition:
-                self._ui_confirmed_round = rd
+                # The caller checks only the current HUD outside the packet lock.
                 return True, "ui_wait_timeout_fallback"
             if self.on_status is not None and (now - self._ui_wait_last_log_ts) >= 3.0:
                 self._ui_wait_last_log_ts = now

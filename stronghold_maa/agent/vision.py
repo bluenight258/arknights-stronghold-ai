@@ -4590,7 +4590,7 @@ class StrongholdVision:
         return float(cv2.countNonZero(mask)) / float(mask.size)
 
     def has_ready_button_fast(self, image: np.ndarray, k: float = 1.0) -> bool:
-        """零 OCR 毫秒级判断右上角青绿色「准备就绪」按钮是否已实际渲染就位（战斗/切场动画期返回 False）。"""
+        """零 OCR 毫秒级判断右上角「准备就绪」按钮是否已实际渲染就位（支持经典青绿与可露希尔玫红皮肤，战斗/切场动画期返回 False）。"""
         img = _normalize_bgr_uint8(image)
         if img is None:
             return False
@@ -4599,16 +4599,35 @@ class StrongholdVision:
             return False
         s = self.geo.base_scale(w, h) * max(0.75, float(k))
         pt = self.geo.ready_btn(w, h, k)
+        x1 = round(pt.x - 85.0 * s)
+        y1 = round(pt.y - 19.0 * s)
+        x2 = round(pt.x + 60.0 * s)
+        y2 = round(pt.y + 19.0 * s)
         ratio = self._hsv_box_ratio(
             img,
-            round(pt.x - 85.0 * s),
-            round(pt.y - 19.0 * s),
-            round(pt.x + 60.0 * s),
-            round(pt.y + 19.0 * s),
+            x1,
+            y1,
+            x2,
+            y2,
             (68, 85, 85),
             (104, 255, 255),
         )
-        return ratio >= 0.22
+        if ratio >= 0.22:
+            return True
+        # 可露希尔主题（closure）右上角「准备就绪」按钮为玫红色（实机 H≈169..172），避开纯红战斗告警色域（H<12 / H>177）。
+        closure_pink = self._hsv_box_ratio(
+            img,
+            x1,
+            y1,
+            x2,
+            y2,
+            (162, 95, 110),
+            (177, 255, 255),
+        )
+        # 活动大厅右侧 NEW 标记在 90% 缩放时也能覆盖采样区的 23%。
+        # 单靠颜色不够，须同时看见可露希尔的顶栏，且不能处于战斗。
+        return (closure_pink >= 0.22 and not self._closure_battle_banner(img)
+                and self.detect_shop_theme(img, default="") == "closure")
 
     def shop_toggle_expanded(self, context: Any, image: np.ndarray) -> bool | None:
         """Only a clear toggle label or the classic closed-drawer badge is positive evidence."""

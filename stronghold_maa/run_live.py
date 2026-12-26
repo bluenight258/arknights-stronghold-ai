@@ -832,6 +832,8 @@ def run_task(
             pause_on_ack_timeout=True,
             on_status=lambda msg: print(msg, flush=True),
         )
+        # 首回合门控早于 execute_rest_turn，不能等到首次购买后才同步缩放。
+        packet_bridge.pf._sync_ui_scale(cfg={"ui_scale": ui_scale})
         # 首帧零 OCR 地图预热（<5ms RGB 模板匹配，收到开局 s2c:300 后将以协议为准）
         try:
             boot_job = ctrl.post_screencap().wait()

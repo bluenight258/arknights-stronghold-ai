@@ -13665,6 +13665,21 @@ class StrongholdAgentController:
                 rd = bridge.pf.state.round_num
                 if hasattr(bridge, "check_client_ui_gate") and image is not None:
                     ui_ok, ui_reason = bridge.check_client_ui_gate(image, self.vision)
+                    if ui_ok and ui_reason == "ui_wait_timeout_fallback":
+                        # A delayed 302 can outlive the actual match. A timeout alone
+                        # must not turn a lobby, reward screen or battle into a shop.
+                        try:
+                            hud = self.vision.read_state(
+                                context, image, read_shop=False, controls_only=True,
+                                k=bridge.pf.state.ui_scale, preserve_camera=True,
+                            )
+                            ui_ok = (hud.is_rest_phase and not (hud.is_battle or hud.is_ready)
+                                     and hud.round_num == rd and bridge.pf.state.round_num == rd
+                                     and bridge.is_rest_turn_ready()[0])
+                        except Exception:
+                            ui_ok = False
+                        if not ui_ok:
+                            ui_reason = "ui_wait_timeout_not_rest"
                     if not ui_ok:
                         return False, {
                             "round": rd,
