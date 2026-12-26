@@ -33,6 +33,30 @@ def panel_scale(image: np.ndarray, geo: StrongholdGeometry, *, full_frame: bool 
     return 1.0 if large else 0.9
 
 
+def collapsed_badge(image: np.ndarray, geo: StrongholdGeometry) -> bool:
+    """经典皮肤收起时，右下角企鹅框左缘有独立的 LEVEL 小方框，可能没有「展开」字样。"""
+    k = panel_scale(image, geo)
+    if not k:
+        return False
+    h, w = image.shape[:2]
+    vx, vy, vw, vh = geo.resolve_viewport(w, h)
+    scale = min(vw / 1280, vh / 720) * k
+    right, bottom = vx + vw, vy + vh
+    patch = image[bottom-round(158*scale):bottom-round(75*scale),
+                  right-round(211*scale):right-round(125*scale), :3]
+    if not patch.size:
+        return False
+    hsv = cv2.cvtColor(cv2.resize(patch, (86, 83)), cv2.COLOR_BGR2HSV)
+    teal = cv2.inRange(hsv, (76, 96, 90), (105, 255, 255)) > 0
+    # Check the four edges and the separated lettering inside. A blank
+    # control, the edge of a card, and a solid teal overlay all fail.
+    rows, cols = teal[:, 17:69].mean(axis=1), teal[19:57, :].mean(axis=0)
+    return bool(min(rows[5:18].max(), rows[63:77].max(),
+                    cols[1:18].max(), cols[68:82].max()) >= .76
+                and .04 <= teal[16:24, 20:63].mean() <= .70
+                and .025 <= teal[25:52, 20:62].mean() <= .76)
+
+
 def read_level(image: np.ndarray, ux: int, bottom: int, scale: float) -> int | None:
     """仅在 LEVEL 下方匹配居中的 I 和 V。确认升级时这里显示的是下一级。"""
     left, right = round(ux - 51 * scale), round(ux + 51 * scale)
@@ -239,25 +263,125 @@ def single_glyph_patch(label: np.ndarray) -> np.ndarray | None:
     return cv2.cvtColor(clean.astype(np.uint8), cv2.COLOR_GRAY2BGR)
 
 
+def moving_offer_prices(image: np.ndarray, cards: list[PixelRect]) -> bool:
+    """Three gold-tinted zero tags sliding in together. This can only defer input."""
+    if len(cards) != 6 or image.ndim != 3 or image.shape[2] < 3:
+        return False
+    offsets = []
+    for card in cards[3:]:
+        # While the drawer is opening, each price is right of its final card centre.
+        x0 = card.center.x - round(card.w * .13)
+        y0 = card.y - round(card.h * .06)
+        w, h = round(card.w * .42), round(card.h * .21)
+        if (x0 < 0 or y0 < 0 or min(w, h) < 12
+                or x0 + w > image.shape[1] or y0 + h > image.shape[0]):
+            return False
+        tile = image[y0:y0 + h, x0:x0 + w, :3]
+        b, g, r = cv2.split(tile.astype(np.int16))
+        gold = (r > b + 75) & (r > g + 25) & (r > 190) & (g > 90)
+        if gold.mean() < .085:
+            return False
+        green = (g > 130) & (g >= r - 10) & (g > b + 8)
+        contours, tree = cv2.findContours(green.astype(np.uint8), cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE)
+        rings = []
+        for i, contour in enumerate(contours):
+            child = tree[0, i, 2]
+            if child < 0 or tree[0, i, 3] >= 0 or tree[0, child, 0] >= 0:
+                continue
+            x, y, cw, ch = cv2.boundingRect(contour)
+            if not (.13 * w <= cw <= .28 * w and .29 * h <= ch <= .51 * h and .68 <= cw / ch <= 1.1):
+                continue
+            cx, cy = x + cw / 2, y + ch / 2
+            if not (.26 * w <= cx <= .74 * w and .34 * h <= cy <= .82 * h):
+                continue
+            _, inner_top, _, inner_h = cv2.boundingRect(contours[child])
+            if (inner_h >= .62 * ch and abs(inner_top + inner_h / 2 - cy) <= .15 * ch
+                    and cv2.contourArea(contours[child]) >= .36 * cv2.contourArea(contour)):
+                rings.append(((x0 + cx - card.center.x) / card.w, (y0 + cy - card.y) / card.h))
+        if len(rings) != 1:
+            return False
+        offsets.append(rings[0])
+    dx, dy = zip(*offsets)
+    return (.025 <= min(dx) and max(dx) < .17
+            and max(dx) - min(dx) < .026 and max(dy) - min(dy) < .018)
+
+
 def free_pick(strip: np.ndarray) -> bool:
     """无标题晋升三选一的右三张都是青色 0 金。单张打折卡和左侧有货时不成立。"""
+    return _free_tags(strip, 3)
+
+
+def _free_tags(strip: np.ndarray, count: int) -> bool:
+    start = 7 - count
     # 左边空格仍会截到斜纹和升级牌的圆边。只检查价签中部是否有数字笔画。
-    for patch in np.hsplit(strip[:, TAG_PITCH:4 * TAG_PITCH], 3):
+    for patch in np.hsplit(strip[:, TAG_PITCH:start * TAG_PITCH], start - 1):
         middle = patch[17:50, TAG_PITCH // 2 - 10:TAG_PITCH // 2 + 10]
         if np.count_nonzero(middle.max(axis=2) >= 135) >= 12:
             return False
-    for patch in np.hsplit(strip[:, 4 * TAG_PITCH:], 3):
-        b, g, r = cv2.split(patch.astype(np.int16))
-        mask = (b > r + 55) & (g > r + 65) & (g > 150)
-        if _single_zero(mask.astype(np.uint8), 0.5):
-            continue
-        # JPEG 色度采样会切断青色数字边缘。要求足量的原色笔画，再复核完整空心环。
-        if np.count_nonzero(mask) < 150:
-            return False
-        edge = (b > r + 28) & (g > r + 42) & (g > 145)
-        if not _single_zero(edge.astype(np.uint8), 0.5):
+    for patch in np.hsplit(strip[:, start * TAG_PITCH:], count):
+        if not _zero_price_tag(patch):
             return False
     return True
+
+
+def _zero_price_tag(patch: np.ndarray) -> bool:
+    b, g, r = cv2.split(patch.astype(np.int16))
+    mask = (b > r + 55) & (g > r + 65) & (g > 150)
+    if _single_zero(mask.astype(np.uint8), 0.5):
+        return True
+    # JPEG 色度采样会切断青色数字边缘。要求足量的原色笔画，再复核完整空心环。
+    if np.count_nonzero(mask) < 150:
+        return False
+    edge = (b > r + 28) & (g > r + 42) & (g > 145)
+    if not _single_zero(edge.astype(np.uint8), 0.5):
+        return False
+    return True
+
+
+def coupon_slots(strip: np.ndarray) -> frozenset[int]:
+    """精锐促销券的青色零价签。首件领取后空格不一定在最左边。"""
+    if (not isinstance(strip, np.ndarray) or strip.ndim != 3 or strip.shape[0] < 50
+            or strip.shape[1:] != (7 * TAG_PITCH, 3)):
+        return frozenset()
+    free = set()
+    for slot, patch in enumerate(np.hsplit(strip[:, TAG_PITCH:], 6)):
+        if _zero_price_tag(patch):
+            free.add(slot)
+        else:
+            # 余下的一个格子必须空白，不能是付费列或尚在移动的价签。
+            middle = patch[17:50, TAG_PITCH // 2 - 10:TAG_PITCH // 2 + 10]
+            if slot != len(free) or np.count_nonzero(middle.max(axis=2) >= 135) >= 12:
+                return frozenset()
+    return frozenset(free) if len(free) >= 5 else frozenset()
+
+
+def short_free_pick(image: np.ndarray, cards: list[PixelRect], controls: PixelRect,
+                    strip: np.ndarray) -> int:
+    """寻呼模块候选不足三张时，核对右侧零价、前两格空槽及两个禁用按钮。"""
+    count = next((n for n in (1, 2) if _free_tags(strip, n)), 0)
+    if not count or len(cards) != 6:
+        return 0
+
+    def tile(rect: PixelRect, size: tuple[int, int]) -> np.ndarray | None:
+        if (min(rect.x, rect.y) < 0 or min(rect.w, rect.h) <= 0
+                or rect.x + rect.w > image.shape[1] or rect.y + rect.h > image.shape[0]):
+            return None
+        roi = image[rect.y:rect.y + rect.h, rect.x:rect.x + rect.w]
+        return cv2.resize(roi, size, interpolation=cv2.INTER_AREA)
+
+    buttons = tile(controls, (316, 156))
+    if buttons is None:
+        return 0
+    # 画面里 FREE 次数和升级费用都可能还在。只看冻结、刷新按钮的底色及文字。
+    for x in (20, 178):
+        lo, mid, hi = np.percentile(buttons[78:106, x:x + 110].max(axis=2), (10, 50, 90))
+        if not (85 <= mid <= 155 and hi <= 174 and mid - lo > 38):
+            return 0
+    for rect in cards[4-count:6-count]:
+        empty = tile(rect, (116, 144))
+        if empty is None or not is_empty(empty):
+            return 0
+    return count
 
 
 def tag_strip(image: np.ndarray, cards: list[PixelRect], ux: int | None,

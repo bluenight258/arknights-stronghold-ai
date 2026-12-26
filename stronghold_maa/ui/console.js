@@ -63,6 +63,7 @@ function selectMode(mode) {
 
 async function onFarmBadgesChange() {
   const farm = byId("chkFarmBadges");
+  if (!farm) return;
   if (farm.checked) {
     byId("chkAutoNext").checked = true;
     if (!byId("chkAutoPickStrategy").checked) {
@@ -124,15 +125,20 @@ function syncControls() {
   const mode = running ? lastTaskMode : currentMode;
   repeat.disabled = running || stopping || Boolean(pendingTask);
   const farm = byId("chkFarmBadges");
-  const locked = !running && !stopping && isStrategyLockActive();
-  if (locked) farm.checked = false;
-  farm.disabled = repeat.disabled || locked || mode !== "auto";
-  byId("badgeFarmHint").textContent = locked ? "请先取消手选锁定" :
-    mode !== "auto" ? "自动托管时生效" :
-    farm.checked && !byId("chkAutoPickStrategy").checked ? "自动选策已关闭" :
-    "彩标跳过，金标继续";
+  if (farm) {
+    const locked = !running && !stopping && isStrategyLockActive();
+    if (locked) farm.checked = false;
+    farm.disabled = repeat.disabled || locked || mode !== "auto";
+    const farmHint = byId("badgeFarmHint");
+    if (farmHint) {
+      farmHint.textContent = locked ? "请先取消手选锁定" :
+        mode !== "auto" ? "自动托管时生效" :
+        farm.checked && !byId("chkAutoPickStrategy").checked ? "自动选策已关闭" :
+        "彩标跳过，金标继续";
+    }
+  }
   byId("repeatHint").textContent = mode !== "auto" ? "自动托管时生效" :
-    !repeat.checked ? "结算后停止" : farm.checked ? "刷满彩标后换策略" : "优先沿用上局策略";
+    !repeat.checked ? "结算后停止" : (farm && farm.checked) ? "刷满彩标后换策略" : "优先沿用上局策略";
   byId("setupSummary").textContent = (brainZone === "coop" ? "联机" : "单人") + " · "
     + ([...document.querySelectorAll(".mode-opt")].find(el => el.dataset.mode === mode)?.querySelector("b")?.textContent || "选择模式");
   const qPause = byId("btnQuickPause");
@@ -195,7 +201,8 @@ async function startTask() {
     return;
   }
   const brainCfg = selectedBrainConfig();
-  const farmBadges = currentMode === "auto" && byId("chkFarmBadges").checked;
+  const farmEl = byId("chkFarmBadges");
+  const farmBadges = currentMode === "auto" && Boolean(farmEl && farmEl.checked);
   if (farmBadges && !byId("chkAutoPickStrategy").checked) {
     showToast("请先打开自动识图选策，或关闭自动刷角标");
     return;
@@ -225,6 +232,7 @@ async function startTask() {
     reset_memory: byId("chkResetMemoryOnStart") ? byId("chkResetMemoryOnStart").checked : true,
     ui_scale: parseFloat(byId("selScale").value || "1.0"),
   };
+  saveLaunchChoices();
   await submitTask("start", payload);
 }
 
@@ -295,6 +303,117 @@ async function cleanCache() {
 }
 
 // ── 元数据加载与热切地图 ──
+// 桌面每次启动使用不同的本机端口。使用工作台自己的配置文件保存开局选项，
+// 只将旧浏览器缓存作为首次升级的补充，不在页面加载时启动任务或下发控制命令。
+let launchLoaded = false;
+let launchSaved = "";
+let launchPending = null;
+let launchSaving = false;
+let launchWarned = false;
+
+function launchSnapshot() {
+  const engine = byId("selBrain");
+  const device = byId("selDevice").value;
+  const selected = byId("selModel").value;
+  return {
+    mode: currentMode, brainZone,
+    soloBrain: brainZone === "solo" ? engine.value : (engine.dataset.solo || "onnx"),
+    lastSoloModelId: brainZone === "solo" && selected ? selected : lastSoloModelId,
+    lastCoopModelId: brainZone === "coop" && selected ? selected : lastCoopModelId,
+    manualLockStrategy, preferredManualStrategy, coopCustomFallbacks,
+    perceptionMode: currentPerceptionMode, packetEngine: selectedPacketEngine,
+    packetLiveSource: normalizePacketLivePreset(selectedPacketLiveSource),
+    mapId: byId("selMap").value, ruleFocus: byId("selRuleFocus").value,
+    decisionMode: byId("selDecisionMode").value, avoid: [...avoidSet],
+    hotkeys: byId("chkHotkeys").checked, resetMemory: byId("chkResetMemoryOnStart").checked,
+    autoNext: byId("chkAutoNext").checked, farmBadges: Boolean(byId("chkFarmBadges")?.checked),
+    scale: byId("selScale").value, device,
+    ...(device === "ldplayer9" ? { ldTouch: byId("selLdTouch").value, ldAddress: lastLdAddress || "" } : {}),
+    ...(usesAdbAddress(device) ? { adbAddress: byId("adbAddress").value.trim() } : {}),
+  };
+}
+
+function launchRestore(p) {
+  if (launchLoaded || !p || typeof p !== "object" || !Object.keys(p).length) return;
+  const choose = (id, value) => {
+    const el = byId(id);
+    if (!el || !Array.from(el.options).some(o => o.value === value && !o.disabled)) return;
+    el.value = value;
+    syncCustomSelect(el);
+  };
+  loadCoopUiPrefs(p);
+  if (typeof p.soloBrain === "string") byId("selBrain").dataset.solo = p.soloBrain;
+  choose("selBrain", brainZone === "solo" ? p.soloBrain : "onnx");
+  choose("selDecisionMode", p.decisionMode);
+  choose("selRuleFocus", p.ruleFocus);
+  choose("selScale", p.scale);
+  choose("selMap", p.mapId);
+  if (Array.isArray(p.avoid)) {
+    avoidSet = new Set(p.avoid.filter(name => coreCovenants.includes(name)));
+    renderAvoidChips(coreCovenants);
+  }
+  for (const [key, id] of [["hotkeys", "chkHotkeys"], ["resetMemory", "chkResetMemoryOnStart"],
+                            ["autoNext", "chkAutoNext"], ["farmBadges", "chkFarmBadges"]]) {
+    const el = byId(id);
+    if (el && typeof p[key] === "boolean") el.checked = p[key];
+  }
+  if (p.device) {
+    choose("selDevice", p.device);
+    if (p.device === "ldplayer9") {
+      choose("selLdTouch", p.ldTouch);
+      lastLdAddress = p.ldAddress || "";
+    }
+    if (usesAdbAddress(p.device)) byId("adbAddress").value = p.adbAddress || "";
+    scanDevices();
+  }
+  if (p.perceptionMode) {
+    loadPerceptionPrefs(p);
+    if (p.perceptionMode === "ocr") setPerceptionMode("ocr", { skipSave: true, silent: true });
+  }
+  if (p.mode && !["running", "stopping"].includes(lastTaskStatus)) selectMode(p.mode);
+}
+
+async function saveLaunchChoices() {
+  if (!launchLoaded || !metadataReady) return;
+  launchPending = JSON.stringify(launchSnapshot());
+  if (launchSaving) return;
+  launchSaving = true;
+  try {
+    while (launchPending) {
+      const body = launchPending;
+      launchPending = null;
+      if (launchSaved === body) continue;
+      const res = await fetch("/api/launch-settings", {
+        method: "POST", headers: {"Content-Type": "application/json"}, body, keepalive: true,
+      });
+      if (!res.ok || !(await res.json()).ok) throw Error("save");
+      launchSaved = body;
+      launchWarned = false;
+    }
+  } catch (_) {
+    if (!launchWarned) showToast("本次设置未能保存，下次调整时会重试");
+    launchWarned = true;
+  } finally {
+    launchSaving = false;
+  }
+}
+
+function watchLaunchChoices() {
+  if (launchLoaded) return;
+  launchLoaded = true;
+  const fields = new Set(["selBrain", "selModel", "selRuleFocus", "selDecisionMode", "selStrategy",
+    "selMap", "selDevice", "selLdTouch", "selScale", "adbAddress", "chkLockStrategy", "chkAutoNext",
+    "chkFarmBadges", "chkHotkeys", "chkResetMemoryOnStart", "selCoopExtraFallback"]);
+  document.addEventListener("change", e => {
+    if (fields.has(e.target.id)) setTimeout(saveLaunchChoices, 0);
+  }, true);
+  document.addEventListener("click", e => {
+    if (e.target.closest?.(".mode-opt, .brain-zone-btn, .perception-btn, .packet-preset-btn, #avoidChips, .adb-instance, #coopFallbackChips")) {
+      setTimeout(saveLaunchChoices, 0);
+    }
+  }, true);
+}
+
 async function loadMeta() {
   const res = await fetch("/api/meta");
   if (!res.ok) throw new Error(String(res.status));
@@ -406,6 +525,14 @@ async function loadMeta() {
     stable_placement_version: String(aa.stable_placement_version || "v0.1.0-stable"),
     bloodwolf_available: Boolean(aa.bloodwolf_available),
     bloodwolf_error: String(aa.bloodwolf_error || ""),
+    unified_metav3_available: Boolean(aa.unified_metav3_available),
+    unified_metav3_error: String(aa.unified_metav3_error || ""),
+    [RAIN_ID + "_available"]: Boolean(aa[RAIN_ID + "_available"]),
+    [RAIN_ID + "_error"]: String(aa[RAIN_ID + "_error"] || ""),
+    unified_metav3_carry_available: Boolean(aa.unified_metav3_carry_available),
+    unified_metav3_carry_error: String(aa.unified_metav3_carry_error || ""),
+    alphaark_carry_v2_available: Boolean(aa.alphaark_carry_v2_available),
+    alphaark_carry_v2_error: String(aa.alphaark_carry_v2_error || ""),
     portable_default: Boolean(aa.portable_default),
     economy_version: String(aa.economy_version || "v0.3.2"),
     placement_version: String(aa.placement_version || "v0.2.0"),
@@ -414,6 +541,7 @@ async function loadMeta() {
   };
 
   const selModel = byId("selModel");
+  launchRestore(data.launch_preferences);
   const oldModel = selModel ? selModel.value : "";
   if (brainZone === "coop" && isValidCoopModelId(oldModel)) {
     lastCoopModelId = oldModel;
@@ -454,6 +582,7 @@ async function loadConfiguration() {
   try {
     await loadMeta();
     metadataReady = true;
+    watchLaunchChoices();
     if (pendingStatusConfig && typeof syncCoopConfigFromStatus === "function") {
       const pending = pendingStatusConfig;
       pendingStatusConfig = null;
@@ -787,7 +916,8 @@ async function pollStatus() {
     const stopping = d.status === "stopping";
     if ((running || stopping) && lastTaskMode === "auto" && typeof d.config?.auto_next === "boolean") {
       byId("chkAutoNext").checked = d.config.auto_next;
-      byId("chkFarmBadges").checked = d.config.farm_badges === true;
+      const farm = byId("chkFarmBadges");
+      if (farm) farm.checked = d.config.farm_badges === true;
     }
     if (d.config && typeof syncCoopConfigFromStatus === "function") {
       syncCoopConfigFromStatus(d.config, running || stopping);

@@ -3386,3 +3386,55 @@ def test_unreadable_control_file_never_invents_or_clears_a_takeover(force_recove
     ctrl._check_auto_input()
     assert "control_unavailable" not in web.get_manual_control()
     assert "control_unavailable" not in ctrl._control_path.read_text("utf-8")
+
+
+@pytest.mark.parametrize("reason", ["ack_timeout", "unsupported_version_entry", "input_channel_error",
+                                     "observe_aborted", "layout", "sell", "equip", "price"])
+def test_coop_error_cannot_submit_ready_on_visible_button(force_recovery, reason):
+    from contextlib import nullcontext
+    ctrl, _, device = force_recovery
+    cfg = dict(CFG, play_mode="coop", mode="auto", auto_ready=True)
+    ctrl.vision.read_state.return_value = screen(round_num=11, money=9, raw_ready="准备就绪")
+    ctrl._execute_rest_turn_ocr_body = Mock(side_effect=AssertionError("no unscoped transaction replay"))
+    bridge = Mock()
+    bridge.suspend_projection_for_ocr.return_value = nullcontext()
+    bridge.recovery_current.return_value = True
+    res = dict(recover_turn=(3, 11), degraded_reason=reason, ocr_turn=False, actions=["pending"])
+    out = ctrl._recover_packet_turn(None, device, cfg, bridge, res)
+    assert not out.get("ready_submitted") and not out.get("ready_clicked")
+    ctrl._submit_ready.assert_not_called()
+    bridge.recovery_ready.assert_not_called()
+    assert ctrl._finish_only_round is None and not ctrl.read_manual_control()["paused"]
+
+
+@pytest.mark.parametrize("engine", ["AlphaArk", "AI 原始决策"])
+def test_coop_repeated_ocr_exception_alone_never_finishes(force_recovery, engine):
+    ctrl, _, device = force_recovery
+    cfg = dict(CFG, play_mode="coop", mode="auto", auto_ready=True)
+    for _ in range(4):
+        out = ctrl._handle_force_continue_turn_error(None, device, cfg, engine=engine, reason="出售结果未明")
+        assert out["recovery"] and not out.get("ready_submitted")
+    ctrl._submit_ready.assert_not_called()
+    assert ctrl._finish_only_round is None and not ctrl.read_manual_control()["paused"]
+
+
+def test_coop_ocr_recovery_carries_suspect_state_without_breaking_manual_stop(force_recovery):
+    from contextlib import nullcontext
+    ctrl, _, device = force_recovery
+    cfg = dict(CFG, play_mode="coop", mode="auto", auto_ready=True)
+    bridge = Mock()
+    bridge.suspend_projection_for_ocr.return_value = nullcontext()
+    bridge.recovery_current.return_value = True
+    ctrl._execute_rest_turn_ocr_body = Mock(return_value={"actions": ["buy"], "ready_submitted": False})
+    res = dict(recover_turn=(3, 11), degraded_reason="ack_timeout", ocr_turn=True,
+               actions=["sent"], blocked_shop=(7,), recovery_locks=("board",))
+    out = ctrl._recover_packet_turn(None, device, cfg, bridge, res)
+    assert out["actions"] == ["sent", "buy"]
+    called_cfg = ctrl._execute_rest_turn_ocr_body.call_args.args[-1]
+    assert called_cfg["_packet_blocked_shop"] == (7,) and called_cfg["_packet_recovery_locks"] == ("board",)
+    assert "_packet_recovery_locks" not in cfg
+    ctrl._pause_control(manual=True)
+    ctrl._recover_packet_turn(None, device, cfg, bridge, res)
+    assert ctrl._execute_rest_turn_ocr_body.call_count == 1
+    ctrl._submit_ready.assert_not_called()
+    bridge.recovery_ready.assert_not_called()

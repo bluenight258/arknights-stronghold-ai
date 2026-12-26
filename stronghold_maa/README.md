@@ -6,6 +6,15 @@
 
 ## 作战台
 
+### 模型与开局设置
+
+[下载 V8.3.5.2 完整 ZIP](https://github.com/bluenight258/arknights-stronghold-ai/releases/download/v8.3.5.2-2.8.01/StrongholdAI-V8.3.5.2-FullExperience-Portable-win64.zip)。首次使用请解压到一个新的可写目录，运行 `离线自检.bat`。仅克隆源码不会安装推理模型和 OCR 权重。需要从源码启动时，可从同版完整包复制 `stronghold_maa/models/` 和 `stronghold_maa/resource/base/model/ocr/` 到对应位置。
+
+- 在「对局设置」中分别选择单人或联机模型。工作台会记住两种模式的模型、识别方式、设备和连打选项。重启不会自动执行上次的任务。
+- 「原版 999 层兜底 V2」对应 `alphaark_carry_v2`，使用 IT20。MetaV3 血狼版对应 `unified_metav3`，兜底版 V6.1 对应 `unified_metav3_carry`，使用 IT24。幻雨之秋高叠层 999 对应 `alphaark_rain_hs5`。开局策略独立选择，切换策略不会更换权重。
+- 系统分配的补位干员在画面上使用实际名字。抓包明确给出补位关系时，模型按原棋子处理买入、穿装和摆位。未确认的表外干员仍受原有检查限制。
+- 精锐促销券的六个免费装备格按实际位置识别。第一件回执确认后再评估剩余格子。普通促销券仍按三格处理。
+
 ### 选择决策方式
 
 独立 ONNX 模型默认使用 **AI 原始决策**。已有权重无需重新训练。在「作战台 → 对局设置 → 决策模式」切换，运行中的任务沿用启动参数。待机时「纠错」页的重算跟随当前选择。MFAAvalonia 的两个托管任务也有「ONNX 决策模式」。
@@ -106,6 +115,8 @@ AlphaArk 按购买时应付的金额检查余额。至简和真理的购买价�
 
 **回执超时的处理**
 
+本机的布局回执（`s2c:328`）记录干员实例编号、位置和朝向。名册可信时可以还原整盘和整备区，召唤物按本体关系分开处理。商店、余额和买卖结果仍需相应报文或画面证据。程序不会为了触发回包而随意移动干员。
+
 原生抓包自动托管默认开启「识别不清时点详情栏查名」。日志中搜索「抓包复核」可找到每次判断。正常回执不需要点查，手操监听、离线回放和演练也不会点查。
 
 - 有明确的整备格或场上位置时，助手会点开详情，核对干员名、回合和余额。穿装还要核对装备。回执迟到或状态与画面吻合时继续抓包。
@@ -131,11 +142,13 @@ AlphaArk 按购买时应付的金额检查余额。至简和真理的购买价�
 
 ### 生成 Windows 发行文件
 
+本次发布的成品为完整 ZIP 与 SHA-256 校验文件。以下安装程序构建步骤供维护者选用。推理时无需运行训练和模型导出脚本。若要单独重建 MetaV3，请仅使用自己信任的权重文件，给 `build_unified_metav3.py --work` 指定空的专用目录，默认会在编译结束时删除该目录。
+
 在 Windows 64 位环境准备运行资源、Pillow、NSIS 3、npm 和 MinGW-w64。将 [Node.js v24.24.0 官方压缩包](https://nodejs.org/dist/v24.24.0/node-v24.24.0-win-x64.zip) 原样放到下例的 `node-inputs`，旁边放 `arknights-live` Git 仓库，须含[固定版本](https://github.com/c-x-b/arknights-live/tree/63375f884d2e2caddcffd923b1934e25c8174cbe)。构建脚本核对压缩包，只导出该提交的源码，不读参考仓的游戏数据、历史录制和本地构建产物。省略 `--node-release` 可构建纯原生抓包版。安装程序使用 NSIS 3.13，若编译器已在 PATH 中，可省略 `--makensis` 参数。
 
 ```powershell
-python -X utf8 stronghold_maa/scripts/build_portable_release.py --full-experience --node-release node-inputs --out-zip dist/StrongholdAI-V8.3.4-FullExperience-Portable-win64.zip
-python -X utf8 stronghold_maa/scripts/build_windows_installer.py dist/StrongholdAI-V8.3.4-FullExperience-Portable-win64.zip --makensis 'C:\Program Files (x86)\NSIS\makensis.exe'
+python -X utf8 stronghold_maa/scripts/build_portable_release.py --full-experience --node-release node-inputs --out-zip dist/StrongholdAI-V8.3.5.2-FullExperience-Portable-win64.zip
+python -X utf8 stronghold_maa/scripts/build_windows_installer.py dist/StrongholdAI-V8.3.5.2-FullExperience-Portable-win64.zip --makensis 'C:\Program Files (x86)\NSIS\makensis.exe'
 ```
 
 安装版使用同一份 ZIP。脚本会核对旁边的 SHA-256 文件并重新执行打包审计，然后在相同目录生成 EXE 和校验文件。安装程序面向当前用户，要求目标目录为空。卸载时按安装清单移除文件，保留后续创建的预设和日志。请在卸载前退出助手。

@@ -194,6 +194,7 @@ class StrongholdGeometry:
     """卫戍协议全界面坐标与手势投影计算器（支持多长宽比视口与热重载自定义 ROI）。"""
 
     def __init__(self, data_dir: Path, *, roi_config_path: Any = _UNSET):
+        self.ocr_boss_rest = False
         maps_raw = json.loads((data_dir / "garrison_maps.json").read_text(encoding="utf-8"))
         cams = maps_raw["cameras"]
         self.collapsed = BoardHomography([((p[0][0], p[0][1]), (p[1][0], p[1][1])) for p in cams["collapsed"]])
@@ -249,7 +250,7 @@ class StrongholdGeometry:
         self._right_goal_frame: tuple[int, int, str] | None = None
 
     def overlay_right_goal(self, w: int, h: int) -> str:
-        """A visual clue for the overlay only. Never use the combat camera for input."""
+        """右侧蓝门对应的镜头。战斗镜头只供悬浮窗显示。"""
         frame = self._right_goal_frame
         return frame[2] if frame and frame[:2] == (w, h) else ""
 
@@ -264,6 +265,7 @@ class StrongholdGeometry:
         for view, cx, top, bottom, span in (
             ("battle", 0.695, 0.537, 0.668, 0.080),
             ("expanded", 0.590, 0.403, 0.492, 0.058),
+            ("collapsed", 0.645, 0.506, 0.622, 0.070),
         ):
             mid = vx + round((0.5 + (cx - 0.5) * sx) * vw)
             radius = round(span * vw * sx)
@@ -287,12 +289,24 @@ class StrongholdGeometry:
                 return view
         return ""
 
+    def confirm_boss_rest_camera(self, image: np.ndarray, *, shop_expanded: bool) -> bool:
+        """仅由联机首领休整期调用。R14 的首领可能没有左侧红血条。"""
+        h, w = image.shape[:2]
+        if self.board_mirrored(w, h):
+            return True
+        goal = self.detect_right_goal(image, *self.resolve_viewport(w, h))
+        if goal != ("expanded" if shop_expanded else "collapsed"):
+            return False
+        self.set_board_layout(w, h, mirrored=True)
+        self._right_goal_frame = (w, h, goal)
+        return True
+
     def bench_shifted_right(self, w: int, h: int) -> bool:
         """当前展开态镜头是否右移半格，导致第 9 格右半边被冻结按钮遮挡。"""
         return self._shifted_hand_frame == (w, h)
 
     def board_mirrored(self, w: int, h: int) -> bool:
-        """当前帧是否为联机首领战右侧镜像棋盘（Boss 在画面左侧，棋盘与装备格绕整备中心 x=2.0 水平镜像，整备区不镜像）。"""
+        """当前帧是否为首领在左的联机右侧棋盘。整备和装备槽始终从左向右编号。"""
         return self._mirrored_board_frame == (w, h)
 
     @staticmethod
@@ -441,8 +455,11 @@ class StrongholdGeometry:
         goal = self.detect_right_goal(image, vx, vy, vw, vh)
         if goal:
             self._right_goal_frame = (w, h, goal)
-        if self._board_mirrored_left_boss(image, vx, vy, vw, vh):
-            # 联机首领战右侧镜像棋盘：Boss 在左侧、整备区保持原位不右移、棋盘与装备区绕 x=2.0 水平镜像
+        # 联机首领休整期的查名、装备扫描和自动对账会各自刷新视口。
+        # 每帧重新查右侧蓝门，不能沿用上一帧的镜像结果，也不能只依赖红血条。
+        if ((goal in ("expanded", "collapsed") and self.ocr_boss_rest)
+                or self._board_mirrored_left_boss(image, vx, vy, vw, vh)):
+            # 联机首领战右侧镜像棋盘。整备区保持原位，装备区整体左移。
             self._mirrored_board_frame = (w, h)
         elif (not (cfg.get("rois") or {}).get("hand_area")
                 and self._hand_shifted_right(image, self.roi_hand_area(w, h, k))):
@@ -502,7 +519,7 @@ class StrongholdGeometry:
     ) -> float:
         """
         将规范化棋盘/装备世界坐标 x 映射为当前投影坐标：
-          - 联机首领战右侧镜像棋盘（Boss 在左侧）：整个 3D 棋盘与第 4 行装备区绕整备中心 x=2.0 水平镜像（x' = 4.0 - x）；
+          - 联机首领战右侧镜像棋盘（Boss 在左侧）：3D 棋盘绕整备中心 x=2.0 水平镜像；
           - 单人/左侧首领战：展开态整体右移 +0.5 格；
           - 普通回合：原值不变。
         """
@@ -713,7 +730,12 @@ class StrongholdGeometry:
                 return PixelPoint(ovr.x + int(round((idx + 0.5) * sw)), ovr.y + ovr.h // 2)
         vx, vy, vw, vh = self.resolve_viewport(w, h)
         cam = self.expanded if shop_expanded else self.collapsed
-        gx = self._map_board_x((idx + 1) + 0.5, w, h, shop_expanded=shop_expanded)
+        if self.board_mirrored(w, h):
+            # 右侧首领战装备栏整体靠左，但 #0 仍在最左边。1280×720 实机中
+            # 收起态两端约 x=255/642，展开态约 x=292/607，间距略宽于棋盘格。
+            gx = 2.5 + (idx - 4) * (1.05 if shop_expanded else 1.09)
+        else:
+            gx = self._map_board_x((idx + 1) + 0.5, w, h, shop_expanded=shop_expanded)
         return cam.project_px(gx, 4.22, vw, vh, offset_x=vx, offset_y=vy)
 
     def deploy_drag_target(
@@ -858,16 +880,16 @@ class StrongholdGeometry:
         return self.shop_card_rect(slot, w, h, k, theme=theme).to_norm_rect(w, h)
 
     def board_corners(self, w: int, h: int, *, shop_expanded: bool) -> tuple[PixelPoint, ...]:
-        """7×4 棋盘在当前视口的左上、右上、右下、左下四角，含手动校准与联机右侧镜像适配。"""
+        """按棋盘逻辑列顺序返回四角。镜像时第 0 列在屏幕右侧。"""
         vx, vy, vw, vh = self.resolve_viewport(w, h)
         cam = self.expanded if shop_expanded else self.collapsed
         x0 = self._map_board_x(0.0, w, h, shop_expanded=shop_expanded)
         x1 = self._map_board_x(7.0, w, h, shop_expanded=shop_expanded)
-        xl, xr = min(x0, x1), max(x0, x1)
+        # 这里的顺序定义透视校正后各列的编号，不能像外接矩形那样按像素排序。
         return tuple(
             self._remap_board_pt(cam.project_px(x, y, vw, vh, offset_x=vx, offset_y=vy),
                                  w, h, shop_expanded=shop_expanded)
-            for x, y in ((xl, 0), (xr, 0), (xr, 4), (xl, 4))
+            for x, y in ((x0, 0), (x1, 0), (x1, 4), (x0, 4))
         )
 
     def board_cell_rect(self, col: int, row: int, w: int, h: int, *, shop_expanded: bool = True) -> PixelRect:

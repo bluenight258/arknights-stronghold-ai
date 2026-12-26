@@ -227,7 +227,16 @@ def parse_pivot_model_mode(raw: str | Path | None) -> str | None:
 
 def route_decision_mode(brain: str, model_path: str, requested: Any = None) -> str:
     """Only ordinary ONNX models have a selectable decision mode."""
-    if brain != "onnx" or model_path in ("alphaark", "alphaark_stable", "alphaark_bloodwolf", "alphaark_damaztic"):
+    if brain != "onnx" or model_path in (
+        "alphaark",
+        "alphaark_stable",
+        "alphaark_bloodwolf",
+        "alphaark_damaztic",
+        "unified_metav3",
+        "unified_metav3_carry",
+        "alphaark_carry_v2",
+        "alphaark_rain_hs5",
+    ):
         return ASSISTED
     return resolve_decision_mode(requested, pivot=parse_pivot_model_mode(model_path) is not None)
 

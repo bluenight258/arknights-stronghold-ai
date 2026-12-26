@@ -1005,6 +1005,8 @@ class TestAlphaArkWebIntegration(unittest.TestCase):
             self.assertEqual(ctrl.get_manual_control()["battle_sim_level"], "auto")
             for level in ("fast", "balanced", "deep"):
                 self.assertEqual(ctrl.update_manual_control({"battle_sim_level": level})[2]["battle_sim_level"], level)
+            self.assertIn("深入档", ctrl._logs[-1]["text"])
+            self.assertNotIn("AlphaArk 原版", ctrl._logs[-1]["text"])
             ok, _, state = ctrl.update_manual_control({"battle_sim_rerank": False})
             self.assertTrue(ok)
             self.assertIs(state["battle_sim_rerank"], False)
@@ -1017,6 +1019,9 @@ class TestAlphaArkWebIntegration(unittest.TestCase):
                 self.assertEqual(ctrl.get_manual_control()["battle_sim_level"], "auto")
         ui = Path(__file__).resolve().parents[1] / "ui"
         self.assertIn('id="chkBattleSimRerank"', (ui / "index.html").read_text(encoding="utf-8"))
+        section = (ui / "index.html").read_text(encoding="utf-8").split('id="chkBattleSimRerank"', 1)[1].split("</details>", 1)[0]
+        self.assertIn("MetaV3", section)
+        self.assertNotIn("仅原版", section)
         self.assertIn('setC("chkBattleSimRerank", mc.battle_sim_rerank !== false);',
                       (ui / "console.js").read_text(encoding="utf-8"))
 

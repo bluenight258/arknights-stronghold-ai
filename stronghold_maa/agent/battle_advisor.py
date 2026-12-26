@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
+from copy import copy
 from dataclasses import asdict, dataclass, fields, is_dataclass, replace
 import math
 from pathlib import Path
@@ -176,7 +177,7 @@ class BattlePrediction:
     sim_basis: str  # "exact_wave" | "round_forecast_ensemble"
     expected_leaks: float = 0.0
     expected_operator_deaths: float = 0.0
-    wave_match: str = ""  # "enemy_counts" | "primary_key" | "round_ensemble"
+    wave_match: str = ""  # "enemy_counts" | "base_counts" | "primary_key" | "round_ensemble"
     seed_count: int = 1
     win_prob_ci_low: float | None = None
     win_prob_ci_high: float | None = None
@@ -548,6 +549,86 @@ class BattleAdvisor:
         return tuple(out)
 
     @staticmethod
+    def _live_unit(env: Any, record: Mapping[str, Any]) -> UnitInst | None:
+        """Decode the same gear representation from packet and OCR observations."""
+        if record.get("is_summon"):
+            return None
+        op = env.catalog.operators.get(str(record.get("name") or "").strip())
+        if op is None:
+            return None
+        gear = []
+        for value in record.get("equip_items") or record.get("equips") or ():
+            if isinstance(value, Mapping):
+                name, elite = str(value.get("name") or "").strip(), bool(value.get("elite"))
+            else:
+                name, elite = str(value).strip(), False
+            if name.endswith("★"):
+                name, elite = name[:-1].strip(), True
+            eq = env.catalog.equipments.get(name)
+            if eq is not None:
+                gear.append(EquipInst(eq, elite=elite))
+                if len(gear) >= MAX_EQUIPS_PER_UNIT:
+                    break
+        return UnitInst(op, elite=bool(record.get("elite")), equips=gear)
+
+    @classmethod
+    def live_formation(
+        cls,
+        env: Any,
+        board: Mapping[tuple[int, int], Mapping[str, Any]],
+        bench: Sequence[Mapping[str, Any]] | None = None,
+    ) -> tuple[Any, tuple[PlacedUnit, ...]]:
+        """Use one read-only roster for team effects, reserve bonuses and simulation."""
+        rows = []
+        for cell, record in sorted(board.items()):
+            if cell not in env.map_data.tiles:
+                continue
+            unit = cls._live_unit(env, record)
+            if unit is not None:
+                rows.append((cell, record.get("facing"), unit))
+        if not rows:
+            return env, ()
+        # The policy can still hold a different roster between observe() calls.
+        # Never change it, even transiently, or attach gear by operator name.
+        shadow = copy(env)
+        if shadow is env:
+            raise ValueError("无法独立构建预测阵容")
+        shadow.board = [row[2] for row in rows]
+        if bench is not None:
+            shadow.bench = [unit for row in bench if (unit := cls._live_unit(env, row)) is not None]
+
+        by_index = {}
+        if callable(getattr(shadow, "_build_buffed_combat_units", None)):
+            for spec in shadow._build_buffed_combat_units():
+                idx = spec.board_index
+                if idx == -1:  # Automatic ally, no observed square.
+                    continue
+                if idx in by_index or not 0 <= idx < len(rows) or spec.name != rows[idx][2].spec.name:
+                    raise ValueError("预测阵容与当前棋盘身份不一致")
+                by_index[idx] = spec
+            if len(by_index) != len(rows):
+                raise ValueError("预测缺少已确认的场上干员")
+        else:
+            by_index = {i: unit.to_combat_spec() for i, unit in enumerate(shadow.board)}
+
+        placed = []
+        for i, (cell, facing, _) in enumerate(rows):
+            piece = cls._entry_to_placed(shadow, *cell, {"unit": by_index[i], "facing": facing})
+            if piece is None:
+                raise ValueError("无法确定预测干员的格子")
+            placed.append(piece)
+        return shadow, tuple(placed)
+
+    @staticmethod
+    def _observed_bench(live_state: Any) -> list[dict[str, Any]] | None:
+        slots = getattr(live_state, "live_bench_slots", None)
+        if slots is None:
+            return None
+        meta = getattr(live_state, "live_bench_meta", {}) or {}
+        summons = getattr(live_state, "live_bench_summon_slots", ()) or ()
+        return [{**(meta.get(slot) or {}), "name": name} for slot, name in slots if slot not in summons]
+
+    @staticmethod
     def _entry_to_placed(env: Any, col: int, row: int, entry: Any) -> PlacedUnit | None:
         map_data: MapData = env.map_data
         tile = map_data.tiles.get((int(col), int(row)))
@@ -570,22 +651,9 @@ class BattleAdvisor:
             elif isinstance(entry.get("unit_inst"), UnitInst):
                 unit_spec = entry["unit_inst"].to_combat_spec()
             else:
-                name = str(entry.get("name") or "").strip()
-                op = env.catalog.operators.get(name)
-                if op is not None:
-                    elite = bool(entry.get("elite", False))
-                    eq_list: list[EquipInst] = []
-                    for raw_eq in entry.get("equips") or ():
-                        eq_name = raw_eq.get("name") if isinstance(raw_eq, Mapping) else str(raw_eq)
-                        eq_elite = bool(raw_eq.get("elite", False)) if isinstance(raw_eq, Mapping) else False
-                        eq_name = str(eq_name or "").strip()
-                        if eq_name.endswith("★"):
-                            eq_name = eq_name[:-1].strip()
-                            eq_elite = True
-                        eq_spec = env.catalog.equipments.get(eq_name)
-                        if eq_spec is not None and len(eq_list) < MAX_EQUIPS_PER_UNIT:
-                            eq_list.append(EquipInst(eq_spec, elite=eq_elite))
-                    unit_spec = UnitInst(op, elite=elite, equips=eq_list).to_combat_spec()
+                unit = BattleAdvisor._live_unit(env, entry)
+                if unit is not None:
+                    unit_spec = unit.to_combat_spec()
         if unit_spec is None:
             return None
         atk_cells = compute_attack_cells(tile.col, tile.row, unit_spec.range_offsets, facing)
@@ -1000,7 +1068,13 @@ class BattleAdvisor:
         if not math.isfinite(base_max_hp) or base_max_hp <= 0.0:
             base_max_hp = 25.0
         cur_max_hp = max(1.0, base_max_hp) if max_hp is not None else max(1.0, cur_hp, base_max_hp)
-        placed = self._coerce_placed_units(env, placed_units)
+        if (live_state is not None and isinstance(placed_units, Mapping) and placed_units
+                and all(isinstance(x, Mapping) and "name" in x and "unit" not in x and "unit_inst" not in x
+                        for x in placed_units.values())):
+            env, placed = self.live_formation(env, placed_units, self._observed_bench(live_state))
+        else:
+            # Layout search and packet projection already supply complete combat specs.
+            placed = self._coerce_placed_units(env, placed_units)
         ckw = self._build_combat_kwargs_safe(env, r, cur_hp)
         limit = max(1, min(4, int(max_waves)))
         live_eff_ids, buff_override = self._resolve_live_enemy_effects(
@@ -1009,6 +1083,13 @@ class BattleAdvisor:
         buff_ov_fp = self._enemy_buff_override_fp(buff_override)
         normalized_wave = _normalize_wave_enemy_counts(wave_enemies)
         has_extras = any(isinstance(row, Mapping) and row.get("extra") for row in (wave_enemies or ()))
+        # 联机悬赏追加的敌人没有路线和时间。保留完整基础波次，不能仅凭主怪名
+        # 混入数量、兵种不同的候选。先分开再聚合，追加与普通敌人可以同名。
+        base_wave = normalized_wave
+        if has_extras and normalized_wave:
+            base_wave = _normalize_wave_enemy_counts(
+                [row for row in wave_enemies if not row.get("extra")]
+            )
         try:
             requested_seeds = self.default_seeds if seed_count is None else int(seed_count)
         except (TypeError, ValueError):
@@ -1028,7 +1109,7 @@ class BattleAdvisor:
             buff_override_fp=buff_ov_fp,
             wave_enemies_fp=normalized_wave,
             seed_count=requested_seeds,
-        ) + (has_extras,)
+        ) + (has_extras, base_wave)
         with self._lock:
             cached = self._pred_cache.get(fp)
             if cached is not None:
@@ -1040,13 +1121,18 @@ class BattleAdvisor:
         ek = str(wave_enemy_key or "").strip() or None
         wave_match = "round_ensemble"
         count_matched = []
-        if normalized_wave and not has_extras:
+        if base_wave:
             count_matched = [
-                g for g in raw_groups if _wave_group_enemy_counts(g[1]) == normalized_wave
+                g for g in raw_groups if _wave_group_enemy_counts(g[1]) == base_wave
             ]
         if count_matched:
             signatures = {_wave_group_actions_signature(g[1]) for g in count_matched}
-            if len(signatures) == 1:
+            if has_extras:
+                # 未模拟追加敌人，始终标为估算。只用匹配的基础出怪组进行加权。
+                chosen = sorted(count_matched, key=lambda g: float(g[0]), reverse=True)[:limit]
+                sim_basis = "round_forecast_ensemble"
+                wave_match = "base_counts"
+            elif len(signatures) == 1:
                 # 同数量碰撞只会是参数完全相同的重复项，取权重最高的一条即可。
                 chosen = [max(count_matched, key=lambda g: float(g[0]))]
                 sim_basis = "exact_wave"
@@ -1071,7 +1157,9 @@ class BattleAdvisor:
         effective_seeds = requested_seeds if (wave_match == "enemy_counts" and len(chosen) == 1) else 1
         assumptions: list[str] = []
         if wave_match != "enemy_counts":
-            if has_extras:
+            if wave_match == "base_counts":
+                assumptions.append("已按敌人种类和数量匹配基础波次，追加敌人缺少路线和时间，未计入推演")
+            elif has_extras:
                 assumptions.append("本轮有追加敌人，静态表缺少其出场路线和时间，仅按基础波次估算")
             elif normalized_wave:
                 assumptions.append("实机波次数量与静态波次表未能唯一定位，已回退到主力敌人键或回合加权估算")

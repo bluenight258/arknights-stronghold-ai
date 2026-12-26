@@ -311,7 +311,7 @@ class TestOverlayWindow(unittest.TestCase):
         win._apply_view_layout(960, 540)
         self.assertFalse(win.projector.geometry.board_mirrored(960, 540))
 
-    def test_boss_prep_mirrors_board_and_equipment_but_never_shop_or_reserve(self) -> None:
+    def test_boss_prep_mirrors_board_but_shifts_equipment_in_slot_order(self) -> None:
         win = StrongholdOverlayWindow(win32_backend=_MockWin32Backend(), enable_timers=False)
         self.addCleanup(win.close)
         proj = win.projector
@@ -323,8 +323,13 @@ class TestOverlayWindow(unittest.TestCase):
         win.set_overlay_state({"map_id": "m05", "round": 14, "board_mirrored": True,
                                "shop_expanded": True, "bench_shifted_right": True})
         self.assertTrue(win._apply_view_layout(1280, 720))
-        for key in ("board", "equip"):
-            self.assertGreater(point(key)[0], normal[key][0])
+        self.assertGreater(point("board")[0], normal["board"][0])
+        self.assertLess(point("equip")[0], normal["equip"][0])
+        # Right-side boss preparation keeps the item tray in left-to-right order.
+        for expanded, centers in ((True, (292, 371, 449, 528, 607)), (False, (255, 353, 450, 547, 642))):
+            for slot, x in enumerate(centers):
+                actual = proj.resolve_source_point("equip", slot, (1, 2), 1280, 720, shop_expanded=expanded)
+                self.assertAlmostEqual(actual[0], x, delta=4)
         for key in ("shop", "bench"):
             self.assertEqual(point(key), normal[key])
         win.set_overlay_state({"round": 15, "map_id": "m05", "bench_shifted_right": True, "shop_expanded": True})

@@ -22,6 +22,22 @@ def main():
     status = alphaark_status()
     require(status["available"], status["error"])
     print("      ", runtime.request("status"))
+    from agent.alphaark_runtime import (
+        bloodwolf_status, carry_v2_status, stable_status, unified_metav3_status,
+    )
+    from agent.alphaark_rain import rain_status
+    for folder, check in (
+        ("alphaark_stable", stable_status),
+        ("alphaark_bloodwolf", bloodwolf_status),
+        ("unified_metav3", unified_metav3_status),
+        ("unified_metav3/carry_v61", lambda: unified_metav3_status(carry=True)),
+        ("alphaark_carry_v2", carry_v2_status),
+        ("alphaark_rain_hs5", rain_status),
+    ):
+        if (root / "models" / folder).is_dir():
+            result = check()
+            require(result["available"], f"{folder} 组件异常 {result.get('error', '')}")
+            print(f"       {folder} 组件校验通过")
     print("[2/4] 加载工作台与原版决策模块…", flush=True)
     from agent.main import StrongholdAgentController
     from agent.vision import LiveScreenState, ShopSlotReading

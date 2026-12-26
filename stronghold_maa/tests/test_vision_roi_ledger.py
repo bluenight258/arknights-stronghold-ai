@@ -41,6 +41,7 @@ from agent.vision import (  # noqa: E402
     EquipSlotReading,
     LiveScreenState,
     OcrBox,
+    ShopSlotReading,
     StrongholdVision,
 )
 from web_ui import StrongholdWebController, create_server  # noqa: E402
@@ -216,6 +217,41 @@ class TestVisionFixes(unittest.TestCase):
         self.data_dir = resolve_data_dir()
         self.geo = StrongholdGeometry(self.data_dir, roi_config_path=None)
         self.vision = StrongholdVision(self.geo, self.data_dir)
+
+    def test_free_promotion_clearance_warning_requires_text_and_visible_space(self):
+        from unittest.mock import Mock
+
+        img = np.zeros((720, 1280, 3), dtype=np.uint8)
+        state = LiveScreenState(1280, 720, round_num=13, is_rest_phase=True, shop_expanded=True,
+                                hand_full=True, in_promo_pick=True,
+                                shop_cards={4: ShopSlotReading(4, "蕾缪安", "operator", price=0)})
+        notice = [OcrBox("在休整期结束时将被清空", 620, 490, 180, 20),
+                  OcrBox("当前存在无法放置的单位", 451, 490, 166, 20)]
+        self.vision._run_ocr = Mock(return_value=notice)
+        self.vision.detect_occupied_bench_slots = Mock(return_value=[9, 8, 7, 6, 5, 3, 1, 0])
+        check = self.vision._is_promo_overflow_notice
+        self.assertTrue(check(None, img, state, 1.0))
+        for text in ("", "当前存在无法放置的单位", "干员已满，无法继续调度干员",
+                     "满员，当前存在无法放置的单位，在休整期结束时将被清空"):
+            self.vision._run_ocr.return_value = [OcrBox(text, 450, 490, 380, 20)]
+            self.assertFalse(check(None, img, state, 1.0))
+        self.vision._run_ocr.return_value = notice
+        for slots in (list(range(10)), [], [-1, 3]):
+            self.vision.detect_occupied_bench_slots.return_value = slots
+            self.assertFalse(check(None, img, state, 1.0))
+        self.vision._run_ocr.reset_mock()
+        for key in ("is_ready", "is_battle", "hand_full", "shop_expanded", "in_promo_pick", "is_rest_phase"):
+            setattr(state, key, not getattr(state, key))
+            self.assertFalse(check(None, img, state, 1.0))
+            setattr(state, key, not getattr(state, key))
+        for field, value in (("kind", "equipment"), ("price", 1), ("price", None), ("name", ""),
+                             ("uncertain", True), ("bought", True)):
+            card = state.shop_cards[4]
+            original = getattr(card, field)
+            setattr(card, field, value)
+            self.assertFalse(check(None, img, state, 1.0))
+            setattr(card, field, original)
+        self.vision._run_ocr.assert_not_called()
 
     def test_recognize_board_map_widescreen_and_blank_reject(self) -> None:
         # 全黑 / 纯色必须拒识

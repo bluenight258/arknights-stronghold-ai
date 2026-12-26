@@ -6,7 +6,9 @@ from dataclasses import dataclass
 from typing import Any
 
 from .actions import AutoInputStopped, InputChannelError
-from .alphaark_policy import AlphaArkBrain, AlphaArkOfferFull, AlphaArkPriceMismatch, Choice, Seat
+from .alphaark_policy import (
+    NEEDS_FREE_SLOT_ON_USE, AlphaArkBrain, AlphaArkOfferFull, AlphaArkPriceMismatch, Choice, Seat, equip_capacity,
+)
 from .alphaark_runtime import AlphaArkError
 from .board_swap import select_next_board_reposition_move
 from .main import (
@@ -25,6 +27,22 @@ class _UnconfirmedShopAction(AlphaArkError):
     reason_code = "unconfirmed_shop_action"
 
 
+class _PromoSlotReview(_UnconfirmedShopAction):
+    """A promo-slot detail check either updated bench memory or quarantined one unverified slot."""
+
+    def __init__(self, message: str, *, updated: bool = False):
+        super().__init__(message)
+        self.updated = updated
+
+
+class _IdentityReview(AlphaArkError):
+    """A single pre-drag check failed. Nothing has been moved or sold yet."""
+
+    def __init__(self, message, piece, item, reading):
+        super().__init__(message)
+        self.piece, self.item, self.reading = piece, item, reading
+
+
 @dataclass
 class Step:
     bought_operator: bool = False
@@ -32,12 +50,39 @@ class Step:
     upgrade: dict | None = None
     recruited: str | None = None
     money: int | None = None
+    promo_sale: tuple[int, str, int, int] | None = None
+
+
+class _RosterReview:
+    """Only the caller that committed the complete scan may pass these readings on."""
+
+    def __init__(self, turn):
+        self.turn = turn
+        self.slots = {}
+
+    def snapshot(self, key, img):
+        # The capture backend may reuse its frame buffer while a drawer opens.
+        area, slot = key
+        self.slots.pop(key, None)
+        item = area == "equip_bag"
+        if area not in ("bench", "equip_bag") or (item and self.turn._bag_hidden(slot)):
+            return None
+        patch = self.turn._detail_patch({"slot": slot}, item, img)
+        if patch is not None:
+            return time.monotonic(), img.shape, self.turn.k, patch
+        return None
+
+    def capture(self, key, sample, rd):
+        if sample is not None and self.turn._trusted_title(rd, key[0] == "equip_bag"):
+            self.slots[key] = (*sample, rd)
 
 
 class AlphaArkTurn:
     def __init__(self, owner, brain: AlphaArkBrain, context, controller, scale, actions):
         self.owner, self.brain = owner, brain
         self.turn_started_mono = time.monotonic()
+        self.coop_prep = None
+        self.reposition_cut_short = False
         self.context, self.controller = context, controller
         self.k, self.actions = scale, actions
         self.actor = None
@@ -52,6 +97,14 @@ class AlphaArkTurn:
         self._full_equip_targets: set[int] = set()
         self._last_current_promo = False
         self._placement_notes = []
+        # Only for this OCR turn. A UID identifies a position, not an instance.
+        self._verified_details = {}
+        self._roster_details = {}
+        self._reviewed_slots = set()
+        self._unverified = {}
+        self._unsupported_bench_patches = {}
+        self._review_round = None
+        self.local_review = True
 
     def result(self):
         out = dict(engine=self.brain.active_engine_name, posture="alphaark",
@@ -113,7 +166,119 @@ class AlphaArkTurn:
             return geo.equip_slot_point(piece["slot"], a.w, a.h, shop_expanded=True)
         return geo.bench_slot_point(piece["slot"], a.w, a.h, shop_expanded=True, k=self.k)
 
-    def _read(self, piece, *, item=False, discover=False):
+    @staticmethod
+    def _trusted_title(rd, item):
+        return (rd is not None and getattr(rd, "exact_title", False) is True
+                and rd.panel_opened is True and rd.confidence >= .9 and bool(rd.name)
+                and rd.kind == ("equipment" if item else "operator")
+                and (item or rd.elite in (0, 1)))
+
+    def _detail_patch(self, piece, item, img):
+        """A tiny copy of the occupied cell, never the entire frame or the drawer."""
+        from .geometry import PixelRect, StrongholdGeometry
+        import cv2
+        import numpy as np
+
+        geo = getattr(self.owner, "geo", None)
+        if not isinstance(img, np.ndarray) or not isinstance(geo, StrongholdGeometry):
+            return None
+        h, w = img.shape[:2]
+        if "cell" in piece:
+            rect = geo.board_cell_rect(*piece["cell"], w, h, shop_expanded=True)
+        elif item:
+            rect = geo.equip_slot_rect(piece["slot"], w, h, shop_expanded=True)
+        else:
+            rect = geo.bench_slot_rect(piece["slot"], w, h, shop_expanded=True, k=self.k)
+        if not isinstance(rect, PixelRect):
+            return None
+        crop = img[rect.y:rect.y + rect.h, rect.x:rect.x + rect.w]
+        if not crop.size or np.ptp(crop) < 32:
+            return None
+        return cv2.resize(crop, (24, 24), interpolation=cv2.INTER_AREA)
+
+    def roster_review(self):
+        return _RosterReview(self) if self.local_review else None
+
+    def accept_roster_review(self, review):
+        """Use only the next decision, never a previous round or the result of a failed scan."""
+        self._roster_details.clear()
+        if review is None or not review.slots or review.turn is not self:
+            return
+        st = self.owner._last_live_state
+        if (self.owner._state_round_token(st) is None or not st.is_rest_phase or not st.shop_expanded
+                or st.is_battle or st.is_ready or st.in_promo_pick):
+            return
+        token = (st.round_num, st.is_question_round)
+        if self._review_round != token:
+            self.clear_review_memory()
+            self._review_round = token
+        self._verified_details.clear()
+        self._roster_details.update(review.slots)
+        review.slots.clear()
+
+    def _bag_hidden(self, slot):
+        o = self.owner
+        return slot in o._confirmed_occluded_equip_slots or any(
+            r.slot == slot and r.occluded for r in (o._last_equip_readings or ())
+        )
+
+    def _take_roster_detail(self, key, piece, img):
+        sample = self._roster_details.pop(key, None)
+        if sample is None or not self.local_review or key[0] in self.locked:
+            return None
+        t, shape, k, patch, rd = sample
+        o, slot = self.owner, key[1]
+        fresh = getattr(o, "_packet_in_rest_fresh", None)
+        if (not 0 <= time.monotonic() - t <= 12 or img.shape != shape or k != self.k
+                or self.st.in_promo_pick or key[0] in o._override_locked_fields
+                or o._pending_board_merges or (callable(fresh) and fresh())):
+            return None
+        if rd.elite is not None and piece.get("elite") != bool(rd.elite):
+            return None
+        if key[0] == "equip_bag":
+            if (self._bag_hidden(slot) or o._inspected_equip_cache.get(slot) is not rd
+                    or o._equip_inspect_status.get(slot) != "confirmed"):
+                return None
+        else:
+            meta = o.live_bench_meta.get(slot) or {}
+            if (slot in o.live_bench_summon_slots or meta.get("uncertain", True)
+                    or meta.get("name") != rd.name or meta.get("elite") != bool(rd.elite)
+                    or list(meta.get("equips") or ()) != list(rd.equips or ())):
+                return None
+        return patch, rd
+
+    def _inspect_once(self, piece, item, img, inspect, *, allow_roster=False):
+        """The current frame and occupancy were checked by _read. Reuse only unchanged evidence."""
+        import cv2
+
+        key = ("board", tuple(piece["cell"])) if "cell" in piece else (
+            "equip_bag" if item else "bench", piece["slot"])
+        cached = self._verified_details.pop(key, None)
+        from_roster = allow_roster and cached is None
+        if from_roster:
+            cached = self._take_roster_detail(key, piece, img)
+        if cached is not None:
+            old, rd = cached
+            if rd.name == piece.get("name") and (item or bool(rd.elite) == bool(piece.get("elite"))):
+                patch = self._detail_patch(piece, item, img)
+                if patch is not None and patch.shape == old.shape:
+                    diff = cv2.absdiff(old, patch)
+                    if diff.mean() <= 3 and (diff > 24).mean() < .03:
+                        self.check()
+                        if from_roster:
+                            _safe_print(f"  [局部复核] 刚核对过的原格未变，沿用「{rd.name}」")
+                            return rd
+                        self._verified_details[key] = cached
+                        _safe_print(f"  [局部复核] 原格未变，沿用已确认的「{rd.name}」")
+                        return rd
+        rd = inspect()
+        if self.local_review and self._trusted_title(rd, item):
+            patch = self._detail_patch(piece, item, img)
+            if patch is not None:
+                self._verified_details[key] = (patch, rd)
+        return rd
+
+    def _read(self, piece, *, item=False, discover=False, allow_roster=False):
         self.owner._check_auto_input("click_inspect_uncertain")
         img = self.current()
         if "cell" in piece:
@@ -153,12 +318,12 @@ class AlphaArkTurn:
                 int(getattr(r, "slot", -1)) == piece["slot"] and getattr(r, "occluded", False)
                 for r in getattr(self.owner, "_last_equip_readings", ())
             )
-            return self.owner._inspect_equip_slot_via_detail(
+            return self._inspect_once(piece, True, img, lambda: self.owner._inspect_equip_slot_via_detail(
                 self.context, self.controller, self.actor, piece["slot"],
                 before_image=img, shop_expanded=True,
                 label=f"AlphaArk 复核 {piece.get('name', '')}",
                 occluded=occluded_slot,
-            )
+            ), allow_roster=allow_roster)
         pk_row = self._packet_operator_at(piece)
         if pk_row is not None:
             eq_names = list(pk_row.get("equips") or [])
@@ -176,11 +341,12 @@ class AlphaArkTurn:
                 )
             self.check()
             return rd_pk
-        return self.owner.inspect_point_via_detail(
+        return self._inspect_once(piece, False, img, lambda: self.owner.inspect_point_via_detail(
             self.context, self.controller, self.actor, self._point(piece, item=False),
             expected_kind="operator", before_image=img,
             shop_expanded=True, label=f"AlphaArk 复核 {piece.get('name', '')}",
-        )
+            retry_blank_operator=True, retry_operator_level=True,
+        ), allow_roster=allow_roster)
 
     def _same_name_elite_context(self, op_name: str) -> tuple[int, bool]:
         """统计当前账本中同名干员的副本总数及是否存在精锐副本（供同名防误卖与等级复核使用）。"""
@@ -215,10 +381,14 @@ class AlphaArkTurn:
             o._occluded_equip_probe_slots.add(slot)
 
     def _confirm(self, piece, *, item=False, sale=False):
-        rd = self._read(piece, item=item)
+        if not sale and getattr(self, "_roster_details", None):
+            rd = self._read(piece, item=item, allow_roster=True)
+        else:
+            rd = self._read(piece, item=item)
         same_copies, same_has_elite = (0, False) if item else self._same_name_elite_context(piece["name"])
         if (not item and rd is not None and rd.kind == "operator" and rd.name == piece["name"]
                 and rd.panel_opened is not False and rd.confidence >= 0.80 and rd.elite is None
+                and not getattr(rd, "panel_rechecked", False)
                 and (sale or piece.get("elite") or same_copies >= 2)):
             if hasattr(self.actor, "_sleep"):
                 self.actor._sleep(120)
@@ -247,11 +417,12 @@ class AlphaArkTurn:
                 self._forget_item_identity(piece["slot"])
             if rd is not None and (elite_mismatch or sale_elite_unconfirmed):
                 lv_obs = getattr(rd, "level", None)
-                raise AlphaArkError(
+                raise _IdentityReview(
                     f"「{piece['name']}」的身份、精英状态与原格不一致，未执行"
-                    f"（期望精锐={bool(piece.get('elite', False))}, 实读精锐={rd.elite}, 等级={lv_obs}）"
+                    f"（期望精锐={bool(piece.get('elite', False))}, 实读精锐={rd.elite}, 等级={lv_obs}）",
+                    piece, item, rd,
                 )
-            raise AlphaArkError(f"「{piece['name']}」的身份、精英状态与原格不一致，未执行")
+            raise _IdentityReview(f"「{piece['name']}」的身份、精英状态与原格不一致，未执行", piece, item, rd)
         if not item:
             cell = tuple(piece["cell"]) if "cell" in piece else None
             bench_slot = piece.get("slot") if cell is None else None
@@ -260,7 +431,7 @@ class AlphaArkTurn:
                 synced = self.owner._sync_detail_reading_equips(
                     rd, cell=cell, bench_slot=bench_slot, brain=self.brain,
                 )
-            max_eq = 6 if piece["name"] == "暴躁铁皮" else 2
+            max_eq = equip_capacity(piece.get("canonical_name", piece["name"]))
             obs_count = max(len(synced), len(getattr(rd, "equips", None) or ()))
             if obs_count >= max_eq and piece.get("uid") is not None:
                 self._full_equip_targets.add(piece["uid"])
@@ -368,11 +539,21 @@ class AlphaArkTurn:
                                                self.brain, self.st, self.k, self.locked, self.same_rest)
         return self.deployment
 
-    def _resolve_unread(self, seat):
+    def _patch_unchanged(self, old, current) -> bool:
+        if old is None and current is None:
+            return True
+        if old is None or current is None or old.shape != current.shape:
+            return False
+        import cv2
+        diff = cv2.absdiff(old, current)
+        return bool(diff.mean() <= 3 and (diff > 24).mean() < .03)
+
+    def _resolve_unread(self, seat, img=None):
         """Read an unknown card once. A summon or unreadable card still blocks its slot."""
         if self.st.in_promo_pick or not self.owner.read_manual_control().get("click_inspect_uncertain", True):
             return False
         o = self.owner
+        bench_names = dict(o.live_bench_slots)
         for item, area, lock in ((False, "unknown_bench", "bench"), (True, "unknown_bag", "equip_bag")):
             if lock in self.locked:
                 continue
@@ -380,6 +561,28 @@ class AlphaArkTurn:
                 key = (area, slot)
                 if key in self._unreadable or (not item and slot in o.live_bench_summon_slots):
                     continue
+                if not item:
+                    bname = bench_names.get(slot)
+                    bmeta = o.live_bench_meta.get(slot) or {}
+                    is_known_unsupported = bool(
+                        bname
+                        and bmeta.get("uncertain") is False
+                        and bmeta.get("name") == bname
+                        and self.brain.operator_name(bname, bmeta) not in self.brain.ops
+                        and getattr(self.brain, "_is_unsupported_operator", lambda _n: False)(bname)
+                    )
+                    if is_known_unsupported:
+                        cur_patch = self._detail_patch({"slot": slot}, False, img) if img is not None else None
+                        cached_unsup = self._unsupported_bench_patches.get(slot)
+                        if cached_unsup is None:
+                            self._unsupported_bench_patches[slot] = (bname, cur_patch)
+                            continue
+                        old_name, old_patch = cached_unsup
+                        if old_name == bname and self._patch_unchanged(old_patch, cur_patch):
+                            continue
+                        self._unsupported_bench_patches.pop(slot, None)
+                    else:
+                        self._unsupported_bench_patches.pop(slot, None)
                 slot_occluded = bool(
                     item
                     and any(
@@ -415,11 +618,38 @@ class AlphaArkTurn:
                 elif item and slot_occluded and rd is not None and rd.kind == "operator":
                     if hasattr(o, "_occluded_equip_probe_slots"):
                         o._occluded_equip_probe_slots.discard(slot)
-                elif not item and rd and rd.kind == "operator" and rd.name in self.brain.ops:
-                    o.live_bench_slots = [(s, n) for s, n in o.live_bench_slots if s != slot] + [(slot, rd.name)]
-                    o.live_bench_meta[slot] = dict(name=rd.name, elite=bool(rd.elite), equips=list(rd.equips or ()),
-                                                  source="detail_panel", inspect_status="confirmed",
-                                                  confidence=rd.confidence, uncertain=False)
+                elif (not item and rd and rd.kind == "operator" and rd.name
+                      and rd.confidence >= 0.80 and rd.panel_opened is not False):
+                    canonical = self.brain.operator_name(rd.name)
+                    if canonical in self.brain.ops:
+                        o.live_bench_slots = [(s, n) for s, n in o.live_bench_slots if s != slot] + [(slot, rd.name)]
+                        elite_known = rd.elite in (0, 1)
+                        meta = dict(
+                            name=rd.name,
+                            elite=bool(rd.elite == 1) if elite_known else False,
+                            equips=list(rd.equips or ()),
+                            source="detail_panel",
+                            inspect_status="confirmed" if elite_known else "level_unconfirmed",
+                            confidence=rd.confidence,
+                            uncertain=False,
+                        )
+                        if canonical != rd.name:
+                            meta.update(is_stand_in=True, canonical_name=canonical)
+                        o.live_bench_meta[slot] = meta
+                        self._unsupported_bench_patches.pop(slot, None)
+                    elif getattr(self.brain, "_is_unsupported_operator", lambda _n: False)(rd.name):
+                        o.live_bench_slots = [(s, n) for s, n in o.live_bench_slots if s != slot] + [(slot, rd.name)]
+                        o.live_bench_meta[slot] = dict(
+                            name=rd.name,
+                            elite=bool(rd.elite == 1) if rd.elite in (0, 1) else False,
+                            equips=list(rd.equips or ()),
+                            source="detail_panel",
+                            inspect_status="confirmed",
+                            confidence=rd.confidence,
+                            uncertain=False,
+                        )
+                        cur_patch = self._detail_patch({"slot": slot}, False, img) if img is not None else None
+                        self._unsupported_bench_patches[slot] = (rd.name, cur_patch)
                 elif not item and rd and rd.name and o.vision.get_summon_meta(rd.name):
                     o._record_bench_summon(slot, rd.name)
                 # Closing details may move the camera. Never act on the old frame.
@@ -442,6 +672,10 @@ class AlphaArkTurn:
         self.owner._alpha_pending_shop = (
             self.owner._state_round_token(self.st), self._pending_refresh, self._pending_freeze,
         )
+        if self._pending_refresh is not None and getattr(self.owner, "_packet_recovery_guard", None) is not None:
+            bridge = getattr(self.owner, "_packet_bridge", None)
+            if bridge is not None and hasattr(bridge, "begin_ocr_refresh"):
+                bridge.begin_ocr_refresh(self.st, self.owner._alpha_pending_shop)
 
     def _shop_receipt_error(self, st, *, packet_mode):
         if self._pending_freeze:
@@ -602,6 +836,112 @@ class AlphaArkTurn:
         self._unreadable.clear()
         self._resolved.clear()
         self.deployment = None
+        self.clear_review_memory()
+
+    def clear_review_memory(self):
+        self._roster_details.clear()
+        self._verified_details.clear()
+        self._reviewed_slots.clear()
+        self._unverified.clear()
+        self._unsupported_bench_patches.clear()
+
+    @staticmethod
+    def _identity_signature(piece):
+        return piece.get("name"), bool(piece.get("elite"))
+
+    def _try_reposition(self, seat):
+        """A failed identity check holds its cell, not unrelated confirmed operators."""
+        if "board" in self.locked or seat.unknown_board:
+            return False
+        held = {uid for uid, signature in self._unverified.items()
+                if uid in seat.pieces and "cell" in seat.pieces[uid]
+                and self._identity_signature(seat.pieces[uid]) == signature}
+        if not held:
+            self._reposition(seat)
+            return True
+        o = self.owner
+        movable = set()
+        for row in seat.state["board"]:
+            cell = tuple(row["cell"])
+            meta = o.board_unit_meta.get(cell) or {}
+            if (row["uid"] not in held and cell in o.occupied_board_cells
+                    and cell not in o.summon_board_cells and cell not in o._turn_risk_cells
+                    and not (o._pending_board_verify.get(cell) or {}).get("high_risk")
+                    and o.board_unit_records.get(cell) == meta.get("name") == seat.identity(row["uid"])["name"]
+                    and meta.get("elite") is bool(row["elite"]) and meta.get("uncertain") is False
+                    and meta.get("inspect_status") == "confirmed"):
+                movable.add(row["uid"])
+        held_cells = sorted(tuple(seat.identity(uid)["cell"]) for uid in held)
+        _safe_print(f"  [局部摆位] 保留未核实格 {held_cells}，{len(movable)} 名已确认干员可直达空位")
+        if not movable:
+            return False
+        self._reposition(seat, direct_only=movable)
+        return True
+
+    def _review_identity(self, exc):
+        """Patch only a proven slot, then rank again. No pre-check failure authorizes the old drag."""
+        o, brain, rd, p, item = self.owner, self.brain, exc.reading, exc.piece, exc.item
+        cell = tuple(p["cell"]) if "cell" in p else None
+        slot = p.get("slot")
+        area = "equip_bag" if item else "board" if cell is not None else "bench"
+        uid = p.get("uid")
+        if (not self.local_review or uid is None or self.st.in_promo_pick
+                or not self.st.is_rest_phase or self.st.is_battle or self.st.is_ready
+                or area in self.locked or area in o._override_locked_fields
+                or not o.read_manual_control().get("click_inspect_uncertain", True)):
+            return False
+        self.check()
+        if cell is not None:
+            if cell in o.summon_board_cells or o.board_unit_records.get(cell) != p["name"]:
+                return False
+        elif not item and (slot in o.live_bench_summon_slots or dict(o.live_bench_slots).get(slot) != p["name"]):
+            return False
+        label = f"装备 #{slot}" if item else f"场上 {cell}" if cell is not None else f"整备 #{slot}"
+        display = getattr(rd, "name", None)
+        model_name = display if item else brain.operator_name(display, p if p["name"] == display else None)
+        trusted = (uid not in self._reviewed_slots and self._trusted_title(rd, item)
+                   and model_name in (brain.gear if item else brain.ops)
+                   and (item or (model_name in brain.env.catalog.operators
+                                 and all(eq in brain.gear for eq in rd.equips or ()))))
+        if not trusted:
+            if not o._is_force_continue():
+                return False
+            # A title in the skill description, a missing LV, or a second
+            # contradiction is not evidence that the unit has been replaced.
+            self._unverified[uid] = self._identity_signature(p)
+            if item:
+                self._unreadable.add(("unknown_bag", slot))
+            _safe_print(f"  [局部复核] {label}「{p['name']}」身份未核实，跳过涉及此格的操作，改选下一候选")
+            return True
+        self._reviewed_slots.add(uid)
+        if item:
+            o._inspected_equip_cache[slot] = rd
+            o._equip_inspect_status[slot] = "confirmed"
+            o._occluded_equip_probe_slots.discard(slot)
+            if any(x.slot == slot and x.occluded for x in o._last_equip_readings):
+                o._confirmed_occluded_equip_slots.add(slot)
+        else:
+            # An actual replacement must not inherit the previous unit's items.
+            same = p["name"] == rd.name
+            if cell is not None:
+                o.board_unit_records[cell] = rd.name
+                o._set_board_unit_meta(cell, rd.name, elite=bool(rd.elite),
+                                       equips=None if same else [], equip_items=None if same else [],
+                                       source="detail_panel", inspect_status="confirmed",
+                                       confidence=rd.confidence, uncertain=False)
+            else:
+                o.live_bench_slots = [(i, rd.name if i == slot else n) for i, n in o.live_bench_slots]
+                meta = dict(o.live_bench_meta.get(slot, {})) if same else {}
+                meta.update(name=rd.name, elite=bool(rd.elite), source="detail_panel",
+                            inspect_status="confirmed", confidence=rd.confidence, uncertain=False)
+                o.live_bench_meta[slot] = meta
+            o._sync_detail_reading_equips(rd, cell=cell, bench_slot=slot, brain=brain)
+            self._full_equip_targets.discard(uid)
+            self._rejected_equips = {pair for pair in self._rejected_equips if pair[1] != uid}
+        level = "" if item else (" · 精锐" if rd.elite else " · 初始")
+        _safe_print(f"  [局部复核] {label}「{p['name']}」→「{rd.name}」{level}，已更新记忆，重新决策")
+        self._snapshot("AlphaArk · 局部复核完成")
+        return True
 
     def _promo_frame(self):
         """晋升腾位只认同一回合、同一批免费牌和实际满员的整备区。"""
@@ -610,7 +950,7 @@ class AlphaArkTurn:
         o._check_recovery_input()
         o._check_auto_input("click_inspect_uncertain")
         img = self.frame()
-        fresh = o.vision.read_state(self.context, img, read_shop=True, k=self.k)
+        fresh = o.vision.read_state(self.context, img, read_shop=True, k=self.k, read_covenants=False)
         if (not fresh.is_rest_phase or fresh.is_ready or fresh.is_battle or not fresh.in_promo_pick
                 or not fresh.hand_full or fresh.money is None or fresh.money != st.money
                 or o._state_round_token(fresh) != o._state_round_token(st)
@@ -624,7 +964,37 @@ class AlphaArkTurn:
             raise _UnconfirmedShopAction("晋升牌面、回合或整备区已变化，未卖牌")
         return img
 
-    def _free_promo_slot(self, seat, blocked):
+    def _promo_store(self, attr: str):
+        o = self.owner
+        want_dict = attr.endswith("unverified")
+        store = getattr(o, attr, None)
+        if not isinstance(store, dict if want_dict else set):
+            store = {} if want_dict else set()
+            setattr(o, attr, store)
+        return store
+
+    def _promo_unverified_blocked(self, rnd, sig, img):
+        """只屏蔽同一批晋升牌中视觉补丁未变的未核实槽位；牌面或槽位图像变化时自动解除重核。"""
+        unverified = self._promo_store("_alpha_promo_unverified")
+        reviewed = self._promo_store("_alpha_promo_reviewed")
+        for key in list(reviewed):
+            if key[:2] != (rnd, sig):
+                reviewed.discard(key)
+        blocked_uids = set()
+        for key, old_patch in list(unverified.items()):
+            k_rnd, k_sig, k_slot = key
+            if (k_rnd, k_sig) != (rnd, sig):
+                unverified.pop(key, None)
+                continue
+            if img is not None:
+                cur_patch = self._detail_patch({"slot": k_slot}, False, img)
+                if not self._patch_unchanged(old_patch, cur_patch):
+                    unverified.pop(key, None)
+                    continue
+            blocked_uids.add(("unverified", 100 + k_slot))
+        return blocked_uids
+
+    def _free_promo_slot(self, seat, blocked, img=None):
         o, st = self.owner, self.st
         rnd = o._state_round_token(st)
         if (rnd is None or o._alpha_offer_sale_round == rnd or not o._is_force_continue()
@@ -632,7 +1002,9 @@ class AlphaArkTurn:
             raise _UnconfirmedShopAction("晋升未确认可腾位，请手动处理，未重复出售")
         if not seat.state["bench"] or (not seat.state["board"] and st.remaining_deploy == 0):
             raise AlphaArkError("晋升满员，先核对当前场上和整备区名单")
-        plan = self.brain.promo_bench_sale(seat, st, locked=self.locked, blocked=blocked)
+        sig = self._shop_sig(st)
+        promo_blocked = set(blocked) | self._promo_unverified_blocked(rnd, sig, img)
+        plan = self.brain.promo_bench_sale(seat, st, locked=self.locked, blocked=promo_blocked)
         if plan is None:
             raise _UnconfirmedShopAction("晋升满员，没有可安全出售并换取免费卡的整备干员")
         piece, pick = plan
@@ -640,15 +1012,75 @@ class AlphaArkTurn:
         if (slot in o.live_bench_summon_slots or (slot, name) not in o.live_bench_slots
                 or o.live_bench_meta.get(slot, {}).get("uncertain")):
             raise _UnconfirmedShopAction("晋升腾位目标身份不可靠，未出售")
-        img = self._promo_frame()
+        before_img = self._promo_frame()
         rd = o.inspect_point_via_detail(
             self.context, self.controller, self.actor, self._point(piece),
-            expected_kind="operator", before_image=img, shop_expanded=True,
-            label=f"晋升腾位整备#{slot}",
+            expected_kind="operator", before_image=before_img, shop_expanded=True,
+            label=f"晋升腾位整备#{slot}", retry_blank_operator=True, retry_operator_level=True,
         )
         if (rd is None or rd.kind != "operator" or rd.name != name or rd.panel_opened is False
                 or rd.confidence < 0.80 or rd.elite is None or rd.elite or rd.equips):
-            raise AlphaArkError(f"晋升腾位整备#{slot}「{name}」身份、精锐或装备未确认，未出售")
+            reviewed = self._promo_store("_alpha_promo_reviewed")
+            unverified = self._promo_store("_alpha_promo_unverified")
+            key = (rnd, sig, slot)
+            display = getattr(rd, "name", None)
+            same = display == name
+            model_name = self.brain.operator_name(display, piece if same else None) if display else ""
+            trusted_update = (
+                key not in reviewed
+                and self._trusted_title(rd, False)
+                and model_name in getattr(self.brain, "ops", ())
+                and model_name in getattr(getattr(getattr(self.brain, "env", None), "catalog", None), "operators", ())
+                and all(eq in getattr(self.brain, "gear", ()) for eq in (rd.equips or ()))
+            )
+            if trusted_update:
+                reviewed.add(key)
+                unverified.pop(key, None)
+                o.live_bench_slots = [(i, rd.name if i == slot else n) for i, n in o.live_bench_slots]
+                meta = dict(o.live_bench_meta.get(slot, {})) if same else {}
+                meta.update(
+                    name=rd.name,
+                    elite=bool(rd.elite),
+                    source="detail_panel",
+                    inspect_status="confirmed",
+                    confidence=rd.confidence,
+                    uncertain=False,
+                )
+                if not same:
+                    meta["equips"] = []
+                    meta["equip_items"] = []
+                    if model_name and model_name != rd.name:
+                        meta.update(is_stand_in=True, canonical_name=model_name)
+                o.live_bench_meta[slot] = meta
+                if hasattr(o, "_sync_detail_reading_equips"):
+                    o._sync_detail_reading_equips(rd, cell=None, bench_slot=slot, brain=self.brain)
+                level_txt = " · 精锐" if rd.elite else " · 初始"
+                eq_txt = f" · 装备={list(rd.equips)}" if rd.equips else ""
+                _safe_print(
+                    f"  [晋升局部复核] 整备 #{slot}「{name}」→「{rd.name}」{level_txt}{eq_txt}，已更新记忆，重新决策"
+                )
+                raise _PromoSlotReview(
+                    f"晋升腾位整备#{slot}「{name}」已按详情更新为「{rd.name}」，未出售，重新决策",
+                    updated=True,
+                )
+            unverified[key] = self._detail_patch(piece, False, before_img)
+            self._unverified[piece["uid"]] = self._identity_signature(piece)
+            _safe_print(
+                f"  [晋升局部复核] 整备 #{slot}「{name}」身份、精锐或装备未核实，本批晋升跳过该槽，未出售"
+            )
+            # A visible but contradictory panel cannot authorize editing the
+            # ledger, or a sale. Keep the slot blocked across recovery turns.
+            if rd is not None and rd.panel_opened is True and rd.name:
+                raise _UnconfirmedShopAction(
+                    f"晋升腾位整备#{slot}「{name}」详情矛盾，已跳过本槽，未出售"
+                )
+            raise _PromoSlotReview(
+                f"晋升腾位整备#{slot}「{name}」身份、精锐或装备未确认，未出售",
+                updated=False,
+            )
+        # Closing details animates the free price tags back into their slots.
+        # Take a fresh frame after the animation, keeping all pre-sale checks.
+        self.actor._sleep(240)
         self._promo_frame()
         self.check()
         o._check_recovery_input()
@@ -676,14 +1108,36 @@ class AlphaArkTurn:
                 o._rebuild_unit_equipped_items(name)
                 self.brain.record("sell", uid=piece["uid"], dest=None)
                 self._unreadable.clear()
+                self._promo_store("_alpha_promo_unverified").clear()
+                self._promo_store("_alpha_promo_reviewed").clear()
                 self.actions.append(f"晋升腾位 · 卖出整备 #{slot}「{name}」")
                 _safe_print(f"  [晋升腾位确认] 整备#{slot} 已空，余额 {st.money} → {balance}，重新读取晋升牌")
-                return Step(money=balance)
+                return Step(money=balance, promo_sale=(slot, name, st.money, balance))
             last_balance = balance
         # _alpha_offer_sale_round 已锁住这次腾位。交给回合恢复流程，禁止重卖。
         raise _UnconfirmedShopAction(f"晋升腾位整备#{slot} 出售结果不明，未重试")
 
     def step(self, actor, st, img, locked, blocked, map_id, same_rest, *, preview=False):
+        token = (st.round_num, st.is_question_round)
+        if self._review_round != token:
+            self.clear_review_memory()
+            self._review_round = token
+        try:
+            return self._step(actor, st, img, locked, blocked, map_id, same_rest, preview=preview)
+        except _PromoSlotReview as exc:
+            if preview:
+                raise
+            if exc.updated:
+                self._snapshot("AlphaArk · 晋升局部复核完成")
+            return Step()
+        except _IdentityReview as exc:
+            if preview or not self._review_identity(exc):
+                raise
+            return Step()
+        finally:
+            self._roster_details.clear()
+
+    def _step(self, actor, st, img, locked, blocked, map_id, same_rest, *, preview=False):
         self.actor, self.st, self.locked = actor, st, set(locked)
         self.deployment, self.same_rest = None, same_rest
         self.st = self._verify_previous(st)
@@ -710,14 +1164,18 @@ class AlphaArkTurn:
         except Exception:
             pass
         # 满员时查不出名字的槽也不能当作空位。以真实画面核对，不能靠满员横幅猜十个槽。
-        full_offer = bool(not preview and st.in_promo_pick and st.hand_full and "bench" not in locked)
+        # 促销券领取的是装备，与整备区是否满员无关。
+        gear_offer = bool(st.in_promo_pick and st.shop_cards
+                          and all(c.kind == "equipment" for c in st.shop_cards.values()))
+        full_offer = bool(not preview and st.in_promo_pick and not gear_offer
+                          and st.hand_full and "bench" not in locked)
         if full_offer:
             visible = set(o.vision.detect_occupied_bench_slots(img, k=self.k))
             if visible != set(range(10)):
                 raise AlphaArkError("免费晋升满员与整备区识别不一致，重新核对")
             o._last_detected_bench_occ = sorted(visible)
         seat = brain.observe(o, st, locked, map_id=map_id)
-        if not preview and self._resolve_unread(seat):
+        if not preview and self._resolve_unread(seat, img=img):
             return Step()
         if not preview and not st.in_promo_pick and "money" in locked:
             raise AlphaArkError("余额被手动锁定，无法核对连续交易，请先解除")
@@ -747,8 +1205,9 @@ class AlphaArkTurn:
         if full_uids:
             for bag_eq in seat.state["bag"]:
                 eq_info = seat.identity(bag_eq["uid"])
-                if eq_info["name"] not in TARGET_ITEMS and not o.vision.consumed_on_equip(
-                    eq_info["name"], eq_info.get("elite", False)
+                name = eq_info["name"]
+                if name in NEEDS_FREE_SLOT_ON_USE or (
+                    name not in TARGET_ITEMS and not o.vision.consumed_on_equip(name, eq_info.get("elite", False))
                 ):
                     for full_uid in full_uids:
                         effective_rejected.add((eq_info["slot"], full_uid))
@@ -763,14 +1222,32 @@ class AlphaArkTurn:
         held_round = getattr(o, "_alpha_skip_refresh_round", None)
         skip_refresh = held_round is not None and o._state_round_token(st) in (None, held_round)
         decision_blocked = set(blocked) | {ACT_REFRESH} if skip_refresh else blocked
+        if self._unverified:
+            for uid, sig in list(self._unverified.items()):
+                if uid not in seat.pieces or self._identity_signature(seat.pieces[uid]) != sig:
+                    self._unverified.pop(uid)
+            decision_blocked = set(decision_blocked) | {("unverified", uid) for uid in self._unverified}
+        # A locked bench forbids a second sale, but does not make a confirmed free pick unsafe.
+        offer_bridge = None
+        decision_locks = locked
+        guard = getattr(o, "_packet_recovery_guard", None)
+        if (not preview and st.in_promo_pick and not gear_offer and self.locked == {"bench"} and callable(guard)
+                and not o._override_locked_fields and not getattr(brain, "_override_locked_fields", None)
+                and getattr(o, "_packet_bridge", None) is not None):
+            offer_bridge = o._packet_bridge
+            occupied = set(o.vision.detect_occupied_bench_slots(img, k=self.k))
+            if not guard() or offer_bridge.review_sale_offer(st, occupied) is not True:
+                raise _UnconfirmedShopAction("卖牌后免费晋升未通过核对或已处理，不重复点击")
+            # Keep the original locks for observation, purchase, verification and later steps.
+            decision_locks = self.locked - {"bench"}
         try:
-            choice = brain.decide(seat, st, locked=locked, blocked=decision_blocked,
+            choice = brain.decide(seat, st, locked=decision_locks, blocked=decision_blocked,
                                   auto_equip=o.read_manual_control()["auto_equip"],
                                   rejected_equips=effective_rejected)
         except AlphaArkOfferFull:
             if not full_offer or not o._is_force_continue():
                 raise
-            return self._free_promo_slot(seat, decision_blocked)
+            return self._free_promo_slot(seat, decision_blocked, img=img)
         except AlphaArkPriceMismatch as exc:
             if preview:
                 raise
@@ -798,18 +1275,26 @@ class AlphaArkTurn:
 
         self._snapshot("AlphaArk · " + choice.label)
         self.check()
+        if offer_bridge is not None:
+            if (choice.kind != "offer" or choice.slot not in st.shop_cards or choice.raw.get("price", 0) != 0
+                    or o._override_locked_fields or getattr(brain, "_override_locked_fields", None)
+                    or not guard() or offer_bridge.review_sale_offer(st, occupied, claim=True) is not True):
+                raise _UnconfirmedShopAction("卖牌复核期间仅允许已核实的免费晋升，不执行其他操作")
+            _safe_print("  [抓包复核] 免费三选一、余额和整备空位一致，仅领取一次，保留卖牌保护")
         if choice.kind == "end":
             if seat.unknown_board:
                 raise AlphaArkError("有身份未确认的棋盘格，请核对后就绪")
             if not seat.state["board"]:
                 raise AlphaArkError("没有确认已上场的干员，已阻止空场就绪")
-            if "board" not in self.locked:
-                self._reposition(seat)
+            self._try_reposition(seat)
             self.actions.append(choice.label)
             self.ended = True
             self._snapshot("AlphaArk · 等待就绪")
             return Step()
         if choice.kind in ("buy", "offer"):
+            # A purchase can fuse three units, release gear, or refill the bag.
+            self._verified_details.clear()
+            self._reviewed_slots.clear()
             return self._purchase(choice, img, blocked)
         step = Step()
         if choice.kind == "refresh":
@@ -852,6 +1337,10 @@ class AlphaArkTurn:
             brain.record("link", uid=choice.raw["source"], dest=choice.raw["target"])
         else:
             raise AlphaArkError(f"未识别的操作 {choice.kind}")
+        if choice.kind in ("equip", "field", "sell", "bench"):
+            # A drag may replace another unit even when the source refills immediately.
+            self._verified_details.clear()
+            self._reviewed_slots.clear()
         self.actions.append(choice.label)
         self._snapshot("AlphaArk 已执行 · " + choice.label)
         return step
@@ -880,9 +1369,10 @@ class AlphaArkTurn:
         if seat.unknown_board or not seat.state["board"]:
             return False
         self.check()
-        if not skip_reposition and "board" not in self.locked:
-            self._reposition(seat)
+        skip_reposition = skip_reposition or not self._try_reposition(seat)
         label = "联机限时收口（跳过重排直接就绪）" if skip_reposition else "联机限时收口（规划站位后就绪）"
+        if self.reposition_cut_short:
+            label = "联机限时收口（保留已确认站位）"
         self.actions.append(label)
         self.ended = True
         self._snapshot("AlphaArk · 联机限时收口")
@@ -923,6 +1413,8 @@ class AlphaArkTurn:
         self.actions.append(choice.label)
         if st.in_promo_pick:
             o._alpha_offer_sale_round = None
+            self._promo_store("_alpha_promo_unverified").clear()
+            self._promo_store("_alpha_promo_reviewed").clear()
             self._last_offer = self._shop_sig(st)
         self._snapshot("AlphaArk 成交 · " + choice.label)
         return Step(bought_operator=purchase.operator, money=st.money-price if receipt.debit else None)
@@ -949,6 +1441,8 @@ class AlphaArkTurn:
         o._set_board_unit_meta(cell, p["name"], elite=p["elite"], facing=face,
                                equips=[x["name"] for x in p["items"]], equip_items=p["items"],
                                source="alphaark", uncertain=False, confidence=1.0)
+        if p.get("is_stand_in"):
+            o.board_unit_meta[cell].update(is_stand_in=True, canonical_name=p["canonical_name"])
         o._mark_board_cell_operated(
             cell, p["name"], op_kind="alphaark", round_num=self.st.round_num,
             high_risk=high_risk, risk_reason=risk_reason,
@@ -1166,7 +1660,7 @@ class AlphaArkTurn:
                       and balance is not None and balance > self.st.money)
                 # Ethan can immediately replace himself. Verify the credit and the
                 # replacement separately. Never sell twice just because the slot is full.
-                if p["name"] == "伊桑" and balance is not None and balance > self.st.money:
+                if p.get("canonical_name", p["name"]) == "伊桑" and balance is not None and balance > self.st.money:
                     ok |= expected <= after_eff and len(after_eff - expected) == 1
                 if not ok:
                     last_fail_reason = f"sale_post_mismatch(money={self.st.money}->{balance},hand={sorted(hand)}->{sorted(after_eff)})"
@@ -1258,6 +1752,8 @@ class AlphaArkTurn:
             o.live_bench_slots = [(s, n) for s, n in o.live_bench_slots if s != dest] + [(dest, p["name"])]
             o.live_bench_meta[dest] = dict(name=p["name"], elite=p["elite"], equips=[i["name"] for i in p["items"]],
                                            equip_items=p["items"], source="alphaark", uncertain=False, confidence=1.0)
+            if p.get("is_stand_in"):
+                o.live_bench_meta[dest].update(is_stand_in=True, canonical_name=p["canonical_name"])
         o._rebuild_unit_equipped_items(p["name"])
         self.brain.record("sell" if sale else "bench", uid=p["uid"], dest=100 + dest if dest is not None else None)
         self._unreadable.clear()
@@ -1285,13 +1781,14 @@ class AlphaArkTurn:
         rd_tgt = self._confirm(tgt)
         tgt_cell = tuple(tgt["cell"]) if "cell" in tgt else None
         confirmed_full_cells = getattr(o, "_confirmed_full_equip_cells", None) or ()
-        if not consumable and (
+        needs_space = not consumable or name in NEEDS_FREE_SLOT_ON_USE
+        if needs_space and (
             tgt["uid"] in self._full_equip_targets
             or (tgt_cell is not None and tgt_cell in confirmed_full_cells)
         ):
             self._full_equip_targets.add(tgt["uid"])
             self._rejected_equips.add((slot, tgt["uid"]))
-            max_eq = 6 if tgt["name"] == "暴躁铁皮" else 2
+            max_eq = equip_capacity(tgt.get("canonical_name", tgt["name"]))
             eqs_now = list(getattr(rd_tgt, "equips", None) or ())
             _safe_print(
                 f"  [穿装预拦] 查名确认「{tgt['name']}」已穿戴 {eqs_now or f'满{max_eq}件'}，"
@@ -1341,7 +1838,7 @@ class AlphaArkTurn:
             )
             if still_same:
                 self._rejected_equips.add((slot, tgt["uid"]))
-                if not consumable and getattr(o, "_last_equip_replace_dismissed", False):
+                if getattr(o, "_last_equip_replace_dismissed", False):
                     self._full_equip_targets.add(tgt["uid"])
                     if cell is not None and hasattr(o, "_confirmed_full_equip_cells"):
                         confirmed_full = getattr(o, "_confirmed_full_equip_cells", None)
@@ -1349,7 +1846,7 @@ class AlphaArkTurn:
                             confirmed_full.add(cell)
                     _safe_print(
                         f"  [穿装拒收] 装备 #{slot}「{name}」拖向满装干员「{tgt['name']}」弹出替换确认，"
-                        f"本回合屏蔽该满装目标的所有永久装备并交由模型选下一候选"
+                        f"本回合跳过该目标需要空位的装备，交由模型选下一候选"
                     )
                 else:
                     _safe_print(
@@ -1503,8 +2000,26 @@ class AlphaArkTurn:
             pass
         return verified_board_cells
 
-    def _reposition(self, seat):
+    def _out_of_reposition_time(self) -> bool:
+        # Reuse the original personal rest deadline. Layout scoring and the
+        # previous verified drag may themselves have used up the spare time.
+        prep = self.coop_prep
+        if prep is None or not prep.known_start:
+            return False
+        budget = prep.status(time.monotonic(), is_alphaark=True)
+        if not budget["skip_reposition"]:
+            return False
+        self.reposition_cut_short = True
+        _safe_print(
+            f"  [联机限时收口] R{prep.round_num} 余约 {budget['remaining_sec']:.1f}s，"
+            "保留已确认的站位，不再开始下一次换位"
+        )
+        return True
+
+    def _reposition(self, seat, *, direct_only=None):
         """Follow the original layout. A vacant legal buffer can break a cycle or turn a unit."""
+        if self._out_of_reposition_time():
+            return
         if isinstance(seat, Seat):
             seat.layout_control.turn_started = self.turn_started_mono
         layout = self.brain.layout(seat)
@@ -1533,6 +2048,13 @@ class AlphaArkTurn:
         pos = {uid: tuple(seat.identity(uid)["cell"]) for uid in targets}
         pending = {uid for uid, (cell, face) in targets.items()
                    if pos[uid] != cell or seat.identity(uid)["dir"] != face}
+        if direct_only is not None:
+            # Use only model destinations that were already vacant. Never use a
+            # swap, a buffer, an in-place turn or an unverified cell as a shortcut.
+            occupied = (set(pos.values()) | self.owner.occupied_board_cells
+                        | set(self.owner.board_unit_records) | set(self.owner.summon_board_cells))
+            pending = {uid for uid in pending & direct_only if targets[uid][0] not in occupied}
+            _safe_print(f"  [局部摆位] 模型方案中有 {len(pending)} 个可独立执行的空位目标")
         if not pending:
             return
         # 第一手也可能因遮挡被拦截，在触控前就保存本次模型计划。
@@ -1546,12 +2068,23 @@ class AlphaArkTurn:
         def _can_stand(u, cell):
             if not has_map:
                 return cell == targets[u][0]
-            return bool(o._operator_tile_allowed(self.brain, seat.identity(u)["name"], cell))
+            unit = seat.identity(u)
+            return bool(o._operator_tile_allowed(self.brain, unit.get("canonical_name", unit["name"]), cell))
 
         buffered = set()
         while pending:
             self.check()
+            if self._out_of_reposition_time():
+                break
             occupied_extra = set(o.occupied_board_cells) | set(o.summon_board_cells)
+            visual_blocks = dep.visual_blocks()
+            if direct_only is not None:
+                occupied_extra.update(o.board_unit_records)
+                occupied_extra.update(visual_blocks)
+                pending = {uid for uid in pending if targets[uid][0] not in occupied_extra}
+                if not pending:
+                    _safe_print("  [局部摆位] 模型剩余落点仍有遮挡，保留原位")
+                    break
             step = select_next_board_reposition_move(
                 pos,
                 targets,
@@ -1561,7 +2094,7 @@ class AlphaArkTurn:
                 legal,
                 _can_stand,
                 cur_dirs=cur_dirs,
-                visual_blocks=dep.visual_blocks(),
+                visual_blocks=visual_blocks,
                 allow_in_place_turn=False,
             )
             if step is None:
@@ -1571,6 +2104,10 @@ class AlphaArkTurn:
                 _safe_print(f"  [AlphaArk] {note}")
                 break
             uid, dest, direction = step.unit_key, step.dest_cell, step.dest_dir
+            if direct_only is not None and (
+                    uid not in pending or uid not in direct_only or not step.is_final or step.is_buffer
+                    or dest != targets[uid][0] or dest in occupied_extra or dest in pos.values()):
+                break
             if step.is_final:
                 pending.discard(uid)
                 buffered.discard(uid)
@@ -1584,6 +2121,8 @@ class AlphaArkTurn:
                 if dep.move_blocked:
                     raise AlphaArkError(f"「{p['name']}」{source} → {dest} 换位前检查未通过，未拖动。{dep.move_blocked}")
                 raise AlphaArkError(f"换位后未确认「{p['name']}」{source} → {dest} 落点，未重试")
+            if direct_only is not None and landed != dest:
+                raise AlphaArkError("局部摆位实落格与目标不同，保留原记忆等待核对")
             confirmed_full = getattr(o, "_confirmed_full_equip_cells", None)
             board_uid_fn = getattr(self.brain, "board_uid", AlphaArkBrain.board_uid)
             src_uid = board_uid_fn(source)

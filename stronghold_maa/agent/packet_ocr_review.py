@@ -51,10 +51,28 @@ def _expected_equipment_gain(r: PendingReceipt, s: PacketMatchState, changed: se
                 and not item.get("elite"))
 
 
+def _update_viewport_preserving_layout(geo: Any, image: Any) -> None:
+    """在详情栏或朝向遮罩帧刷新视口时保护已校准的首领战镜像/右移状态。"""
+    prev_mirrored = getattr(geo, "_mirrored_board_frame", None)
+    prev_shifted = getattr(geo, "_shifted_hand_frame", None)
+    prev_goal = getattr(geo, "_right_goal_frame", None)
+    has_real_layout = (
+        isinstance(prev_mirrored, (tuple, type(None)))
+        and isinstance(prev_shifted, (tuple, type(None)))
+        and hasattr(geo, "set_board_layout")
+    )
+    geo.update_viewport_from_image(image)
+    if has_real_layout:
+        geo._mirrored_board_frame = prev_mirrored
+        geo._shifted_hand_frame = prev_shifted
+        geo._right_goal_frame = prev_goal if isinstance(prev_goal, (tuple, type(None))) else None
+
+
 def movement_snapshot_current(r: PendingReceipt, s: PacketMatchState) -> bool:
     """A drag with two distinct endpoints and no change to the packet inventory."""
     if (r.kind not in ("layout", "bench") or not r.name or not r.round or r.money is None
             or not s.roster_known or not s.is_rest_phase or r.promo or not r.can_retry(s)
+            or (r.bench_entity_ids and r.bench_entity_ids != s.bench_entity_ids)
             or r.shop != s.shop_cards or r.bag != s.equip_bag or r.level != s.level
             or r.money != s.money or r.frozen != s.frozen or r.free != s.free_refreshes):
         return False
@@ -68,10 +86,10 @@ def movement_snapshot_current(r: PendingReceipt, s: PacketMatchState) -> bool:
             and dst not in s.summon_board_cells)
 
 
-def _occupied_endpoint(vis, img, k, src, dst):
+def _occupied_endpoint(vis, img, k, src, dst, *, boss_rest=False):
     """Require one occupied endpoint and one visible, empty endpoint in the same frame."""
     cells = {p for p in (src, dst) if isinstance(p, tuple)}
-    scan = vis.scan_board(img, cells)
+    scan = vis.scan_board(img, cells, boss_rest=True) if boss_rest else vis.scan_board(img, cells)
     if not cells or not cells.issubset(scan.patches) or cells.intersection(scan.overlaps):
         return None
     occupied = cells.intersection(scan.scores)
@@ -96,7 +114,7 @@ def movement_target(r: PendingReceipt, *, owner: Any, actor: Any) -> ReviewTarge
         return None
     src = r.origin if r.origin is not None else r.slot
     dst = r.slot if r.kind == "bench" else r.target
-    pos = _occupied_endpoint(vis, img, actor.k, src, dst)
+    pos = _occupied_endpoint(vis, img, actor.k, src, dst, boss_rest=r.boss_rest)
     if pos is None:
         return None
     return ReviewTarget(pos, r.name, r.money, completed=pos == dst, vacant=src if pos == dst else dst)
@@ -211,16 +229,184 @@ class ShopObservation:
     target: ReviewTarget | None = None
 
 
-def shop_snapshot_current(r: PendingReceipt, s: PacketMatchState) -> bool:
+def shop_snapshot_current(r: PendingReceipt, s: PacketMatchState, *, allow_offer: bool = False) -> bool:
     """Only a still-identical packet snapshot can use the missing-update fallback."""
     return bool(
         r.kind in {"buy", "refresh", "upgrade", "freeze"} and not r.rejected
-        and not r.interrupted(s) and r.round and not r.promo and not s.in_promo_pick
+        and not r.interrupted(s) and r.round and r.promo == s.in_promo_pick
+        and (not r.promo or (allow_offer and r.kind == "buy"))
         and s.is_rest_phase and s.roster_known and r.money is not None and r.level is not None
         and s.level == r.level and s.money == r.money and s.frozen == r.frozen and s.free_refreshes == r.free
         and s.shop_cards == r.shop and s.bench_units == r.bench and s.board_units == r.board
         and s.equip_bag == r.bag
     )
+
+
+def _split_wheel_bar(roi: Any) -> bool:
+    """首领朝向菱形的白边斜穿生命条时，核对同一行的暗、亮两段。"""
+    import numpy as np
+
+    if not isinstance(roi, np.ndarray) or roi.ndim != 3 or roi.shape[2] != 3:
+        return False
+    h, w = roi.shape[:2]
+    if h < 32 or w < 100:
+        return False
+    # 详情栏生命条从左边缘开始。检查原图的前 70%，避开最右侧的数值。
+    strip = roi[:, :round(.70 * w)].astype(np.int16)
+    b, g, r = (strip[:, :, i] for i in range(3))
+    blue = (b > 65) & (g > 40) & (b - g > 12) & (g - r > 16) & (b - r > 40)
+    white = (strip.min(axis=2) >= 190) & (strip.max(axis=2) - strip.min(axis=2) < 42)
+    # 白线不计入有效蓝色长度。只允许窄亮边和少量抗锯齿像素。
+    rows = ((blue.sum(axis=1) > .57 * w)
+            & ((blue & (b < 110)).sum(axis=1) > .06 * w)
+            & ((blue & (b > 120)).sum(axis=1) > .06 * w)
+            & (white.sum(axis=1) >= max(1, round(.004 * w))) & (white.sum(axis=1) < .04 * w)
+            & ((blue | white).mean(axis=1) >= .97))
+    hits = np.flatnonzero(rows)
+    return bool(2 <= len(hits) <= .12 * h and np.any(np.diff(hits) == 1))
+
+
+def pending_facing_marker(
+    r: PendingReceipt, *, owner: Any, actor: Any, context: Any, trace: PacketFastTrace,
+    prior: tuple[int, int] | None = None,
+) -> tuple[int, int] | None:
+    """Identify a pending direction wheel. Its red X is evidence, never the swipe target."""
+    if context is None or r.kind != "layout" or not r.name or r.promo or not r.round:
+        return None
+    vis = owner.vision
+    job = actor.ctrl.post_screencap().wait()
+    image = job.get() if job.succeeded else None
+    if image is None or not image.size or image.shape[:2] != (actor.h, actor.w):
+        return None
+    h, w = image.shape[:2]
+    _update_viewport_preserving_layout(vis.geo, image)
+    if not vis.has_ready_button_fast(image, actor.k):
+        return None
+    mark = vis.find_facing_cancel_button_fast(image)
+    if mark is None:
+        return None
+    if r.target is not None and hasattr(vis.geo, "deploy_drag_target"):
+        p0 = vis.geo.deploy_drag_target(r.target[0], r.target[1], w, h, shop_expanded=False)
+        if isinstance(getattr(p0, "x", None), int) and isinstance(getattr(p0, "y", None), int):
+            vp = vis.geo.resolve_viewport(w, h) if hasattr(vis.geo, "resolve_viewport") else (0, 0, w, h)
+            if isinstance(vp, tuple) and len(vp) == 4 and isinstance(vp[2], int) and isinstance(vp[3], int):
+                scale = min(vp[2] / 1280.0, vp[3] / 720.0)
+            else:
+                scale = h / 720.0
+            exp_x = p0.x - 140.0 * scale
+            exp_y = p0.y - 137.0 * scale
+            if abs(mark[0] - exp_x) > 56.0 * scale or abs(mark[1] - exp_y) > 52.0 * scale:
+                return None
+    dimmed = not vis.has_detail_panel(image)
+    if dimmed:
+        # Boss deployment darkens the detail HP strip under the direction wheel.
+        # Recheck only that strip on a brighter copy. Keep all OCR on raw pixels.
+        if (r.round not in (14, 15) or r.slot is None or r.origin is not None
+                or r.target is None):
+            return None
+        import cv2
+        if not vis.has_detail_panel(cv2.convertScaleAbs(image, alpha=1.35)):
+            # 右侧出生时白色菱形可穿过蓝条，抬亮整帧也无法接回两段。
+            roi = vis.geo.roi_detail_hp_bar(w, h)
+            if not _split_wheel_bar(vis._crop_rect(image, roi)):
+                return None
+
+    def near(other: tuple[int, int], radius: int) -> bool:
+        return max(abs(mark[0] - other[0]), abs(mark[1] - other[1])) <= max(3, round(radius * h / 720))
+
+    if prior is not None and not near(prior, 8):
+        return None
+    trace.ocr_calls += 1
+    with vis.same_frame_ocr(context, image):
+        title = vis._run_ocr(context, image, vis.geo.roi_detail_title(w, h))
+        if not any(box.score >= .90 and "".join(box.text.split()) == r.name for box in title):
+            return None
+        if r.slot is not None and r.origin is None:
+            same_name_elites = {
+                bool(u.get("elite", False))
+                for u in r.bench.values()
+                if isinstance(u, dict) and not u.get("is_summon") and u.get("name") == r.name
+            }
+            if len(same_name_elites) > 1:
+                expected_elite = 1 if (r.bench.get(r.slot) or {}).get("elite") else 0
+                observed_elite, _ = vis._parse_detail_level_and_elite(context, image, r.name, title)
+                if observed_elite != expected_elite:
+                    return None
+        # Require both the correct operator and the explicit cancel + sell UI.
+        # On the second frame re-check the stable X, phase and name immediately
+        # before aiming. Never infer the wheel from a hidden drawer or portrait.
+        # A dimmed panel also needs the cancel text and sell area in frame two.
+        if prior is None or dimmed:
+            cancel = vis.read_facing_cancel(context, image)
+            if cancel is None or not near((cancel.x, cancel.y), 24):
+                return None
+        if not vis.purchase_phase_active(context, image, round_num=r.round):
+            return None
+    return mark
+
+
+def pending_buy_button(r: PendingReceipt, *, owner: Any, actor: Any, context: Any,
+                       trace: PacketFastTrace, prior: Any = None):
+    """Find an already selected, unpaid card. Never infer a selection from its colour alone."""
+    from . import classic_shop
+    from .vision import ShopSlotReading
+
+    card = r.shop.get(r.slot) or {}
+    price, name, kind = card.get("price"), card.get("name"), card.get("kind")
+    if (r.kind != "buy" or context is None or not name or card.get("bought")
+            or kind not in ("equipment", "operator") or r.slot not in range(6)
+            or type(price) is not int or type(r.money) is not int or r.money < 0
+            or (kind == "operator" and len(r.bench) >= 10)):
+        return None
+    if r.promo:
+        # Only the three original free operator slots. A new offer can occupy
+        # exactly the same positions immediately after a successful pick.
+        live = {i: c for i, c in r.shop.items() if c.get("name") and not c.get("bought")}
+        if (r.slot not in (3, 4, 5) or set(live) != {3, 4, 5}
+                or any(c.get("kind") != "operator" or type(c.get("price")) is not int
+                       or c["price"] != 0 for c in live.values())):
+            return None
+    elif not 0 < price <= r.money:
+        return None
+    vis, geo = owner.vision, owner.vision.geo
+    job = actor.ctrl.post_screencap().wait()
+    img = job.get() if job.succeeded else None
+    if img is None or not img.size or img.shape[:2] != (actor.h, actor.w):
+        return None
+    h, w = img.shape[:2]
+    _update_viewport_preserving_layout(geo, img)
+    k = classic_shop.panel_scale(img, geo)
+    if (not k or not vis.has_detail_panel(img)
+            or vis.is_rest_ui_ready_fast(img, k=actor.k) != (True, True)):
+        return None
+    # The selected tile hides the offer name. Check the header, not the skill
+    # text (which can mention another character), and the original slot only.
+    trace.ocr_calls += 1
+    with vis.same_frame_ocr(context, img):
+        point = vis.purchase_confirm_point(context, img, ShopSlotReading(r.slot, name, kind), k=k)
+        if point is None:
+            return None
+        title = vis._run_ocr(context, img, geo.roi_detail_title(w, h))
+        if not any(b.score >= .90 and "".join(b.text.split()) == name for b in title):
+            return None
+        _, vy, vw, vh = geo.resolve_viewport(w, h)
+        scale = geo.base_scale(vw, vh) * k / .9
+        cards = [geo.shop_card_rect(i, w, h, k) for i in range(6)]
+        column = classic_shop.infer_upgrade_column(img, cards, vy + vh, scale)
+        if not column or column[1] != r.level:
+            return None
+        if r.promo:
+            if not vis._has_free_pick_prices(img):
+                return None
+        else:
+            tags = classic_shop.tag_strip(img, cards, column[0], vy + vh, scale)
+            if vis._classic_prices(context, tags).get(r.slot) != price:
+                return None
+        if (vis.read_money(context, img, k=k) != r.money
+                or not vis.purchase_phase_active(context, img, round_num=r.round, promo=r.promo)
+                or vis.has_facing_prompt(context, img, include_sell=True, skip_mid_if_expanded=(prior is not None))):
+            return None
+        return point
 
 
 def read_shop_observation(r: PendingReceipt, *, owner: Any, actor: Any, context: Any,
@@ -234,11 +420,14 @@ def read_shop_observation(r: PendingReceipt, *, owner: Any, actor: Any, context:
         return None
     trace.ocr_calls += 1
     with vis.same_frame_ocr(context, img):
-        st = vis.read_state(context, img, read_shop=True, k=actor.k)
+        st = vis.read_state(context, img, read_shop=True, k=actor.k, read_covenants=False, read_hp=False)
         if (not st.is_rest_phase or not st.shop_expanded or st.is_battle or st.is_ready
-                or st.in_promo_pick or st.is_question_round or st.round_num != r.round or st.money is None
+                # A complete "回合 ??" is parsed as (15, True). A lone "?" is
+                # (None, True) and must not identify a round on its own.
+                or st.in_promo_pick or st.round_num != r.round or (st.is_question_round and r.round != 15)
+                or st.money is None
                 or st.shop_layout_conflict or st.uncertain_shop_slots or st.level is None
-                or vis.has_facing_prompt(context, img, include_sell=True)):
+                or vis.has_facing_prompt(context, img, include_sell=True, skip_mid_if_expanded=True)):
             return None
     cards = st.shop_cards
     if any(c.uncertain or c.bought or c.confidence < .85 or not c.name or c.slot != i
@@ -311,7 +500,7 @@ def read_shop_price(*, owner: Any, actor: Any, context: Any, trace: PacketFastTr
         return None
     trace.ocr_calls += 1
     with vis.same_frame_ocr(context, img):
-        screen = vis.read_state(context, img, read_shop=True, k=actor.k)
+        screen = vis.read_state(context, img, read_shop=True, k=actor.k, read_covenants=False)
         if (not screen.is_rest_phase or not screen.shop_expanded or screen.is_battle or screen.is_ready
                 or screen.in_promo_pick or screen.round_num != round_num or screen.money != money
                 or slot in screen.uncertain_shop_slots or slot in screen.sold_shop_slots
@@ -326,21 +515,27 @@ def read_shop_price(*, owner: Any, actor: Any, context: Any, trace: PacketFastTr
 
 def check_equip_source(
     target: ReviewTarget, item: str, *, owner: Any, actor: Any,
-) -> ReviewTarget:
+    boss_rest: bool = False,
+    on_detail: Callable[[Any], bool] | None = None,
+) -> ReviewTarget | None:
     """A newly empty source requires verifying the added gear instead of repeating the drag."""
     if target.retry_equip_slot is None or not item:
         return target
     vis = owner.vision
     job = actor.ctrl.post_screencap().wait()
     img = job.get() if job.succeeded else None
-    if (img is None or not img.size or img.shape[:2] != (actor.h, actor.w)
-            or vis.has_detail_panel(img)):
+    if img is None or not img.size or img.shape[:2] != (actor.h, actor.w):
         return target
+    if vis.has_detail_panel(img):
+        # A full-target dialog also shows item details on the left. Reuse
+        # this exact frame. Once a modal is seen, never re-drag the item.
+        return None if on_detail is not None and on_detail(img) else target
     ready, expanded = vis.is_rest_ui_ready_fast(img, k=actor.k)
     if not ready:
         return target
     bench = vis.scan_bench_slots(img, shop_expanded=expanded, k=actor.k)
     gear = vis.scan_equip_slots(img, shop_expanded=expanded, k=actor.k,
+                                boss_rest=boss_rest,
                                 occupied_bench_slots={b.slot for b in bench if b.occupied})
     if not any(e.slot == target.retry_equip_slot and not e.occupied and not e.occluded for e in gear):
         return target
@@ -352,7 +547,7 @@ def _checked_review_frame(
     *, owner: Any, actor: Any, context: Any, round_num: int, money: int, trace: PacketFastTrace,
     expected_expanded: bool | None, require_expanded: bool, allow_open: bool,
 ):
-    """Only a positive drawer label on a matching, unobstructed rest frame permits opening it."""
+    """Only a confirmed closed drawer on a matching, unobstructed rest frame permits opening it."""
     vis, ctrl, k = owner.vision, actor.ctrl, actor.k
     job = ctrl.post_screencap().wait()
     img = job.get() if job.succeeded else None
@@ -406,6 +601,7 @@ def open_move_drawer(
 def inspect_target(
     target: ReviewTarget, *, owner: Any, actor: Any, context: Any, round_num: int,
     trace: PacketFastTrace, before_click: Callable[[], bool],
+    boss_rest: bool = False, on_verified: Callable[[Any], None] | None = None,
 ) -> bool:
     """Inspect one operator with the normal OCR detail reader. Do not run an OCR turn."""
     vis = owner.vision
@@ -420,7 +616,7 @@ def inspect_target(
         result = _checked_review_frame(
             owner=owner, actor=actor, context=context, round_num=round_num, money=target.money, trace=trace,
             expected_expanded=expected_expanded, require_expanded=needs_open,
-            allow_open=allow_open and bench_target,
+            allow_open=allow_open and needs_open,
         )
         if result is None:
             return None
@@ -428,7 +624,8 @@ def inspect_target(
         if not expanded and needs_open:
             return result
         if target.vacant is not None:
-            if not expanded or _occupied_endpoint(vis, img, k, target.position, target.vacant) != target.position:
+            if not expanded or _occupied_endpoint(vis, img, k, target.position, target.vacant,
+                                                   boss_rest=boss_rest) != target.position:
                 return None
             return img, expanded
         check_source = target.retry_equip_slot is not None or target.empty_equip_slot is not None
@@ -441,6 +638,7 @@ def inspect_target(
             if check_source:
                 gear = vis.scan_equip_slots(
                     img, shop_expanded=expanded, k=k,
+                    boss_rest=boss_rest,
                     occupied_bench_slots={b.slot for b in slots if b.occupied},
                 )
                 if target.empty_equip_slot is not None:
@@ -455,7 +653,7 @@ def inspect_target(
     frame = checked_frame(allow_open=True)
     if frame is None:
         return False
-    if not frame[1] and bench_target:
+    if not frame[1] and needs_open:
         time.sleep(.12)
         if checked_frame(False, allow_open=True) is None or not before_click():
             return False
@@ -472,6 +670,10 @@ def inspect_target(
     if isinstance(pos, int):
         point = owner.geo.bench_slot_point(pos, actor.w, actor.h, shop_expanded=expanded, k=k)
     else:
+        # Scanning the shelf or the source slot recalculates the viewport.
+        # R14/R15 can lack a red boss bar, so recheck the gate on this frame.
+        if boss_rest:
+            owner.geo.confirm_boss_rest_camera(image, shop_expanded=expanded)
         point = owner.geo.board_cell_point(*pos, actor.w, actor.h, shop_expanded=expanded)
     if not (0 <= point.x < actor.w and 0 <= point.y < actor.h) or not before_click():
         return False
@@ -492,6 +694,7 @@ def inspect_target(
         context, ctrl, actor, point, expected_kind="operator", before_image=image,
         shop_expanded=expanded, label=f"抓包超时复核 {target.label}",
         validate_detail_frame=current_panel,
+        retry_blank_operator=target.vacant is not None and owner._is_force_continue(),
     )
     if not (result and result.panel_opened is True and result.kind == "operator"
             and result.name == target.name and result.confidence >= 0.85):
@@ -499,4 +702,8 @@ def inspect_target(
     if target.equips is not None and tuple(sorted(result.equips or ())) != target.equips:
         return False
     # The detail reader dismisses the panel. Never resume while it is still visible.
-    return checked_frame(expanded) is not None
+    if checked_frame(expanded) is None:
+        return False
+    if on_verified is not None:
+        on_verified(result)
+    return True

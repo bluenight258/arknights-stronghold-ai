@@ -470,29 +470,29 @@ function installPacketSourceStartHook() {
 }
 
 function savePerceptionPrefs() {
+  // Only keep an explicit replay/custom address in this tab, including reload.
+  // It must not become a default when the workbench starts a new session.
+  try {
+    const src = String(byId("inpPacketSource")?.value || "").trim();
+    if (src) sessionStorage.setItem(PERCEPTION_STORAGE_KEY + "_source", src);
+    else sessionStorage.removeItem(PERCEPTION_STORAGE_KEY + "_source");
+  } catch (_e) { /* session storage may be disabled */ }
   try {
     if (typeof localStorage === "undefined") return;
-    const srcInp = byId("inpPacketSource");
     localStorage.setItem(PERCEPTION_STORAGE_KEY, JSON.stringify({
       perceptionMode: currentPerceptionMode === "packet_fast" ? "packet_fast" : "ocr",
       packetEngine: selectedPacketEngine,
       packetLiveSource: normalizePacketLivePreset(selectedPacketLiveSource),
-      packetSource: srcInp ? String(srcInp.value || "").trim() : "",
     }));
   } catch (_e) {
     // 忽略受限存储环境错误
   }
 }
 
-function loadPerceptionPrefs() {
+function loadPerceptionPrefs(saved) {
   try {
-    if (typeof localStorage === "undefined") return;
-    const raw = localStorage.getItem(PERCEPTION_STORAGE_KEY);
-    if (!raw) {
-      syncPacketPresetUI();
-      return;
-    }
-    const parsed = JSON.parse(raw);
+    if (!saved && typeof localStorage === "undefined") return;
+    const parsed = saved || JSON.parse(localStorage.getItem(PERCEPTION_STORAGE_KEY) || "null");
     if (!parsed || typeof parsed !== "object") {
       syncPacketPresetUI();
       return;
@@ -501,11 +501,14 @@ function loadPerceptionPrefs() {
     if (typeof parsed.packetLiveSource === "string") {
       selectedPacketLiveSource = normalizePacketLivePreset(parsed.packetLiveSource);
     }
-    if (typeof parsed.packetSource === "string") {
-      const savedSrc = parsed.packetSource.trim();
+    let savedSrc = "";
+    try {
+      savedSrc = (sessionStorage.getItem(PERCEPTION_STORAGE_KEY + "_source") || "").trim();
+    } catch (_e) { /* keep live settings available without session storage */ }
+    if (savedSrc) {
       if (PACKET_LIVE_PRESETS.has(savedSrc.toLowerCase())) {
         selectedPacketLiveSource = normalizePacketLivePreset(savedSrc);
-      } else if (savedSrc) {
+      } else {
         const srcInp = byId("inpPacketSource");
         if (srcInp && !srcInp.value) srcInp.value = savedSrc;
       }

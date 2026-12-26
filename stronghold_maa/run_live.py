@@ -558,6 +558,20 @@ def _auto_flow_override(
                 "custom_action_param": {"step": "settlement", "auto_next": False},
             }
     if normalize_play_mode(play_mode) == PLAY_MODE_COOP:
+        if auto_next:
+            # 联机分两页。本人结果只在「下一步」出现前可读，返回主页页展示全队。
+            # 通关后右下角还有「继续搜寻」，此时「返回主页」左移到 x≈915@1280。
+            for name in ("Stronghold_FlowReturnHome", "Stronghold_FlowReturnHomeOcr"):
+                nodes[name] = {
+                    "roi": [735, 576, 545, 144],
+                    "custom_action_param": {"step": "settlement", "play_mode": PLAY_MODE_COOP,
+                                            "team_report": True, "auto_next": True, "label": "返回主页"},
+                }
+            nodes["Stronghold_SettlementReport"] = {
+                "enabled": True, "next": ["Stronghold_AutoPlay"], "post_delay": 1500,
+                "custom_action_param": {"step": "settlement", "play_mode": PLAY_MODE_COOP,
+                                        "personal_report": True, "auto_next": True, "label": "下一步"},
+            }
         coop_ovr = build_coop_pipeline_override(common)
         for node_name, patch in coop_ovr.items():
             if node_name in nodes and isinstance(nodes[node_name], dict):

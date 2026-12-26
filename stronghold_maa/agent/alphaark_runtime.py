@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import atexit
 import hashlib
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,9 @@ ROOT = Path(__file__).resolve().parents[1] / "models" / "alphaark"
 STABLE_ROOT = Path(__file__).resolve().parents[1] / "models" / "alphaark_stable"
 BLOODWOLF_ROOT = Path(__file__).resolve().parents[1] / "models" / "alphaark_bloodwolf"
 DAMAZTIC_ROOT = Path(__file__).resolve().parents[1] / "models" / "alphaark_damaztic"
+UNIFIED_METAV3_ROOT = Path(__file__).resolve().parents[1] / "models" / "unified_metav3"
+CARRY_V2_ROOT = Path(__file__).resolve().parents[1] / "models" / "alphaark_carry_v2"
+CARRY_V2_ENGINE_SHA256 = "91c43981889fa063cd17fcd31beeba2c991f7d7b377ce6099d6d1250e35b29fc"
 COMMIT = "7fe74d65d6de1d714be5e34b2bdf54d84c04758b"
 VERSION = {"econ": "0.3.2", "placement": "0.2.0", "scorer": "0.1.0"}
 LEGACY_COMMIT = "393a6cae23bc9e83455260c50568ac8325348459"
@@ -248,6 +252,138 @@ def damaztic_status() -> dict[str, Any]:
     return {"available": True, "error": "", "variant": "damaztic", **LEGACY_VERSION}
 
 
+_UNIFIED_V3_WEIGHTS = {
+    "UnifiedBrain-MetaV3-source.zip": "9b84c257b246454f653961a8488a8bd4a49be87c42011c62ef861b66c813939b",
+    "alphaark_cpu.exe": "91c43981889fa063cd17fcd31beeba2c991f7d7b377ce6099d6d1250e35b29fc",
+    "econ-v0.3.2": "24145ea5335b9af8123624a96b8f7d39403ff7074cc84268c3a6c1f68e268a8e",
+    "econ-v0.3.2.json": "fbe3ef7e480e1427e3e97341bb842e02826a30108a5d7d0333d91f2e967671e5",
+    "placement-v0.2.0.genrs": "c81a624cd11ae552b36d4705248adb195584e04d119c41eb0c988708e1ab6ae9",
+    "placement-scorer-v0.1.0.bin": "34b920377950dd3faa16dfab11d4a337c00a9f729dcb4034c5d5a070465d60f4",
+    "best_meta_v3.pt": "49e64938f7c7c4203796b67f00cc1cef47cd9fa969088101de674a99f7bbd1f3"
+}
+
+
+CARRY_V61_BANDS = {"band_bonus": "复奏", "band_amiya": "阿米娅"}
+_CARRY_V61_WEIGHTS = {
+    "econ-v0.3.2": "01d882db728ea8b4ac9e97897270d498ddb3b1d5f8373e76ede0c2cd7a33fa0d",
+    "econ-v0.3.2.json": "abdee05f349e1972512ca76d60ce4c0eb9c2ce538453c49c6e84d14b0f16e752",
+    "placement-v0.2.0.genrs": "e5cf34e55b12c7a261cfdbb254e103af2dc80ac75c3d80318cd35aea6cb85708",
+}
+
+
+def _check_carry_v61(meta: dict) -> None:
+    hashes = meta["sha256"]
+    if (meta.get("profiles") != dict.fromkeys(CARRY_V61_BANDS, "carry_v61")
+            or not hashes.get("UnifiedBrain-MetaV3-source.zip")):
+        raise AlphaArkError("UnifiedBrain 复奏和阿米娅 V6.1 配置缺失")
+    # These profiles have independent strategy ids but identical IT24 exports.
+    # The engine, scorer, tables and game data must match the generic runtime.
+    shared = {name for name in hashes if name.startswith(("data/", "training/"))}
+    for name in _REQUIRED | shared:
+        expected = _CARRY_V61_WEIGHTS.get(name, hashes.get(name))
+        if not expected or hashes.get(f"carry_v61/{name}") != expected:
+            raise AlphaArkError(f"UnifiedBrain V6.1 组件清单不符 {name}")
+
+
+def _check_unified_metav3_install(*, force: bool = False, profile: str = "all") -> None:
+    """Full verification by default. A selected runner only reads its own weights."""
+    if profile not in ("all", "upper", "carry"):
+        raise AlphaArkError("未知的 MetaV3 权重版本")
+    if os.name != "nt" or platform.machine().lower() not in {"amd64", "x86_64"}:
+        raise AlphaArkError("需要 Windows x64")
+    manifest = UNIFIED_METAV3_ROOT / "manifest.json"
+    if not manifest.is_file():
+        raise AlphaArkError("缺少 models/unified_metav3，未安装 UnifiedBrain-MetaV3 全合一版")
+    meta = json.loads(manifest.read_bytes())
+    hashes = meta["sha256"]
+    if (
+        meta.get("api") != 1
+        or meta.get("commit") != COMMIT
+        or meta.get("variant") != "unified_metav3"
+        or not _REQUIRED.issubset(hashes)
+        or meta.get("arch") != "UnifiedBrain-3.19M-MetaEvolverV3"
+        or (profile != "upper" and not meta.get("profiles"))
+        or any(hashes.get(k) != v for k, v in _UNIFIED_V3_WEIGHTS.items())
+    ):
+        raise AlphaArkError("UnifiedBrain-MetaV3 全合一版清单或评分器校验不符")
+    if profile == "carry" or (profile == "all" and (
+            "profiles" in meta or (UNIFIED_METAV3_ROOT / "carry_v61").is_dir())):
+        _check_carry_v61(meta)
+    with _verify_lock:
+        for name, expected in hashes.items():
+            if any(x in name for x in ("..", "\\", ":")) or name.startswith("/"):
+                raise AlphaArkError("组件清单路径无效")
+            if profile == "upper" and name.startswith("carry_v61/"):
+                continue
+            if profile == "carry" and not name.startswith("carry_v61/") and name != "UnifiedBrain-MetaV3-source.zip":
+                continue
+            path = UNIFIED_METAV3_ROOT / name
+            try:
+                st = path.stat()
+            except OSError as exc:
+                raise AlphaArkError(f"找不到组件 {name}") from exc
+            key = st.st_size, st.st_mtime_ns, st.st_ctime_ns, expected
+            if not force and _verified.get(path) == key:
+                continue
+            if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+                raise AlphaArkError(f"UnifiedBrain-MetaV3 组件校验失败 {name}")
+            _verified[path] = key
+
+
+def unified_metav3_status(*, carry: bool = False) -> dict[str, Any]:
+    """查询独立并存的 UnifiedBrain-MetaV3 单骨干全合一自进化版是否就绪。"""
+    try:
+        _check_unified_metav3_install(profile="carry" if carry else "upper")
+    except (AlphaArkError, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        return {"available": False, "error": str(exc)}
+    variant = "unified_metav3_carry" if carry else "unified_metav3"
+    return {"available": True, "error": "", "variant": variant, **VERSION}
+
+
+def _check_carry_v2_install(*, force: bool = False) -> None:
+    if os.name != "nt" or platform.machine().lower() not in {"amd64", "x86_64"}:
+        raise AlphaArkError("需要 Windows x64")
+    manifest = CARRY_V2_ROOT / "manifest.json"
+    if not manifest.is_file():
+        raise AlphaArkError("缺少 models/alphaark_carry_v2，未安装原版 999 层兜底 V2 版")
+    meta = json.loads(manifest.read_bytes())
+    hashes = meta["sha256"]
+    if (
+        meta.get("api") != 1
+        or meta.get("commit") != COMMIT
+        or meta.get("variant") != "alphaark_carry_v2"
+        or not _REQUIRED.issubset(hashes)
+        or hashes.get("alphaark_cpu.exe") != CARRY_V2_ENGINE_SHA256
+        or hashes.get("econ-v0.3.2.json") != WEIGHTS["econ-v0.3.2.json"]
+        or hashes.get("placement-scorer-v0.1.0.bin") != WEIGHTS["placement-scorer-v0.1.0.bin"]
+    ):
+        raise AlphaArkError("原版 999 层兜底 V2 版清单、引擎或原生 GELU 规格校验不符")
+    with _verify_lock:
+        for name, expected in hashes.items():
+            if any(x in name for x in ("..", "\\", ":")) or name.startswith("/"):
+                raise AlphaArkError("组件清单路径无效")
+            path = CARRY_V2_ROOT / name
+            try:
+                st = path.stat()
+            except OSError as exc:
+                raise AlphaArkError(f"找不到组件 {name}") from exc
+            key = st.st_size, st.st_mtime_ns, st.st_ctime_ns, expected
+            if not force and _verified.get(path) == key:
+                continue
+            if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+                raise AlphaArkError(f"原版 999 层兜底 V2 组件校验失败 {name}")
+            _verified[path] = key
+
+
+def carry_v2_status() -> dict[str, Any]:
+    """查询独立并存的原版 AlphaArk 999 层兜底 V2 版是否就绪。"""
+    try:
+        _check_carry_v2_install()
+    except (AlphaArkError, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        return {"available": False, "error": str(exc)}
+    return {"available": True, "error": "", "variant": "alphaark_carry_v2", **VERSION}
+
+
 def _read_frames(stream, inbox: queue.Queue) -> None:
     try:
         while line := stream.readline(1_048_577):
@@ -365,7 +501,26 @@ bloodwolf_runtime = AlphaArkRuntime(
     expected_version=LEGACY_VERSION,
 )
 damaztic_runtime = AlphaArkRuntime(root=DAMAZTIC_ROOT, checker=_check_damaztic_install, expected_version=LEGACY_VERSION)
+
+
+# A model selection is sticky for the life of a runner. The band is part of the
+# game state sent to the engine and never changes the executable or the weights.
+unified_metav3_runtime = AlphaArkRuntime(
+    root=UNIFIED_METAV3_ROOT,
+    checker=partial(_check_unified_metav3_install, profile="upper"),
+)
+unified_carry_runtime = AlphaArkRuntime(
+    root=UNIFIED_METAV3_ROOT / "carry_v61",
+    checker=partial(_check_unified_metav3_install, profile="carry"),
+)
+carry_v2_runtime = AlphaArkRuntime(
+    root=CARRY_V2_ROOT,
+    checker=_check_carry_v2_install,
+)
 atexit.register(runtime.close)
 atexit.register(stable_runtime.close)
 atexit.register(bloodwolf_runtime.close)
 atexit.register(damaztic_runtime.close)
+atexit.register(unified_metav3_runtime.close)
+atexit.register(unified_carry_runtime.close)
+atexit.register(carry_v2_runtime.close)

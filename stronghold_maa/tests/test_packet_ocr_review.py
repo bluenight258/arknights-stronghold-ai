@@ -37,6 +37,117 @@ def after_sale(**updates):
     return r15(629, 5, "溯光星源", **updates)
 
 
+def test_r15_ethan_same_slot_survives_live_catalog_mapping():
+    from agent.packet_capture import StrongholdCatalogMapper
+    from agent.packet_fast import PacketMatchState
+
+    mapper = StrongholdCatalogMapper()
+    state = PacketMatchState()
+
+    def mapped(seq, kind, msg, money, name, eid):
+        raw = dict(round_num=15, source_msg=msg, my_seat=4, seat=4, hp=28, money=money, level=5,
+                   is_rest_phase=True, roster_known=True, units=[], shop_cards=[], equip_bag=[],
+                   bench=[dict(bench("铃兰", 1), entity_id=1528),
+                          dict(bench(name, 9), entity_id=eid)])
+        return PacketEvent(seq=seq, ts=float(seq), kind=kind, payload=mapper.normalize_payload(kind, raw))
+
+    state.apply_event(mapped(1, "action_ack", 354, 1, "伊桑", 1534))
+    receipt = PendingReceipt(state, "sell", slot=9)
+    result = mapped(2, "round_sync", 306, 2, "地灵", 1535)
+    state.apply_event(result)
+    assert receipt.bench_entity_ids == {1: 1528, 9: 1534}
+    assert state.bench_entity_ids == {1: 1528, 9: 1535}
+    assert receipt.matches(result, state)
+
+
+@pytest.mark.parametrize("bad_id", [0, -1, None, True, "1535", 1.5])
+def test_catalog_never_infers_instance_id_from_type_or_invalid_value(bad_id):
+    from agent.packet_capture import StrongholdCatalogMapper
+
+    slots = [dict(bench("地灵", 9), id=272, chess=272, entity_id=bad_id),
+             dict(bench("地灵", 8), entity_id=1535, occupied=False)]
+    rows = StrongholdCatalogMapper().normalize_payload("bench_sync", {"slots": slots})["bench"]
+    assert len(rows) == 2 and not any("entity_id" in row for row in rows)
+
+
+@pytest.mark.parametrize("case", [
+    "success", "old_name", "same_name", "wrong_amount", "other_slot", "other_seat",
+    "turn_change", "partial", "equipped", "summon", "missing_slot", "rejected",
+])
+def test_full_reserve_ethan_refill_needs_one_exact_local_effect(case):
+    from agent.packet_fast import PacketMatchState
+
+    s = PacketMatchState()
+    original = [bench("拜松", i) for i in range(10)]
+    original[2] = bench("真理" if case == "old_name" else "伊桑", 2)
+    if case == "equipped":
+        original[2]["equips"] = ["盟约之币"]
+    if case == "missing_slot":
+        original.pop()
+    s.apply_event(r15(1, 2, "", my_seat=3, seat=3, round_num=11, bench=original))
+    receipt = PendingReceipt(s, "sell", slot=2)
+    receipt.rejected = case == "rejected"
+    result = list(original)
+    result[2] = dict(bench("伊桑" if case == "same_name" else "溯光星源", 2), is_summon=case == "summon")
+    if case == "other_slot":
+        result[4] = bench("星源", 4)
+    seat = 1 if case == "other_seat" else 3
+    update = r15(2, 4 if case == "wrong_amount" else 3, "", my_seat=seat, seat=seat,
+                 round_num=12 if case == "turn_change" else 11, bench=result,
+                 units=[], equip_bag=[], shop_cards=[])
+    if case == "partial":
+        update.payload.pop("units")
+    s.apply_event(update)
+    assert receipt.matches(update, s) == (case == "success")
+
+
+@pytest.mark.parametrize("case", [
+    "success", "missing_old_id", "missing_new_id", "reused_id", "other_changed",
+    "cash", "partial", "other_player", "spectator", "wrong_target", "new_equipped",
+    "wrong_source", "no_roster", "stale_id", "orphan_id", "duplicate_id", "no_gain",
+])
+def test_partial_reserve_ethan_reward_keeps_slot_on_r6(case):
+    """联机 R6 实测，卖出 #8 伊桑，同步回填折桠，#9 的召唤物不变。"""
+    from agent.packet_fast import PacketMatchState
+
+    s = PacketMatchState()
+    common = dict(my_seat=2, seat=2, round_num=6, level=2, is_rest_phase=True,
+                  roster_known=True, units=[], shop_cards=[], equip_bag=[])
+    target = dict(bench("伊桑" if case != "wrong_target" else "拜松", 8), entity_id=316)
+    other = dict(bench("渡桥·召唤物", 9), is_summon=True, entity_id=197)
+    if case == "missing_old_id":
+        target.pop("entity_id")
+    s.apply_event(sync(1, source_msg=354, money=6, bench=[target, other], **common))
+    if case == "stale_id":
+        s.apply_event(sync(2, source_msg=306, money=6, bench=[bench("伊桑", 8), other], **common))
+    receipt = PendingReceipt(s, "sell", slot=8)
+    reward = dict(bench("折桠", 8), entity_id=318)
+    if case == "missing_new_id":
+        reward.pop("entity_id")
+    if case == "reused_id":
+        reward["entity_id"] = 316
+    if case == "duplicate_id":
+        reward["entity_id"] = 197
+    if case == "other_changed":
+        other = dict(other, entity_id=201)
+    if case == "new_equipped":
+        reward["equips"] = ["雪祀之衣"]
+    if case == "other_player":
+        common["seat"] = 3
+    if case == "no_roster":
+        common["roster_known"] = False
+    if case == "partial":
+        common["incremental"] = True
+    update = sync(3, source_msg=310 if case == "wrong_source" else 306,
+                  money={"cash": 8, "no_gain": 6}.get(case, 7), bench=[reward, other], **common)
+    s.apply_event(update)
+    if case == "spectator":
+        s.is_spectating = True
+    if case == "orphan_id":
+        s.bench_entity_ids[1] = 385
+    assert receipt.matches(update, s) == (case == "success")
+
+
 @pytest.fixture
 def game():
     batches = [[after_sale()]]
@@ -79,6 +190,56 @@ def attempt(g, retries=1):
     return g.pf._wait_ack_with_retry(628, "卖出整备 #1「伊桑」", g.retry, retries=retries,
                                     receipt=g.receipt, stop_event=g.stop, on_status=g.log.append,
                                     pause_on_timeout=True)
+
+
+@pytest.mark.parametrize("recipient", [4, (4, 1)])
+def test_mimic_promotion_refills_original_bag_slot_before_layout_ack(game, recipient):
+    """R13 拟态物质三合一时，306 同步免费商店和同槽补回的变形同构体。"""
+    name = "纯烬艾雅法拉"
+    unit = {"name": name, "col": 4, "row": 1, "elite": False}
+    pf = game.pf
+    pf._consume_events([r15(629, 0, name, round_num=13, bench=[bench(name, 4)], units=[unit],
+                            equip_bag=[bench("拟态物质", 4)], in_promo_pick=False)])
+    pending = PendingReceipt(pf.state, "equip", slot=4, recipient=recipient)
+    pf.state.shop_expanded = False
+    game.batches[:] = [[
+        r15(630, 0, name, round_num=13, bench=[], units=[{**unit, "elite": True}],
+            equip_bag=[bench("变形同构体", 4)], in_promo_pick=True,
+            shop_cards=[{"slot": 3, "name": "耀骑士临光", "price": 0}]),
+        PacketEvent(seq=631, ts=631., kind="action_ack", payload={"source_msg": 328, "action": "layout"}),
+    ]]
+    result = pf._wait_ack_with_retry(629, "使用拟态物质", game.retry, retries=1, receipt=pending,
+                                     stop_event=game.stop, on_status=game.log.append, pause_on_timeout=True)
+    assert result == (True, False)
+    assert pf.trace.ack_timeouts == 0 and not pf.state.shop_expanded
+    assert pf.state.in_promo_pick and pf.state.board_units[4, 1]["elite"]
+    assert pf.state.equip_bag[4]["name"] == "变形同构体" and 4 not in pf.state.bench_units
+    game.inspect.assert_not_called()
+    game.retry.assert_not_called()
+    game.owner._pause_control.assert_not_called()
+
+
+@pytest.mark.parametrize("reason", ["wrong_item", "other_target", "no_upgrade", "no_merge", "reordered",
+                                    "same_item", "already_picking", "no_promo", "new_round", "sell_equip"])
+def test_replacement_alone_never_confirms_promotion(game, reason):
+    name = "纯烬艾雅法拉"
+    unit = {"name": name, "col": 4, "row": 1, "elite": False}
+    initial = "精准狙击镜" if reason == "wrong_item" else "拟态物质"
+    state = game.pf.state
+    state.apply_event(r15(629, 0, name, round_num=13, units=[unit], bench=[bench(name, 4), bench("真理", 7)],
+                          equip_bag=[bench(initial, 4)], in_promo_pick=reason == "already_picking"))
+    receipt = PendingReceipt(state, "sell_equip" if reason == "sell_equip" else "equip",
+                             slot=4, recipient=7 if reason == "other_target" else 4)
+    bag = [bench(initial if reason == "same_item" else "变形同构体", 4)]
+    if reason == "reordered":
+        bag.append(bench(initial, 2))
+    new_bench = [bench("真理", 7)]
+    if reason == "no_merge":
+        new_bench.append(bench(name, 4))
+    ev = r15(630, 0, name, round_num=14 if reason == "new_round" else 13, bench=new_bench,
+             units=[{**unit, "elite": reason != "no_upgrade"}], equip_bag=bag, in_promo_pick=reason != "no_promo")
+    state.apply_event(ev)
+    assert not receipt.matches(ev, state)
 
 
 @pytest.mark.parametrize("retries", [0, 1])
@@ -543,6 +704,22 @@ def test_unchanged_shop_blocks_only_that_action_after_two_stable_reads(game, kin
     assert game.vis.read_state.call_count == 2
     game.retry.assert_not_called()
     game.inspect.assert_not_called()
+    game.owner._pause_control.assert_not_called()
+
+
+@pytest.mark.parametrize("expected,observed,accept", [(15, 15, True), (15, None, False), (14, 15, False), (14, 14, False)])
+@pytest.mark.parametrize("changed", [True, False])
+def test_shop_review_requires_complete_matching_double_question_banner(game, expected, observed, accept, changed):
+    game.pf.state.round_num = expected
+    frame = missing_shop(game, "refresh", changed=changed)
+    frame.is_question_round = True
+    frame.round_num = observed
+    assert attempt(game) == (False, False)
+    trace = game.pf.trace
+    assert trace.ocr_receipts_confirmed == int(accept and changed)
+    assert trace.ocr_unchanged_skips == int(accept and not changed)
+    assert game.receipt.verified_unchanged == (accept and not changed)
+    game.retry.assert_not_called()
     game.owner._pause_control.assert_not_called()
 
 
@@ -1040,3 +1217,417 @@ def test_recheck_after_opening_before_any_point_or_drag(game, monkeypatch, race)
     game.inspect.assert_not_called()
     game.retry.assert_not_called()
     game.owner._pause_control.assert_not_called()
+
+
+@pytest.mark.parametrize("case", [
+    "ok", "bench", "wrong_target", "new_name", "previous_slot", "different_item", "same_item",
+    "wrong_elite", "missing_detail", "other_slot", "other_seat", "different_round", "incremental",
+    "other_money", "rejected", "stale", "battle", "spectating", "promotion", "missing_bench",
+])
+def test_r14_equip_slot_refilled_requires_item_on_the_same_recipient(game, case):
+    # 23:40:35, the backpack never contained an empty slot between two 306 snapshots.
+    s = game.pf.state
+    on_bench = case == "bench"
+    target = {"name": "隐德来希", "elite": True, "equips": [], "equip_items": []}
+    if on_bench:
+        target.update(slot=1)
+    else:
+        target.update(col=2, row=2)
+    def row(n, unit, item):
+        return r15(n, 9, "", round_num=14, my_seat=2, seat=2,
+                   units=[] if on_bench else [unit], bench=[unit] if on_bench else [],
+                   equip_bag=[{"slot": 0, "name": item, "kind": "equipment", "elite": False}],
+                   shop_cards=[], in_promo_pick=False)
+    s.apply_event(row(630, target, "奥术法阵"))
+    receipt = PendingReceipt(s, "equip", slot=0, recipient=1 if on_bench else (2, 2))
+    changed = dict(target, equips=["奥术法阵"], equip_items=[{"name": "奥术法阵", "elite": False}])
+    if case == "wrong_target":
+        changed["col"] = 3
+    if case == "new_name":
+        changed["name"] = "佩佩"
+    if case == "previous_slot":
+        changed = target
+    if case == "different_item":
+        changed["equips"] = ["萨尔贡浓茶"]
+    if case == "wrong_elite":
+        changed["equip_items"][0]["elite"] = True
+    if case == "missing_detail":
+        changed["equip_items"] = []
+    ev = row(631, changed, "奥术法阵" if case == "same_item" else "盟约之币")
+    if case == "other_slot":
+        ev.payload["equip_bag"].append({"slot": 3, "name": "萨尔贡浓茶"})
+    if case == "other_seat":
+        ev.payload["seat"] = 3
+    if case == "different_round":
+        ev.payload["round_num"] = 15
+    if case == "incremental":
+        ev.payload["incremental"] = True
+    if case == "other_money":
+        ev.payload["money"] = 8
+    if case == "battle":
+        ev.payload["is_battle"] = True
+    if case == "promotion":
+        ev.payload["in_promo_pick"] = True
+    if case == "missing_bench":
+        del ev.payload["bench"]
+    s.apply_event(ev)
+    if case == "spectating":
+        s.is_spectating = True
+    if case == "stale":
+        s.match_epoch += 1
+    if case == "rejected":
+        receipt.rejected = True
+    assert receipt.matches(ev, s) == (case in ("ok", "bench"))
+
+
+@pytest.mark.parametrize("fault", [
+    "ok", "duplicate", "changed", "manual", "pending", "stop", "disabled", "battle", "stale",
+    "ready", "turn", "spectating", "rejected", "no_item", "shop", "decision", "unknown",
+])
+def test_r14_hold_only_unconfirmed_item_without_replaying(game, fault):
+    pf = game.pf
+    s = pf.state
+    game.control["force_continue"] = fault != "disabled"
+    s.equip_bag = {} if fault == "no_item" else {0: {"name": "多功能补剂"}}
+    s.round_num, s.money = 14, 6
+    pending = PendingReceipt(s, "equip", slot=0, recipient=(3, 1))
+    if fault == "manual":
+        game.control["paused"] = True
+    if fault == "pending":
+        game.control["pending_commands"] = ["stop"]
+    if fault == "stop":
+        game.stop.set()
+    if fault == "changed":
+        s.money = 1
+    if fault == "shop":
+        s.shop_cards[2] = {"name": "佩佩"}
+    if fault == "stale":
+        s.match_epoch += 1
+    if fault == "turn":
+        s.round_num = 15
+    if fault == "unknown":
+        s.roster_known = False
+    if fault == "battle":
+        s.is_battle = True
+    if fault == "ready":
+        s.is_ready = True
+    if fault == "spectating":
+        s.is_spectating = True
+    if fault == "decision":
+        s.decision_active = True
+    if fault == "rejected":
+        pending.rejected = True
+    if fault == "duplicate":
+        pf._held_equip_slots[0] = (s.match_epoch, 14)
+    pf.trace.degraded_reason = "ack_timeout"
+    assert pf._hold_uncertain_equip(pending, game.stop) == (fault == "ok")
+    if fault == "ok":
+        assert not pf.trace.degraded_reason and pf._held_equip_slots == {0: (s.match_epoch, 14)}
+    game.actor.click_ready.assert_not_called()
+    game.owner._pause_control.assert_not_called()
+
+
+def test_r14_confirm_next_economy_action_instead_of_forcing_ready(game):
+    pf = game.pf
+    pf.source.open = Mock()
+    s = pf.state
+    game.control["force_continue"] = True
+    game.batches.clear()
+    s.round_num, s.money, s.level, s.shop_expanded = 14, 6, 6, True
+    s.equip_bag = {0: {"name": "多功能补剂"}}
+    pf.project_to_controller.side_effect = lambda **kw: Obj(
+        is_rest_phase=True, is_ready=False, in_promo_pick=False,
+        round_num=14, money=s.money, level=6, shop_expanded=True)
+    pf.brain = Mock(is_alphaark=True)
+    pf._prepare_live_action_view = Mock(return_value=True)
+    pf._reposition_alphaark_board_packet_fast = Mock(side_effect=lambda st, *a, **kw: (st, True, False))
+    steps = []
+    def choose(seat, st, **kw):
+        steps.append((st.money, set(kw["rejected_equips"])))
+        kind = ["equip", "buy", "end"][len(steps)-1]
+        return Obj(kind=kind, raw={}, slot=0, label=kind)
+    pf.brain.decide.side_effect = choose
+    pf._execute_alphaark_choice = Mock(side_effect=lambda c, *a, **kw: (
+        True, PendingReceipt(s, c.kind, slot=0, recipient=(3, 1))))
+    def wait(*args, receipt, **kw):
+        if receipt.kind == "equip":
+            pf.trace.degraded_reason = "ack_timeout"
+            return False, False
+        s.money -= 1
+        return True, False
+    pf._wait_ack_with_retry = Mock(side_effect=wait)
+    result = pf.execute_rest_turn_packet_fast({"mode": "auto", "auto_ready": False,
+                                               "max_actions_per_round": 4}, stop_event=game.stop)
+    assert steps == [(6, set()), (6, {(0, None)}), (5, {(0, None)})]
+    assert result["ok"] and not result["ready_clicked"] and result["waiting_for_ready"]
+    assert pf._execute_alphaark_choice.call_count == 2
+    pf.brain.record.assert_not_called()
+    pf.brain.apply_shadow_action.assert_called_once()
+    game.actor.click_ready.assert_not_called()
+    game.owner._pause_control.assert_not_called()
+
+
+@pytest.mark.parametrize("case", [
+    "cancel", "question", "wrong_seat", "wrong_turn", "teammate", "new_match",
+    "ready", "battle", "spectating", "unrelated_lock",
+])
+def test_r15_only_local_cancel_unlocks_ocr_and_not_sale(game, case):
+    b = BackgroundPacketBridge(game.pf.source, owner=game.owner)
+    s = b.pf.state
+    s.round_num, s.my_seat, s.is_rest_phase = 15, 2, True
+    b._seen_match_epoch = s.match_epoch
+    b._last_ready_round = 15
+    b._last_ready_ts = 88.0
+    token = "?" if case == "question" else 14 if case == "unrelated_lock" else 15
+    game.owner._finish_only_round = token
+    game.owner._alpha_ready_submitted_round = token
+    game.owner._alpha_ready_retry_round = token
+    game.owner._alpha_offer_sale_round = token
+    ev = sync(42, source_msg=310 if case == "teammate" else 307, is_ready=case == "ready",
+              my_seat=1 if case == "wrong_seat" else 2,
+              round_num=14 if case == "wrong_turn" else 15)
+    s.is_ready = case == "ready"
+    s.is_battle = case == "battle"
+    s.is_spectating = case == "spectating"
+    if case == "new_match":
+        s.match_epoch += 1
+    b._handle_round_or_match_transition([ev])
+    expected = None if case in ("cancel", "question") else token
+    assert game.owner._finish_only_round == game.owner._alpha_ready_submitted_round == expected
+    assert game.owner._alpha_ready_retry_round == expected
+    assert game.owner._alpha_offer_sale_round == token
+    if case in ("cancel", "question"):
+        assert b._last_ready_round is None and b._last_ready_ts == 0
+    game.actor.click_ready.assert_not_called()
+
+
+@pytest.mark.parametrize("r", [14, 15])
+def test_coop_boss_waits_for_real_board_instead_of_ending_prep_on_transition(game, r):
+    from agent.geometry import StrongholdGeometry
+    from agent.onnx_brain import resolve_data_dir
+
+    # Run the real panel detector with an actual viewport, including the plain transition frame.
+    game.vis.geo = StrongholdGeometry(resolve_data_dir(), roi_config_path=None)
+    b = BackgroundPacketBridge(game.pf.source, owner=game.owner)
+    s = b.pf.state
+    s.mode_id, s.round_num, s.my_seat = "mode_multi_abyss", r, 2
+    s.is_rest_phase = s.roster_known = True
+    frame = np.ones((720, 1280, 3), dtype=np.uint8)
+    game.vis.is_rest_ui_ready_fast.return_value = (False, False)
+    for t in (100., 118., 142.):
+        assert b.check_client_ui_gate(frame, game.vis, clock_fn=lambda: t) == (False, "waiting_client_rest_ui")
+    assert b._ui_confirmed_round is None and b._observe_abort_count == 0
+    game.vis.is_rest_ui_ready_fast.return_value = (True, True)
+    assert b.check_client_ui_gate(frame, game.vis, clock_fn=lambda: 144.) == (True, "ui_and_shop_ready")
+    assert b._ui_confirmed_round == r
+    assert b.pf._classic_drawer_turn is None
+    game.actor.click_ready.assert_not_called()
+
+
+@pytest.mark.parametrize("phase", ["battle_start", "battle_result", "stale_result"])
+def test_game_end_does_not_resume_skip_offer_on_the_result_page(game, phase):
+    b = BackgroundPacketBridge(game.pf.source, owner=game.owner)
+    s = b.pf.state
+    s.mode_id, s.round_num, s.my_seat = "mode_multi_abyss", 15, 2
+    s.is_rest_phase = s.roster_known = s.in_promo_pick = True
+    ev = PacketEvent(seq=44, ts=12., kind="battle_result" if phase == "stale_result" else phase,
+                     payload=dict(source_msg=302, round_num=14 if phase == "stale_result" else 15))
+    s.apply_event(ev)
+    if phase == "stale_result":
+        assert s.in_promo_pick and b.is_rest_turn_ready()[0]
+    else:
+        assert not s.in_promo_pick and not s.is_rest_phase
+        if phase == "battle_start":
+            s.apply_event(PacketEvent(seq=45, ts=14., kind="battle_result",
+                                      payload=dict(phase="result", source_msg=302, round_num=15)))
+        s.apply_event(sync(46, source_msg=310, is_rest_phase=False, round_num=15, my_seat=2))
+        assert not b.is_rest_turn_ready()[0]
+
+
+@pytest.mark.parametrize("kind,locks", [
+    ("layout", ("board",)), ("bench", ("board",)), ("sell", ("bench",)),
+    ("sell_board", ("board",)), ("equip", ("equip_bag",)), ("sell_equip", ("equip_bag",)),
+    ("buy", ()), ("refresh", ()), ("observe_aborted", ()), ("input_channel_error", ()),
+])
+def test_coop_recovery_remembers_which_action_not_to_repeat(game, kind, locks):
+    b = BackgroundPacketBridge(game.pf.source, owner=game.owner)
+    s = b.pf.state
+    s.mode_id, s.my_seat, s.round_num = "mode_multi_abyss", 3, 8
+    s.board_units[(1, 1)] = dict(name="佩佩")
+    s.is_rest_phase = s.roster_known = True
+    game.control["force_continue"] = True
+    turn = (s.match_epoch, s.round_num)
+    reason = kind if kind in ("input_channel_error", "observe_aborted") else "ack_timeout"
+    if kind in ("buy", "refresh"):
+        b.pf._held_shop_actions[4] = turn
+    for data in ({"failed_kind": kind}, {"actions": []}):
+        res = b._recover_turn(turn, reason, data)
+        assert res["recovery_locks"] == locks
+        assert res["ocr_turn"] == (kind != "input_channel_error")
+        assert res["blocked_shop"] == ((4,) if kind in ("buy", "refresh") else ())
+        assert not res["ready_clicked"] and not res["paused"]
+    s.is_battle = True
+    b._handle_round_or_match_transition([])
+    assert not b.recovery_current(turn)
+    assert not b._recovery_kind
+
+
+@pytest.mark.parametrize("case", [
+    "ok", "different", "cancelled", "late", "blocked", "paused", "manual", "stop",
+    "no-retry", "missing", "no-ack", "seat", "wallet", "phase", "already",
+])
+def test_only_finish_unpaid_selected_tile_once(game, monkeypatch, case):
+    g = game
+    missing_shop(g, changed=False)
+    st = g.pf.state
+    st.my_seat = 2
+    g.receipt = PendingReceipt(st, "buy", slot=4)
+    g.receipt.confirm_sent = case == "already"
+    g.vis.has_detail_panel.return_value = True
+    done = r15(629, 2, "伊桑", my_seat=2, seat=2,
+               shop_cards=[dict(slot=4, name="陨星", bought=True), dict(slot=5, name="卡达")],
+               bench=[bench("伊桑"), bench("陨星", 2)])
+    button = PixelPoint(850, 680)
+    reads = []
+
+    def probe(r, **kwargs):
+        reads.append(r.slot)
+        if len(reads) == 2:
+            if case == "late":
+                g.batches.append([done])
+            if case == "cancelled":
+                return None
+            if case == "different":
+                return PixelPoint(690, 680)
+            if case == "wallet":
+                st.money = 2
+            if case == "seat":
+                st.my_seat = 3
+            if case == "phase":
+                st.is_battle = True
+            if case == "stop":
+                g.stop.set()
+            if case in ("manual", "paused", "blocked"):
+                g.control.update(paused=case == "paused", pending_commands=[1] if case == "manual" else [],
+                                 click_inspect_uncertain=case != "blocked")
+        return None if case == "missing" else button
+    monkeypatch.setattr("agent.packet_ocr_review.pending_buy_button", probe)
+    if case == "ok":
+        g.pf.actor.click.side_effect = lambda *_: g.batches.append([done])
+    ok, _ = attempt(g, retries=0 if case == "no-retry" else 1)
+    assert ok == (case in ("ok", "late"))
+    assert g.pf.actor.click.call_count == int(case in ("ok", "no-ack"))
+    assert g.pf.trace.ocr_assisted_acks == int(case == "ok")
+    if case == "no-ack":
+        assert g.receipt.confirm_sent and st.money == 4
+    g.retry.assert_not_called()
+
+
+@pytest.mark.parametrize("case", [
+    "ok", "after-status", "different-seat", "earlier", "partial", "teammate", "unheld",
+    "no-bag", "stale", "promo", "observing", "uncertain", "wallet", "level", "title",
+    "sell", "paused", "commands", "error", "no-roster", "no-buttons", "battle",
+    "cached-layout", "unknown", "ack-ok", "ack-no-marker", "ack-cached", "ack-no-replace",
+    "ack-uncertain-action", "ack-wrong-seat", "ack-promo", "ack-wrong-event",
+    "ack-unknown", "ack-followed-by-partial", "ack-bad-seq", "ack-old", "ack-wallet",
+])
+def test_handoff_requires_complete_local_inventory_and_matching_screen(game, case):
+    b = BackgroundPacketBridge(game.pf.source, owner=game.owner)
+    st = b.pf.state
+    st.mode_id, st.my_seat, st.round_num = "mode_multi_abyss", 2, 15
+    st.is_rest_phase = st.roster_known = True
+    st.last_seq = 775
+    turn = st.match_epoch, 15
+    game.control.update(force_continue=True, paused=case == "paused",
+                        pending_commands=["stop"] if case == "commands" else [])
+    if case != "unheld":
+        b.pf._held_shop_actions[4] = turn
+    b._recover_turn(turn, "ack_timeout", {"failed_kind": "sell" if case == "sell" else "buy"})
+    ev = r15(774 if case == "earlier" else 779, 14, "镜匠", my_seat=2, seat=1 if case == "different-seat" else 2,
+             units=[], equip_bag=[], shop_cards=[dict(slot=0, name="人事部记录", kind="equipment", price=3)],
+             source_msg=310 if case == "teammate" else 306, incremental=case == "partial",
+             error=case == "error", roster_known=case != "no-roster",
+             inventory_observed=case not in ("cached-layout", "ack-cached"))
+    if case.startswith("ack-"):
+        ev = replace(ev, kind="round_sync" if case == "ack-wrong-event" else "action_ack",
+                     seq=774 if case == "ack-old" else ev.seq)
+        ev.payload.update(source_msg=354, replace_shop=case != "ack-no-replace",
+                          ack_seq=None if case == "ack-bad-seq" else 73,
+                          action="receipt" if case == "ack-uncertain-action" else "buy",
+                          seat=1 if case == "ack-wrong-seat" else 2,
+                          in_promo_pick=case == "ack-promo")
+        if case == "ack-no-marker":
+            del ev.payload["inventory_observed"]
+    if case in ("unknown", "ack-unknown"):
+        ev.payload["unknown_ids"] = {"chess_ids": [999999]}
+    if case == "no-bag":
+        del ev.payload["equip_bag"]
+    b.pf._consume_events([ev])
+    b._handle_round_or_match_transition([ev])
+    if case == "after-status":
+        b._handle_round_or_match_transition([sync(780, source_msg=310, my_seat=2, round_num=15)])
+    if case == "ack-followed-by-partial":
+        b._handle_round_or_match_transition([sync(780, source_msg=306, money=14, round_num=15)])
+    if case == "stale" and b._recovery_sync_at is not None:
+        b._recovery_sync_at -= 12
+    frame = st.to_live_screen_state()
+    frame.shop_expanded = case != "no-buttons"
+    frame.in_promo_pick = case == "promo"
+    frame.is_battle = case == "battle"
+    if case == "observing":
+        st.is_spectating = True
+    if case in ("wallet", "ack-wallet"):
+        frame.money += 1
+    if case == "level":
+        frame.level -= 1
+    if case == "uncertain":
+        frame.uncertain_shop_slots = [0]
+    if case == "title":
+        frame.shop_cards[0].name = "盟约之币"
+    b.pf.project_to_controller = Mock()
+    accept = case in ("ok", "after-status", "ack-ok")
+    assert b.resume_from_ocr(turn, frame) == accept
+    assert b.pf.project_to_controller.call_count == int(accept)
+    if accept:
+        assert b.pf._held_shop_actions[4] == turn
+        assert not b.recovery_current(turn) and not b.resume_from_ocr(turn, frame)
+
+
+@pytest.mark.parametrize("packet_round,screen_round,is_q,expected", [
+    (15, None, True, 14),
+    (15, 15, True, 14),
+    (14, None, True, None),
+    (14, 14, False, 14),
+    (13, None, True, None),
+])
+def test_recovery_seat_hp_handles_r15_single_question_mark(game, packet_round, screen_round, is_q, expected):
+    b = BackgroundPacketBridge(game.pf.source, owner=game.owner)
+    st = b.pf.state
+    ev = sync(
+        700, source_msg=306, mode_id="mode_multi_abyss", my_seat=1, seat=1,
+        round_num=packet_round, hp=14, level=5, money=8, is_rest_phase=True,
+        roster_known=True, inventory_observed=True, units=[], bench=[], equip_bag=[], shop_cards=[],
+    )
+    b.pf._consume_events([ev])
+    turn = (st.match_epoch, packet_round)
+    b._recover_turn(turn, "ack_timeout", {"failed_kind": "layout", "actions": []})
+    screen = st.to_live_screen_state()
+    screen.round_num = screen_round
+    screen.is_question_round = is_q
+    screen.hp = 50
+    with b.suspend_projection_for_ocr():
+        assert b.recovery_seat_hp(turn, screen) == expected
+
+
+def test_backup_operator_level_rules_include_reserve_sniper_medic_and_tulip():
+    from agent.geometry import StrongholdGeometry
+    from agent.onnx_brain import resolve_data_dir
+    from agent.vision import StrongholdVision
+
+    data_dir = resolve_data_dir()
+    vis = StrongholdVision(StrongholdGeometry(data_dir, roi_config_path=None), data_dir)
+    assert vis._op_level_conflicts == set()
+    for op_name in ("预备干员-狙击", "预备干员-后勤", "Tulip", "郁金香"):
+        assert vis.get_operator_level_rule(op_name) == (1, 60)
+    assert vis.get_operator_level_rule("甄选干员") is None
+    assert vis.get_operator_level_rule("表外未知新干员XYZ") is None

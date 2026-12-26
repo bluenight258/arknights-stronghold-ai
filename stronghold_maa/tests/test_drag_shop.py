@@ -13,6 +13,7 @@ from agent.geometry import PixelPoint, StrongholdGeometry
 from agent.onnx_brain import resolve_data_dir
 from agent.packet_capture import PacketEvent, PacketIngestStatus
 from agent.packet_fast import ACT_SELL_EQUIP, PacketFastController
+from agent.packet_receipts import PendingReceipt
 
 
 class Screen:
@@ -171,6 +172,94 @@ def test_ocr_no_blind_restore_after_drag(sim, case):
         a.equip_to_board_cell(1, 3, 1, shop_expanded=True)
     assert len(c.swipes) == 1
     assert len(c.clicks) == (2 if case == "promo_closed" else 1)
+
+
+@pytest.mark.parametrize("round_num,mode,kind,shop,delay", [
+    (14, "mode_multi_abyss", "refresh", True, .40),
+    (15, "mode_multi_abyss", "equip", False, .55),
+    (13, "mode_multi_abyss", "equip", False, 0),
+    (14, "mode_solo", "refresh", True, 0),
+    (14, "mode_multi_abyss", "buy", True, 0),
+    (14, "mode_multi_abyss", "refresh", False, 0),
+    (15, "mode_multi_abyss", "equip", True, 0),
+])
+def test_packet_boss_wait_only_for_next_same_view_input(sim, monkeypatch, round_num, mode, kind, shop, delay):
+    pf, st = sim.pf, sim.st
+    pf.state.round_num = st.round_num = round_num
+    pf.state.mode_id, sim.c.expanded = mode, shop
+    now = [100.]
+    monkeypatch.setattr("agent.packet_fast.time.monotonic", lambda: now[0])
+    pf._record_boss_animation(PendingReceipt(pf.state, kind))
+    now[0] += .10
+    stop = Obj(is_set=lambda: False, wait=Mock(return_value=False))
+    assert pf._prepare_live_action_view(st, shop=shop, stop_event=stop)
+    if delay:
+        stop.wait.assert_called_once_with(pytest.approx(delay-.10))
+    else:
+        stop.wait.assert_not_called()
+    now[0] += 2
+    stop.wait.reset_mock()
+    assert pf._prepare_live_action_view(st, shop=shop, stop_event=stop)
+    stop.wait.assert_not_called()
+    assert not sim.c.clicks and not sim.c.swipes
+
+
+@pytest.mark.parametrize("change", ["stop", "manual", "bench", "bag", "spectate", "round", "new_match"])
+def test_boss_settling_debounces_before_any_toggle_and_rechecks_state(sim, change):
+    pf, st = sim.pf, sim.st
+    pf.state.round_num = st.round_num = 14
+    pf.state.mode_id = "mode_multi_abyss"
+    pf._record_boss_animation(PendingReceipt(pf.state, "equip"))
+
+    def wait(_seconds):
+        if change == "manual":
+            sim.control["paused"] = True
+        elif change == "bench":
+            sim.packets.append(PacketEvent(seq=1, ts=1., kind="bench_sync",
+                                           payload={"bench": [dict(slot=2, name="伊桑")]}))
+        elif change == "bag":
+            pf.state.equip_bag[4] = {"name": "蜂鸣器"}
+        elif change == "spectate":
+            pf.state.is_spectating = True
+        elif change == "round":
+            pf.state.round_num += 1
+        elif change == "new_match":
+            pf.state.match_epoch += 1
+        return change == "stop"
+
+    assert not pf._prepare_live_action_view(st, stop_event=Obj(is_set=lambda: False, wait=wait))
+    assert not sim.c.clicks and not sim.c.swipes
+
+
+@pytest.mark.parametrize("color,button", [((28, 179, 245), "refresh_btn"), ((241, 191, 80), "freeze_btn")])
+@pytest.mark.parametrize("scale", [1.0, 0.9])
+def test_structural_closed_tile_overrides_button_color(sim, monkeypatch, color, button, scale):
+    from agent import classic_shop
+    from agent.vision import StrongholdVision
+
+    screen = np.full((720, 1280, 3), 22, np.uint8)
+    pt = getattr(sim.g, button)(1280, 720, scale)
+    screen[pt.y-20:pt.y+22, pt.x-70:pt.x+38] = color
+    monkeypatch.setattr(classic_shop, "panel_scale", lambda *a, **kw: scale)
+    monkeypatch.setattr(classic_shop, "collapsed_badge", lambda *a: True)
+    v = StrongholdVision(sim.g, resolve_data_dir())
+    assert not v.is_shop_expanded_fast(screen, k=scale)
+    monkeypatch.setattr(classic_shop, "collapsed_badge", lambda *a: False)
+    assert v.is_shop_expanded_fast(screen, k=scale)
+
+
+@pytest.mark.parametrize("second", [True, False, None, "takeover"])
+def test_implicit_reopen_after_sell_needs_a_stable_frame(sim, second):
+    pf, st = sim.pf, sim.st
+    pf.state.shop_expanded = st.shop_expanded = False
+    pf._probe_live_shop_expanded = Mock(side_effect=[True, second])
+    event = Mock()
+    event.is_set.return_value = False
+    event.wait.side_effect = lambda _: sim.control.update(paused=True) if second == "takeover" else False
+    assert pf._prepare_live_action_view(st, shop=True, stop_event=event) is (second is True)
+    assert not sim.c.clicks
+    assert pf.state.shop_expanded is (second is True)
+    assert pf._probe_live_shop_expanded.call_count == (1 if second == "takeover" else 2)
 
 
 def test_packet_close_once_until_next_shop_gesture(sim):
@@ -336,3 +425,30 @@ def test_native_gestures_still_require_a_current_camera_without_ocr_review(sim, 
         ))
     assert not sim.pf._prepare_live_action_view(sim.st, shop=shop)
     assert not sim.c.swipes and len(sim.c.clicks) == int(shop)
+
+
+@pytest.mark.parametrize("case", ["delayed", "open", "blocked", "manual", "round_change"])
+def test_promotion_sale_returns_to_expanded_camera_without_repeating_gesture(sim, case):
+    sim.c.phase.in_promo_pick = True
+    sim.vis._has_free_pick_prices.return_value = True
+    a = ocr(sim)
+    def after_drag():
+        if case == "delayed":
+            sim.vis.has_detail_panel.side_effect = iter([True, True] + [False] * 10)
+        if case == "open":
+            sim.c.expanded = True
+        if case == "blocked":
+            sim.vis.has_detail_panel.return_value = True
+        if case == "manual":
+            sim.control["pending_commands"].append("pause")
+        if case == "round_change":
+            sim.c.phase.round_num = 13
+    sim.c.after_drag = after_drag
+    if case in ("delayed", "open"):
+        a.sell_bench_unit(1, shop_expanded=True)
+        assert sim.c.expanded and len(sim.c.clicks) == (2 if case == "delayed" else 1)
+    else:
+        with pytest.raises(AutoInputStopped):
+            a.sell_bench_unit(1, shop_expanded=True)
+        assert len(sim.c.clicks) == 1
+    assert len(sim.c.swipes) == 1 and not sim.c.swipes[0][-1]

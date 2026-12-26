@@ -32,7 +32,7 @@ ALPHAARK_DIR = "StrongholdAI-AlphaArk"
 ALPHAARK_ZIP = "StrongholdAI-AlphaArk-{aa_econ}-win64.zip"
 COMPLETE_DIR = "StrongholdAI-V8.2-AlphaArk-Portable"
 COMPLETE_ZIP = "StrongholdAI-V8.2-AlphaArk-Portable-win64.zip"
-FULL_EXPERIENCE_VERSION = "8.3.4"
+FULL_EXPERIENCE_VERSION = "8.3.5.2"
 FULL_EXPERIENCE_DIR = f"StrongholdAI-V{FULL_EXPERIENCE_VERSION}-FullExperience-Portable"
 FULL_EXPERIENCE_ZIP = f"{FULL_EXPERIENCE_DIR}-win64.zip"
 NEUTRAL_ZIP_TIME = (2026, 1, 1, 0, 0, 0)
@@ -426,6 +426,8 @@ def _stage_project_files(
                 "双电表均值 209.7 层（P90 333 层、最高 525 层）。"
             ),
         )
+        _stage_unified_metav3(maa_src, maa_dst)
+        _stage_extra_alphaark_models(maa_src, maa_dst)
         for extra_model in (
             "solo20_junge_tiny3.onnx",
             "solo20_junge_tiny3.facing.npz",
@@ -477,6 +479,86 @@ def _stage_project_files(
         skip_dir=lambda d: d.name in ("__pycache__", "tests", ".pytest_cache"),
         skip_file=lambda f: f.name == "README.md" or f.suffix.lower() == ".pyc" or _is_log_file(f),
     )
+
+
+# Only the two released runner/weight combinations are eligible for redistribution.
+# Pin the manifests (including file lists), then verify every file before staging.
+_EXTRA_ALPHAARK_MODELS = {
+    "alphaark_carry_v2": "a990a938abd9f907175f0d15c843df2148587436a37813201f546c2e2838e8ed",
+    "alphaark_rain_hs5": "5dd641cd083a725482cc3aa704f612308ab511a0f9218f446bdf497ddde2e592",
+}
+
+
+def _stage_extra_alphaark_models(maa_src: Path, maa_dst: Path) -> None:
+    """Source-only checkouts can omit a model. A partial installation must fail the build."""
+    import json
+
+    for variant, expected in _EXTRA_ALPHAARK_MODELS.items():
+        src = maa_src / "models" / variant
+        if not src.exists():
+            continue
+        manifest = src / "manifest.json"
+        if (not manifest.is_file() or not manifest.resolve().is_relative_to(src.resolve())
+                or src.resolve().parent != (maa_src / "models").resolve()):
+            raise RuntimeError(f"{variant} 安装不完整或目录无效")
+        data = manifest.read_bytes()
+        if hashlib.sha256(data).hexdigest() != expected:
+            raise RuntimeError(f"{variant} 组件清单与发布版本不符")
+        info = json.loads(data)
+        if info["variant"] != variant or info["api"] != 1:
+            raise RuntimeError(f"{variant} 清单与目标不符")
+        dst = maa_dst / "models" / variant
+        for filename, digest in info["sha256"].items():
+            component = (src / filename).resolve()
+            if (not component.is_relative_to(src.resolve()) or not component.is_file()
+                    or hashlib.sha256(component.read_bytes()).hexdigest() != digest):
+                raise RuntimeError(f"{variant} 组件校验失败 {filename}")
+            _copy_file(component, dst / filename)
+        (dst / "manifest.json").write_bytes(data)
+
+
+def _stage_unified_metav3(maa_src: Path, maa_dst: Path) -> None:
+    """Stage only declared MetaV3 components, including the separate V6.1 profile."""
+    import json
+
+    src = maa_src / "models" / "unified_metav3"
+    manifest = src / "manifest.json"
+    if not manifest.is_file():
+        if (src / "alphaark_cpu.exe").exists() or (src / "carry_v61").exists():
+            raise RuntimeError("MetaV3 安装不完整，未找到 manifest.json")
+        return  # Source-only checkouts do not include the optional model.
+    raw = manifest.read_bytes()
+    meta = json.loads(raw)
+    hashes = meta.get("sha256")
+    if (meta.get("variant") != "unified_metav3" or meta.get("api") != 1
+            or not isinstance(hashes, dict)):
+        raise RuntimeError("MetaV3 组件清单无效")
+    required = {
+        "alphaark_cpu.exe", "econ-v0.3.2", "econ-v0.3.2.json",
+        "placement-v0.2.0.genrs", "placement-scorer-v0.1.0.bin",
+    }
+    if not (required | {"UnifiedBrain-MetaV3-source.zip", "LICENSE", "NOTICE.md"}) <= hashes.keys():
+        raise RuntimeError("MetaV3 缺少推理器、权重、源码或许可文件")
+    if "profiles" in meta or (src / "carry_v61").exists() or any(n.startswith("carry_v61/") for n in hashes):
+        expected = {"band_bonus": "carry_v61", "band_amiya": "carry_v61"}
+        shared = {n for n in hashes if n.startswith(("data/", "training/"))}
+        shared.update(("alphaark_cpu.exe", "placement-scorer-v0.1.0.bin"))
+        if (meta.get("profiles") != expected
+                or any("carry_v61/" + n not in hashes for n in required)
+                or any(hashes.get("carry_v61/" + n) != hashes[n] for n in shared)):
+            raise RuntimeError("MetaV3 兜底版组件不完整或与上限版引擎不一致")
+
+    dst = maa_dst / "models" / "unified_metav3"
+    for name, digest in hashes.items():
+        if (any(x in name for x in ("..", "\\", ":")) or name.startswith("/")
+                or Path(name).as_posix() != name or name.lower() == "manifest.json"):
+            raise RuntimeError(f"MetaV3 组件路径无效 {name}")
+        path = (src / name).resolve()
+        if (not path.is_relative_to(src.resolve()) or not path.is_file()
+                or hashlib.sha256(path.read_bytes()).hexdigest() != digest):
+            raise RuntimeError(f"MetaV3 组件校验失败 {name}")
+        _copy_file(path, dst / name)
+    (dst / "manifest.json").write_bytes(raw)
 
 
 def _alphaark_release(maa_root: Path, *, stable: bool = False) -> dict[str, str]:
@@ -907,18 +989,31 @@ def _customize_full_experience(stage_root: Path) -> None:
 
 **本工具免费提供。** 无需购买激活码或加入付费群。核对压缩包时请使用同一版本的 SHA-256。
 
-## 启动
+## 开始使用
 
-1. 使用安装版时从开始菜单打开「卫戍协议助手」。使用免安装版时，请先完整解压到本地可写目录。两种版本均内置 Python 和桌面运行环境。
-2. 首次使用可先运行 `离线自检.bat`。它只检查本地模型、桌面组件及抓包环境，不会操作游戏。
-3. 双击 `启动桌面端控制台.bat`，在「开局配置」里选设备。先运行「画面自检」，确认设备和游戏画面正确后再开局。喜欢用浏览器可以运行 `启动实机控制台.bat`。
+1. 完整解压到新的可写目录。请保留旧目录里的预设，不要叠加 旧版的补丁、增量包或模型文件。
+2. 先双击 `离线自检.bat`。自检只检查本地组件和模型，不会连接游戏。
+3. 抓包推荐双击 `启动桌面端控制台(管理员·抓包推荐).bat`。纯 OCR 可以使用 `启动桌面端控制台.bat`。打开游戏，在作战台选择设备，先做画面自检。
+4. 停止托管后，在单人或联机的「通用 AI 模型」里选权重。单人和联机分别记忆选项。切换策略和自动连打不会替换权重。
+5. 联机在「联合模拟」大厅自行搜寻队友。只测一局请关闭自动连打。锁定复奏前先关闭自动刷角标。彩色角标才表示已满，金标仍可继续刷。
+
+## 这版改了什么
+
+- 选奖时等待居中的「轮到你选」动画消失。只在本人轮次选择可定位的卡，用新画面找确认按钮，按本人回执记录实选结果。
+- 满整备区晋升时，核实到干员、精英或装备变化会更新记录后重新决策。证据不足就跳过该槽，避免反复点名或误卖。
+- 抓包购买等待期间，核对待付款画面。回合、卡位、名字、原价和余额都吻合时才补一次确认。已成交不会再买一次。
+- 支持精锐「一次性促销券」的六选二。领取第一件后重新读取剩余装备和实际位置，再选第二件。
+- 部署干员后，若整备区出现与本体共用编号的召唤物，会按目标格、朝向和单位身份核对上场结果，减少误报超时和反复查名。
+- 第 14、15 回合按切场动画等待商店稳定。部署卡在暗色朝向轮盘时，连续两帧核对后只补滑原目标格，不重复拖人。动作是否生效仍要看回执或复核证据。
+- 抓包补位干员按画面名核对、按原棋子名交给模型。未收录的新干员仍会拦截。联机 OCR 恢复时优先保留本人当前回合血量。
+- 提供原生 Python 和 Node.js 两种抓包通道。Npcap 驱动需单独安装，也可直接用管理员入口选择 ETW。
 
 ## 从旧版升级
 
 安装版和免安装版都建议使用新目录。请保留旧版和自己的预设，不要用旧包的模型目录覆盖新包。此版本已包含此前 MuMu 修复，无需另装覆盖包。
 
 - MuMu 建议先用「自动」。如果能看见棋盘却点不动，先确认游戏在前台、没有广告遮挡，再停止任务，切换到「原生 ADB（兼容模式）」。
-- 在「设备与偏好 → 战斗推演摆位」开启或关闭「深度思考」。默认开启，仅 AlphaArk 原版普通回合使用。自动档单人深入、联机快速。也可指定快速（40 次 / 1 秒）、均衡（160 次 / 4 秒）或深入（400 次 / 10 秒）。次数和时间均为上限，联机预留 14 秒用于摆位和就绪。
+- 在「设备与偏好 → 战斗推演摆位」开启或关闭「深度思考」。默认开启。AlphaArk 原版、兜底 V2、幻雨和 MetaV3 等支持此功能的模型在普通回合使用。自动档单人深入、联机快速。也可指定快速（40 次 / 1 秒）、均衡（160 次 / 4 秒）或深入（400 次 / 10 秒）。次数和时间均为上限，联机预留 14 秒用于摆位和就绪。
 
 ## 选择感知模式
 
@@ -980,6 +1075,18 @@ Node.js 的原始许可见 `runtime/node/LICENSE`。
 组件齐全只表示找到了本地文件，实际接入以对局日志为准。切换后端在下次启动任务时生效。
 自定义源和离线回放请用原生后端。组件来源及许可见 `stronghold_maa/packet_sidecar/NOTICE.md`。
 """
+    extra_entries = []
+    for folder, label in (
+        ("unified_metav3", "MetaV3 血狼版（上限）保留原 MetaV3 权重。"),
+        ("unified_metav3/carry_v61", "MetaV3 兜底版 V6.1 使用 IT24，推荐搭配复奏或阿米娅。"),
+        ("alphaark_carry_v2", "AlphaArk 原版999层兜底V2 使用 IT20 经济及摆位权重，采用原生 GELU 双网。"),
+        ("alphaark_rain_hs5", "幻雨之秋高叠层 999 使用 hs-iter5 经济权重和原版摆位。"),
+    ):
+        if (stage_root / "stronghold_maa" / "models" / folder).is_dir():
+            extra_entries.append(f"- {label}目录为 `{folder}`。")
+    if extra_entries:
+        extras = "### 可单独选择的模型\n\n" + "\n".join(extra_entries)
+        guide = guide.replace("## 内置模型\n", "## 内置模型\n\n" + extras + "\n\n### 其他模型\n", 1)
     guide = guide.format(app_version=FULL_EXPERIENCE_VERSION, node_note=node_note,
                          **_alphaark_release(stage_root / "stronghold_maa"))
     (stage_root / "使用说明.md").write_text(guide, encoding="utf-8", newline="\n")
@@ -1630,7 +1737,8 @@ def audit_release_zip(
                         # 5090.4 DPS value and the original relative upstream reference.
                         # A single changed byte or another path must fail the usual checks.
                         public_hashes: dict[tuple[str, str], str] = {}
-                        for aa_model_dir in ("alphaark", "alphaark_stable", "alphaark_bloodwolf", "alphaark_damaztic"):
+                        for aa_model_dir in ("alphaark", "alphaark_stable", "alphaark_bloodwolf", "alphaark_damaztic",
+                                             "unified_metav3", "unified_metav3/carry_v61", *_EXTRA_ALPHAARK_MODELS):
                             source = f"{package}/stronghold_maa/models/{aa_model_dir}/training/econ/versions/v3_1_1/"
                             public_hashes[(source + "cycle_dps2.json", "private_gpu_host")] = (
                                 "b76fa6364b5332274355510998608b74a150ab8c796052e214324113a71e0e80"
