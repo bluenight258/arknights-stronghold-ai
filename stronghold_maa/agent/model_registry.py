@@ -19,6 +19,9 @@ ALPHAARK_CARRY_V23_ID = "alphaark_carry_v23"
 ALPHAARK_CARRY_V4_AMIYA_ID = "alphaark_carry_v4_amiya"
 ALPHAARK_CARRY_V4_BONUS_ID = "alphaark_carry_v4_bonus"
 RAIN_ID = "alphaark_rain_hs5"
+ALPHAARK_COND_V031_ID = "alphaark_cond_v031"
+SIRACUSA_V23_ID = "siracusa_v23"
+VICTORIA_V1_ID = "victoria_v1"
 
 UNIFIED_IDS = (UNIFIED_METAV3_ID, UNIFIED_CARRY_ID)
 CARRY_V4_PREFERRED = {
@@ -26,6 +29,12 @@ CARRY_V4_PREFERRED = {
     ALPHAARK_CARRY_V4_BONUS_ID: ("band_bonus", "band_fund"),
 }
 NATIVE_CARRY_IDS = (ALPHAARK_CARRY_V2_ID, ALPHAARK_CARRY_V23_ID, *CARRY_V4_PREFERRED)
+COMMUNITY_NATIVE_IDS = (ALPHAARK_COND_V031_ID, SIRACUSA_V23_ID, VICTORIA_V1_ID)
+COMMUNITY_SOLO_NATIVE_IDS = frozenset({SIRACUSA_V23_ID, VICTORIA_V1_ID})
+COMMUNITY_NATIVE_PREFERRED = {
+    SIRACUSA_V23_ID: ("band_gain",),
+    VICTORIA_V1_ID: ("band_damaztic",),
+}
 
 
 @dataclass(frozen=True)
@@ -37,6 +46,7 @@ class NativeProfile:
     package: str = ""
     # Legacy single-player routes may still be referenced by saved configurations.
     universal: bool = True
+    play_mode: str = "both"
 
     @property
     def package_id(self) -> str:
@@ -54,11 +64,17 @@ _PROFILES = (
     NativeProfile(ALPHAARK_CARRY_V4_AMIYA_ID, "AlphaArk V4 · 阿米娅特化 S62 IT64", 4),
     NativeProfile(ALPHAARK_CARRY_V4_BONUS_ID, "AlphaArk V4 · 复奏特化 S54 IT24", 4),
     NativeProfile(RAIN_ID, "AlphaArk · 幻雨之秋 · 高叠层 999（hs-iter5）", 5),
-    NativeProfile(ALPHAARK_DAMAZTIC_ID, "AlphaArk · 血狼变形者集群专精版（单人 20）", 6, universal=False),
+    NativeProfile(ALPHAARK_COND_V031_ID, "AlphaArk · 通用条件模型 v0.3.1-cond（单人/联机通用）", 5, "选用", universal=True, play_mode="both"),
+    NativeProfile(SIRACUSA_V23_ID, "Siracusa AI · 叙拉古 V23（铃兰 · 单人 20）", 5, "单人选用", universal=False, play_mode="solo"),
+    NativeProfile(VICTORIA_V1_ID, "Siracusa AI · 维多利亚 V1（变形者集群 · 单人 20）", 5, "单人选用", universal=False, play_mode="solo"),
+    NativeProfile(ALPHAARK_DAMAZTIC_ID, "AlphaArk · 血狼变形者集群专精版（单人 20）", 6, universal=False, play_mode="solo"),
 )
 NATIVE_PROFILES = {p.id: p for p in _PROFILES}
 NATIVE_IDS = tuple(NATIVE_PROFILES)
 UNIVERSAL_ALPHAARK_IDS = tuple(p.id for p in _PROFILES if p.universal)
+SELECTABLE_SOLO_NATIVE_IDS = tuple(
+    p.id for p in _PROFILES if p.universal or p.id in COMMUNITY_SOLO_NATIVE_IDS
+)
 # Catalog revision 1 also distributed these policies. Keep their files and
 # history on upgrade, but never offer them through cached or saved selections.
 RETIRED_PACKAGE_IDS = frozenset({
@@ -84,5 +100,6 @@ def package_profiles(key: str, adapter: str) -> list[dict[str, str]]:
         return [{"id": f"models/{key}.onnx", "label": "选用"}]
     if adapter == "alphaark":
         return [{"id": p.id, "label": p.select_label}
-                for p in _PROFILES if p.universal and p.package_id == key]
+                for p in _PROFILES
+                if (p.universal or p.id in COMMUNITY_SOLO_NATIVE_IDS) and p.package_id == key]
     return []

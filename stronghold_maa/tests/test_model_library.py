@@ -372,3 +372,114 @@ def test_retired_model_stays_on_disk_but_cannot_be_selected_or_reinstalled(sandb
         assert lib.versions(db, key)["1"] == item
     for name in item["files"]:
         assert (lib.models / name).read_bytes() == b"keep this file"
+
+
+def test_cli_and_library_community_install_and_verify(tmp_path, monkeypatch, capsys):
+    import model_library as cli
+    from web_ui import StrongholdWebController
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    import threading
+
+    app_dir = tmp_path / "app"
+    cache_dir = tmp_path / "cache"
+    payload_bytes = b"community-demo-weights"
+    sha = hashlib.sha256(payload_bytes).hexdigest()
+    cached_file = cache_dir / "demo_pack" / "data" / "weights.bin"
+    cached_file.parent.mkdir(parents=True)
+    cached_file.write_bytes(payload_bytes)
+    monkeypatch.setenv("STRONGHOLD_COMMUNITY_CACHE_DIR", str(cache_dir))
+
+    raw = json.dumps({
+        "schema": 1,
+        "updated_at_utc": "2026-12-28T00:00:00Z",
+        "pack_count": 1,
+        "packs": [{
+            "pack_id": "demo_pack",
+            "name": "社区测试包",
+            "source_repo": "author/demo",
+            "release_tag": "v1.0.0",
+            "integration_mode": "pytorch_checkpoint",
+            "auto_download_default": True,
+            "code_license": "MIT",
+            "weights_license": "MIT",
+            "runtime_notes": "社区复用测试",
+            "files": [{
+                "local_relpath": "data/weights.bin",
+                "size_bytes": len(payload_bytes),
+                "sha256": sha,
+                "url": "https://github.com/author/demo/releases/download/v1.0.0/weights.bin",
+            }],
+        }],
+    }).encode("utf-8")
+
+    monkeypatch.setattr(catalog, "download", lambda *args: pytest.fail("unexpected network access"))
+    monkeypatch.setattr(catalog, "download_community", lambda *args: pytest.fail("unexpected network access"))
+
+    lib = ModelLibrary(app_dir)
+    with lib.connect() as db, db:
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS model_feeds (source TEXT PRIMARY KEY, "
+            "checked INTEGER, body BLOB, seen TEXT)"
+        )
+        db.execute(
+            "INSERT OR REPLACE INTO model_feeds VALUES(?,?,?,?)",
+            ("community", 1735344000, raw, "{}"),
+        )
+
+    listed = lib.community_list()
+    assert len(listed) == 1
+    assert listed[0]["id"] == "demo_pack"
+    assert listed[0]["status"] == "reusable_local"
+    assert listed[0]["reusable_bytes"] == len(payload_bytes)
+    assert listed[0]["download_bytes"] == 0
+    serialized = json.dumps(listed, ensure_ascii=False)
+    assert "https://" not in serialized
+    assert str(cache_dir) not in serialized
+
+    install_msg = lib.community_install("demo_pack")
+    assert "落盘" in install_msg
+    listed_after = lib.community_list()
+    assert listed_after[0]["status"] == "installed_weights_only"
+    assert listed_after[0]["installed"] is True
+
+    verify_msg = lib.community_verify("demo_pack")
+    assert "校验通过" in verify_msg
+
+    # CLI 子命令验证（复用临时 app_dir，不触碰真实工作树）。
+    monkeypatch.setattr(cli, "ROOT", app_dir)
+    for argv, expected in (
+        (["model_library.py", "community-list"], '"id": "demo_pack"'),
+        (["model_library.py", "community-install", "demo_pack"], "落盘"),
+        (["model_library.py", "community-verify", "demo_pack"], "校验通过"),
+    ):
+        monkeypatch.setattr(sys, "argv", argv)
+        cli.main()
+        assert expected in capsys.readouterr().out
+
+    # start_model_job 路由白名单、超长 ID 拒绝、实机锁与闲置原生会话释放。
+    ctrl = StrongholdWebController(app_dir)
+    assert not ctrl.start_model_job({"action": "community_install", "id": "a" * 121})[0]
+    assert not ctrl.start_model_job({"action": "community_install", "id": "demo_pack", "url": "https://evil"})[0]
+    ctrl._attached_controller = object()
+    assert not ctrl.start_model_job({"action": "community_install", "id": "demo_pack"})[0]
+    assert not ctrl.start_model_job({"action": "community_verify", "id": "demo_pack"})[0]
+    ctrl._attached_controller = None
+    runner = Mock()
+    cached_brain = SimpleNamespace(is_alphaark=True, runner=runner)
+    shadow = SimpleNamespace(_brains={"old": cached_brain}, _active_brain=cached_brain)
+    ctrl._shadow_controller = shadow
+    done = threading.Event()
+    monkeypatch.setattr(ctrl.library, "community_install", lambda k, report=None: done.set() or f"ok:{k}")
+    assert ctrl.start_model_job({"action": "community_install", "id": "demo_pack"})[0]
+    assert done.wait(timeout=2)
+    runner.close.assert_called_once()
+    assert not shadow._brains and shadow._active_brain is None
+
+    # alphaark.only 精简版必须拒绝社区安装与校验。
+    (app_dir / "alphaark.only").touch()
+    assert lib.community_list() == []
+    with pytest.raises(ModelError, match="精简版"):
+        lib.community_install("demo_pack")
+    with pytest.raises(ModelError, match="精简版"):
+        lib.community_verify("demo_pack")

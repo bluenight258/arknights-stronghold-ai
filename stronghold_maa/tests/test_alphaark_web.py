@@ -1049,6 +1049,30 @@ class TestAlphaArkWebIntegration(unittest.TestCase):
             self.assertNotIn("transition: all", txt)
             self.assertNotIn("aria-controls=", txt)
 
+    def test_community_native_validation_messages_and_solo_card_copy(self) -> None:
+        """校验 web_ui 错误提示包含全部社区原生模型 ID，且单人专用模型卡片不误导显示联机顺位。"""
+        with tempfile.TemporaryDirectory() as td:
+            root = _prepare_temp_root(td)
+            wctrl = StrongholdWebController(root_dir=root)
+            err_bad_id = wctrl._validate_alphaark_request(
+                raw_brain="onnx", raw_model="unknown_native", raw_focus=""
+            )
+            err_coop_prefix = wctrl._validate_alphaark_request(
+                raw_brain="onnx", raw_model="models/coop/alphaark", raw_focus=""
+            )
+            self.assertIsNotNone(err_bad_id)
+            self.assertIsNotNone(err_coop_prefix)
+            for mid in ("alphaark_cond_v031", "siracusa_v23", "victoria_v1"):
+                self.assertIn(mid, err_bad_id)
+            self.assertIn("alphaark_cond_v031", err_coop_prefix)
+            self.assertNotIn("siracusa_v23", err_coop_prefix)
+            self.assertNotIn("victoria_v1", err_coop_prefix)
+
+        models_js = (ROOT / "ui" / "models.js").read_text(encoding="utf-8")
+        self.assertIn('m.supports_coop === false', models_js)
+        self.assertIn('适用模式：仅单人模式（不参与联机）', models_js)
+        self.assertNotIn('<div class="coop-strats">联机策略顺位：', models_js)
+
 
 if __name__ == "__main__":
     unittest.main()

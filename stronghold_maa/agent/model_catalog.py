@@ -9,7 +9,14 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 import zipfile
 
-from .model_registry import NATIVE_CARRY_IDS, reserved_onnx_name
+from .model_registry import (
+    ALPHAARK_COND_V031_ID,
+    COMMUNITY_SOLO_NATIVE_IDS,
+    NATIVE_CARRY_IDS,
+    SIRACUSA_V23_ID,
+    VICTORIA_V1_ID,
+    reserved_onnx_name,
+)
 
 GAME = "2.8.01"
 PLAY_MODES = ("both", "solo", "coop")
@@ -25,10 +32,15 @@ MAX_MODEL = 512 * 1024 * 1024
 # An online catalog cannot add an executable, change runner family or supply a DLL.
 _DUAL = "91c43981889fa063cd17fcd31beeba2c991f7d7b377ce6099d6d1250e35b29fc"
 _BASE = "dc607e265491861572e44cc4a417c68198462b1d2c2d5d1fe8597acc6db99d33"
+COND_RUNNER_SHA256 = "9b1c44e1e9b39f54bf45951b4092ed845dfff58ae259cc17c9e5c4570fa7ab22"
+SIRACUSA_RUNNER_SHA256 = "3e4db7955f705fb22cdbede82869b951e1ed172aa84430db046db75f8b328bf5"
 RUNNERS = {
     "alphaark": _BASE, "alphaark_stable": _BASE,
     "alphaark_bloodwolf": "98170058c3dd98be8c5ce733bac4505711bb5ec45e90b1d85f67d6f4cd3a19d3",
     "alphaark_rain_hs5": "82c20d2e9af4ad5cc337a237b2dbbef917b1adeb79d16d782efa33ebe20b1658",
+    ALPHAARK_COND_V031_ID: COND_RUNNER_SHA256,
+    SIRACUSA_V23_ID: SIRACUSA_RUNNER_SHA256,
+    VICTORIA_V1_ID: SIRACUSA_RUNNER_SHA256,
     **dict.fromkeys(NATIVE_CARRY_IDS, _DUAL), "unified_metav3": _DUAL,
 }
 _VERSION = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}")
@@ -89,7 +101,10 @@ def check_model(key: str, item: dict) -> None:
             key + ".onnx", key + ".facing.npz", key + ".item.npz"})
         require(key + ".item.npz" not in files or key + ".facing.npz" in files)
         return
-    require(item.get("play_mode", "both") == "both", "原生配置的玩法由客户端确定")
+    if key in COMMUNITY_SOLO_NATIVE_IDS:
+        require(item.get("play_mode", "both") == "solo", "此社区原生模型仅支持单人模式")
+    else:
+        require(item.get("play_mode", "both") == "both", "原生配置的玩法由客户端确定")
     require(item["adapter"] == "alphaark" and key in RUNNERS, "此版本不支持该模型适配器")
     require(key + "/manifest.json" in files)
     engines = {key + "/alphaark_cpu.exe"}
@@ -157,6 +172,41 @@ def download(url: str, dest: Path, limit: int, report) -> None:
         code = getattr(exc, "code", None)
         detail = f"HTTP {code}" if code else type(exc).__name__
         raise ModelError(f"无法下载模型资源（{detail}），请检查网络或使用离线导入") from exc
+
+
+def _check_community_url(url: str) -> None:
+    """校验社区下载 URL（含重定向目标）必须符合白名单 HTTPS 规则。"""
+    from .model_feeds import _allowed_download_url
+    require(_allowed_download_url(url), "拒绝来自未知站点或非 HTTPS 的社区模型下载")
+
+
+class _CommunityRedirect(HTTPRedirectHandler):
+    """社区模型下载重定向守卫：逐跳执行与初始 URL 完全一致的白名单校验。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _check_community_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def download_community(url: str, dest: Path, limit: int, report) -> None:
+    """按白名单 HTTPS 与大小上限下载社区权重文件，失败时清理半截文件且不泄露 URL。"""
+    _check_community_url(url)
+    require(type(limit) is int and limit > 0, "下载大小限制无效")
+    request = Request(url, headers={"User-Agent": "StrongholdMAA-ModelLibrary/1"})
+    try:
+        with build_opener(_CommunityRedirect).open(request, timeout=35) as src, dest.open("wb") as out:
+            while chunk := src.read(256 * 1024):
+                require(out.tell() + len(chunk) <= limit, "下载超出声明大小")
+                out.write(chunk)
+                report(out.tell())
+    except OSError as exc:
+        dest.unlink(missing_ok=True)
+        code = getattr(exc, "code", None)
+        detail = f"HTTP {code}" if code else type(exc).__name__
+        raise ModelError(f"无法下载社区模型资源（{detail}），请检查网络或确认本地缓存") from exc
+    except BaseException:
+        dest.unlink(missing_ok=True)
+        raise
 
 
 def asset_url(asset: str, part: dict) -> str:

@@ -1088,3 +1088,134 @@ def test_response_handles_disconnected_workbench_only(error):
         obj._send_bytes(b"abc", "image/png")
         assert obj.close_connection
         obj.wfile.write.assert_called_once()
+
+
+def test_community_ui_reuse_install_verify_and_hides_unlicensed(
+    tmp_path, live_server_factory, qt_browser, monkeypatch
+):
+    """验证社区页零下载复用、安装后校验、无许可与非 HTTPS 条目隐藏安装按钮且无敏感路径泄露。"""
+    import hashlib
+    from agent import model_catalog as catalog
+
+    shutil.copytree(MAA_ROOT / "ui", tmp_path / "ui")
+    cache_dir = tmp_path / "community_cache"
+    weights = b"cached-community-weights-payload"
+    sha = hashlib.sha256(weights).hexdigest()
+    local_file = cache_dir / "cached_demo" / "data" / "weights.bin"
+    local_file.parent.mkdir(parents=True)
+    local_file.write_bytes(weights)
+    monkeypatch.setenv("STRONGHOLD_COMMUNITY_CACHE_DIR", str(cache_dir))
+    monkeypatch.setattr(catalog, "download_community", lambda *args: pytest.fail("禁止触发网络下载"))
+    monkeypatch.setattr(catalog, "download", lambda *args: pytest.fail("禁止触发网络下载"))
+
+    manifest = json.dumps({
+        "schema": 1,
+        "updated_at_utc": "2026-12-28T00:00:00Z",
+        "pack_count": 3,
+        "packs": [
+            {
+                "pack_id": "cached_demo",
+                "name": "本地缓存示例",
+                "source_repo": "author/cached",
+                "release_tag": "v1.0.0",
+                "integration_mode": "pytorch_checkpoint",
+                "auto_download_default": True,
+                "code_license": "MIT",
+                "weights_license": "MIT",
+                "runtime_notes": "测试本地零下载复用",
+                "files": [{
+                    "local_relpath": "data/weights.bin",
+                    "size_bytes": len(weights),
+                    "sha256": sha,
+                    "url": "https://github.com/author/cached/releases/download/v1.0.0/weights.bin",
+                }],
+            },
+            {
+                "pack_id": "private_url_demo",
+                "name": "私有协议示例",
+                "source_repo": "author/private",
+                "release_tag": "v1.0.0",
+                "integration_mode": "onnx_maa_classify",
+                "auto_download_default": True,
+                "code_license": "MIT",
+                "weights_license": "MIT",
+                "runtime_notes": "测试非安全地址禁止获取",
+                "files": [{
+                    "local_relpath": "data/model.onnx",
+                    "size_bytes": 5,
+                    "sha256": "a" * 64,
+                    "url": "file:///private/secret.onnx",
+                }],
+            },
+            {
+                "pack_id": "unlicensed_demo",
+                "name": "无许可示例",
+                "source_repo": "author/unlicensed",
+                "release_tag": "v1.0.0",
+                "integration_mode": "pytorch_checkpoint",
+                "auto_download_default": False,
+                "code_license": "NONE",
+                "weights_license": "未声明",
+                "runtime_notes": "测试无许可禁止获取",
+                "files": [{
+                    "local_relpath": "data/no_license.bin",
+                    "size_bytes": 12,
+                    "sha256": "b" * 64,
+                    "url": "https://github.com/author/unlicensed/releases/download/v1.0.0/no_license.bin",
+                }],
+            },
+        ],
+    }).encode("utf-8")
+
+    server = live_server_factory(tmp_path)
+    ctrl, page = server["controller"], qt_browser
+    monkeypatch.setattr(ctrl, "discover_devices", lambda: {"adb": [], "win32": []})
+    ctrl.model_feeds.automatic = False
+    with ctrl.library.connect() as db, db:
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS model_feeds (source TEXT PRIMARY KEY, "
+            "checked INTEGER, body BLOB, seen TEXT)"
+        )
+        db.execute(
+            "INSERT OR REPLACE INTO model_feeds VALUES(?,?,?,?)",
+            ("community", 1735344000, manifest, "{}"),
+        )
+
+    assert page.open(server["base_url"] + "/")
+    page.wait_for("connected && metadataReady && !byId('btnStart').disabled")
+    assert page.click(".library-open")
+    page.wait_for("!byId('libraryFilters').querySelector('[data-filter=\"community\"]').hidden")
+    assert page.click("#libraryFilters [data-filter='community']")
+    page.wait_for("byId('libraryRows').querySelectorAll('[data-community-id]').length === 3")
+
+    # 1) 本地命中包出现「可零下载复用」与「复用并登记」按钮。
+    cached_text = page.eval_js("byId('libraryRows').querySelector('[data-community-id=\"cached_demo\"]').textContent")
+    assert "可零下载复用" in cached_text and "复用并登记" in cached_text
+
+    # 2) file:///private 合成包不出现「安装」或「复用并登记」按钮。
+    priv_text = page.eval_js("byId('libraryRows').querySelector('[data-community-id=\"private_url_demo\"]').textContent")
+    assert "安装" not in priv_text and "复用并登记" not in priv_text
+
+    # 3) 无许可包显示「未声明许可」且不出现「安装」或「复用并登记」按钮。
+    unlic_text = page.eval_js("byId('libraryRows').querySelector('[data-community-id=\"unlicensed_demo\"]').textContent")
+    assert "未声明许可" in unlic_text and "安装" not in unlic_text and "复用并登记" not in unlic_text
+
+    # 检查 API 与 DOM 绝无敏感路径或 file:// 泄露。
+    api_resp = server["client"].get("/api/model-library")
+    assert api_resp.status_code == 200
+    api_dump = json.dumps(api_resp.json(), ensure_ascii=False)
+    dom_dump = page.eval_js("document.body.innerText")
+    for leaked in ("file://", str(cache_dir), str(tmp_path), "private/secret.onnx"):
+        assert leaked not in api_dump
+        assert leaked not in dom_dump
+
+    # 点击「复用并登记」后零网络落盘，状态切换为「权重已落盘」并出现「校验」按钮。
+    assert page.click("[data-community-id='cached_demo'] button.btn-primary")
+    page.wait_for(
+        "byId('libraryRows').querySelector('[data-community-id=\"cached_demo\"]').textContent.includes('权重已落盘') && "
+        "byId('libraryRows').querySelector('[data-community-id=\"cached_demo\"]').textContent.includes('校验')",
+        timeout_sec=10,
+    )
+    assert page.click("[data-community-id='cached_demo'] button")
+    page.wait_for("byId('libraryNotice').textContent.includes('校验通过')", timeout_sec=10)
+    assert not ctrl._proc and not ctrl._model_job["busy"] and not page.console_errors

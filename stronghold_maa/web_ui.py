@@ -403,7 +403,9 @@ from agent import model_upload  # noqa: E402
 from agent.model_registry import (  # noqa: E402
     ALPHAARK_MODEL_ID, ALPHAARK_STABLE_ID, ALPHAARK_BLOODWOLF_ID, ALPHAARK_DAMAZTIC_ID,
     ALPHAARK_CARRY_V2_ID, ALPHAARK_CARRY_V23_ID, RAIN_ID, UNIFIED_METAV3_ID, UNIFIED_CARRY_ID,
-    UNIVERSAL_ALPHAARK_IDS, NATIVE_IDS, NATIVE_PROFILES, native_intent,
+    ALPHAARK_COND_V031_ID, SIRACUSA_V23_ID, VICTORIA_V1_ID,
+    COMMUNITY_NATIVE_IDS, COMMUNITY_SOLO_NATIVE_IDS, COMMUNITY_NATIVE_PREFERRED,
+    SELECTABLE_SOLO_NATIVE_IDS, UNIVERSAL_ALPHAARK_IDS, NATIVE_IDS, NATIVE_PROFILES, native_intent,
     ALPHAARK_CARRY_V4_AMIYA_ID, CARRY_V4_PREFERRED, NATIVE_CARRY_IDS,
 )
 from agent.onnx_brain import (  # noqa: E402
@@ -1482,6 +1484,8 @@ class StrongholdWebController:
     _is_alphaark_model_intent = staticmethod(native_intent)
 
     def _native_status(self, key: str) -> dict[str, Any]:
+        if key in COMMUNITY_NATIVE_IDS:
+            return self._community_native_status(key)
         if key in CARRY_V4_PREFERRED:
             return self._native_carry_status(key)
         return {
@@ -1497,6 +1501,8 @@ class StrongholdWebController:
         }[key]()
 
     def _native_entry(self, key: str, status: dict[str, Any]) -> dict[str, Any]:
+        if key in COMMUNITY_NATIVE_IDS:
+            return self._build_community_native_entry(key, status)
         if key in NATIVE_CARRY_IDS:
             return self._build_native_carry_model_entry(key)
         return {
@@ -1664,6 +1670,66 @@ class StrongholdWebController:
             return rain_status()
         except Exception as exc:
             return {"available": False, "error": f"幻雨之秋模型检查失败 {exc}"}
+
+    def _community_native_status(self, key: str) -> dict[str, Any]:
+        """按工作台 root_dir 查询社区原生模型状态，支持临时测试目录隔离。"""
+        target_dir = self.root_dir / "models" / key
+        if not (target_dir / "manifest.json").is_file():
+            return {"available": False, "error": f"未安装 models/{key}"}
+        try:
+            from agent.alphaark_community import community_native_status
+            return community_native_status(key, root=target_dir)
+        except Exception as exc:
+            return {"available": False, "error": f"{key} 状态检查异常：{exc}"}
+
+    def _build_community_native_entry(self, key: str, status: dict[str, Any]) -> dict[str, Any]:
+        """构建社区原生模型的前端展示条目，严格标注单人/通用边界与模拟器评测提示。"""
+        is_solo_only = key in COMMUNITY_SOLO_NATIVE_IDS
+        preferred = COMMUNITY_NATIVE_PREFERRED.get(key, ("band_bonus",))
+        labels = [LABELS.get(b, b) for b in preferred]
+        if key == ALPHAARK_COND_V031_ID:
+            desc = "社区通用条件经济模型（3000 条件单网络，econ-v0.3.1-cond）+ 原版摆位 v0.2.0 与评分 v0.1.0，支持单人与联机。"
+            econ, placement, size_mb = "0.3.1-cond", "0.2.0", 16.0
+        elif key == SIRACUSA_V23_ID:
+            desc = "社区叙拉古 V23 双网（ops15_env，含铃兰主动技头），仅支持单人规程 20。"
+            econ, placement, size_mb = "siracusa-v23", "gen3", 13.5
+        else:
+            desc = "社区维多利亚 V1 双网（变形者集群 + 单自选莫菲丝），仅支持单人规程 20。原作者仅完成模拟器评测，实机运行请留意观察。"
+            econ, placement, size_mb = "victoria-v1", "vic1", 13.5
+        econ = str(status.get("econ") or econ)
+        placement = str(status.get("placement") or placement)
+        return {
+            "exists": True,
+            "virtual": True,
+            "kind": ALPHAARK_MODEL_ID,
+            "category": "solo" if is_solo_only else "universal",
+            "supports_solo": True,
+            "supports_coop": not is_solo_only,
+            "model_facing": False,
+            "model_items": False,
+            "id": key,
+            "display_name": NATIVE_PROFILES[key].display_name,
+            "desc": desc,
+            "preferred_strategies": labels,
+            "coop_fallback_ids": [] if is_solo_only else list(default_coop_fallbacks_for_model(key)),
+            "first_choice": labels[0],
+            "name": key,
+            "size_mb": size_mb,
+            "obs_dim": 0,
+            "num_actions": 0,
+            "arch_label": f"社区原生 CPU · 经济 {econ} / 摆位 {placement} / 评分 v0.1.0",
+            "updated_at": "-",
+            "alphaark": {
+                "available": True,
+                "error": "",
+                "variant": key,
+                "economy_version": econ,
+                "placement_version": placement,
+                "preferred_strategy_id": preferred[0],
+                "preferred_strategy_label": labels[0],
+                "portable_default": False,
+            },
+        }
 
     def _build_rain_entry(self, status):
         entry = self._build_alphaark_model_entry(status)
@@ -1935,11 +2001,16 @@ class StrongholdWebController:
         norm_parts = [p.lower() for p in raw_model.replace("\\", "/").split("/") if p]
         if "coop" in norm_parts or len(norm_parts) > 1 or raw_model not in NATIVE_IDS:
             if "coop" in norm_parts:
-                return "AlphaArk 禁止拼接 models/coop/ 前缀，联机请使用 --play-mode coop --model alphaark、alphaark_stable、alphaark_bloodwolf、unified_metav3、unified_metav3_carry、alphaark_carry_v2、alphaark_carry_v23、alphaark_carry_v4_amiya、alphaark_carry_v4_bonus 或 alphaark_rain_hs5。"
-            return "AlphaArk 模型标识必须为精确小写 alphaark、alphaark_stable、alphaark_bloodwolf、unified_metav3、unified_metav3_carry、alphaark_carry_v2、alphaark_carry_v23、alphaark_carry_v4_amiya、alphaark_carry_v4_bonus 或 alphaark_rain_hs5，禁止拼接 models/ 前缀、.onnx 后缀或修改大小写。"
+                coop_ids = "、".join(UNIVERSAL_ALPHAARK_IDS[:-1]) + " 或 " + UNIVERSAL_ALPHAARK_IDS[-1]
+                return f"AlphaArk 禁止拼接 models/coop/ 前缀，联机请使用 --play-mode coop --model {coop_ids}。"
+            all_ids = "、".join(NATIVE_IDS[:-1]) + " 或 " + NATIVE_IDS[-1]
+            return f"AlphaArk 模型标识必须为精确小写 {all_ids}，禁止拼接 models/ 前缀、.onnx 后缀或修改大小写。"
         eff_play_mode = normalize_play_mode(play_mode, zone=zone, coop_flag=coop_flag, game_mode=game_mode)
         if raw_model == ALPHAARK_DAMAZTIC_ID and eff_play_mode == PLAY_MODE_COOP:
             return "变形者集群专精版仅支持单人专精，联机请选用原版 AlphaArk 或血狼多策略版。"
+        if raw_model in COMMUNITY_SOLO_NATIVE_IDS and eff_play_mode == PLAY_MODE_COOP:
+            label = NATIVE_PROFILES[raw_model].display_name
+            return f"{label} 仅支持单人模式，联机请选用原版 AlphaArk 或 alphaark_cond_v031。"
         valid_game_modes = {
             "",
             "mode_single_20",
@@ -2076,6 +2147,11 @@ class StrongholdWebController:
         if upload is not None:
             # Only the bounded file endpoint supplies this server-owned snapshot.
             action = "import"
+        elif action in ("community_install", "community_verify"):
+            if (set(payload) - {"action", "id", "version"}
+                    or not isinstance(key, str) or not (0 < len(key) <= 120)
+                    or not isinstance(version, str) or len(version) > 64):
+                return False, "模型库请求无效"
         elif (action not in ("sync", "install", "use", "verify")
                 or set(payload) - {"action", "id", "version"}
                 or not all(isinstance(v, str) and len(v) <= 64 for v in (key, version))
@@ -2088,7 +2164,7 @@ class StrongholdWebController:
                                      or (self._proc is not None and self._proc.poll() is None)
                                      or live_task_running(self.debug_dir)):
                 return False, "请先停止实机任务"
-            if action in ("install", "use", "import") and self._shadow_controller is not None:
+            if action in ("install", "use", "import", "community_install") and self._shadow_controller is not None:
                 # Manual recalculation caches sessions by path, not weight version.
                 # Release idle native executables before renaming their directories.
                 for brain in self._shadow_controller._brains.values():
@@ -2118,6 +2194,10 @@ class StrongholdWebController:
                     message = self.library.install(key, report=progress, expected_version=version)
                 elif action == "use":
                     message = self.library.use(key, version)
+                elif action == "community_install":
+                    message = self.library.community_install(key, report=progress)
+                elif action == "community_verify":
+                    message = self.library.community_verify(key)
                 else:
                     message = self.library.verify(key)
             except ModelError as exc:
@@ -2143,7 +2223,13 @@ class StrongholdWebController:
         only_aa = (self.root_dir / "alphaark.only").is_file()
         models_dir = self.root_dir / "models"
         items: list[tuple[int, dict[str, Any]]] = []
-        for key in (ALPHAARK_MODEL_ID,) if only_aa else UNIVERSAL_ALPHAARK_IDS:
+        if only_aa:
+            native_keys = (ALPHAARK_MODEL_ID,)
+        elif mode == PLAY_MODE_COOP:
+            native_keys = UNIVERSAL_ALPHAARK_IDS
+        else:
+            native_keys = SELECTABLE_SOLO_NATIVE_IDS
+        for key in native_keys:
             status = self._native_status(key)
             if status.get("available"):
                 items.append((NATIVE_PROFILES[key].order, self._native_entry(key, status)))
@@ -2284,6 +2370,7 @@ class StrongholdWebController:
         carry_v2_st = self.get_alphaark_carry_v2_status()
         carry_v23_st = self.get_alphaark_carry_v23_status()
         carry_v4 = {key: self._native_carry_status(key) for key in CARRY_V4_PREFERRED}
+        community_st = {key: self._community_native_status(key) for key in COMMUNITY_NATIVE_IDS}
         portable_default = bool(aa_st.get("available") and self._is_alphaark_portable_default())
         models = self.list_available_models()
         coop_models = self.list_coop_models()
@@ -2326,6 +2413,8 @@ class StrongholdWebController:
                 "alphaark_carry_v23_error": str(carry_v23_st.get("error") or ""),
                 **{key + "_available": bool(info.get("available")) for key, info in carry_v4.items()},
                 **{key + "_error": str(info.get("error") or "") for key, info in carry_v4.items()},
+                **{key + "_available": bool(info.get("available")) for key, info in community_st.items()},
+                **{key + "_error": str(info.get("error") or "") for key, info in community_st.items()},
                 "portable_default": portable_default,
                 "economy_version": "v" + str(aa_st.get("econ") or "0.3.2"),
                 "placement_version": "v" + str(aa_st.get("placement") or "0.2.0"),

@@ -60,6 +60,9 @@ def main():
     use.add_argument("id")
     use.add_argument("version")
     actions.add_parser("verify", help="校验当前版本").add_argument("id")
+    actions.add_parser("community-list", help="查看已缓存社区模型与本机复用/安装状态")
+    actions.add_parser("community-install", help="零重复复用或安装指定社区权重包").add_argument("id")
+    actions.add_parser("community-verify", help="复验已安装的社区权重包完整性").add_argument("id")
     local = actions.add_parser("import-onnx", help="导入可信本地通用 ONNX 与同名配套网络")
     pack = actions.add_parser("pack-onnx", help="检查并导出独立的 .shmodel 模型包")
     for sub in (local, pack):
@@ -91,6 +94,12 @@ def main():
             print(library.use(args.id, args.version))
         elif args.action == "verify":
             print(library.verify(args.id))
+        elif args.action == "community-list":
+            print(json.dumps(library.community_list(), ensure_ascii=False, indent=2))
+        elif args.action == "community-install":
+            print(library.community_install(args.id, print))
+        elif args.action == "community-verify":
+            print(library.community_verify(args.id))
         elif args.action == "pack-onnx":
             checksum = pack_onnx(args.path, args.output, args.id, args.version, args.name,
                                  args.description, args.author, args.play_mode)

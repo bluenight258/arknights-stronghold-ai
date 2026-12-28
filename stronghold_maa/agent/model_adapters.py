@@ -6,11 +6,12 @@ from pathlib import Path
 import zipfile
 
 from .model_catalog import ModelError, require
-from .model_registry import NATIVE_CARRY_IDS
+from .model_registry import COMMUNITY_NATIVE_IDS, NATIVE_CARRY_IDS
 
 
 def _native(root: Path, key: str, files: dict) -> None:
     from . import alphaark_runtime as engine
+    from .alphaark_community import check_community_native
     from .alphaark_rain import check_rain
 
     directory = root / key
@@ -19,7 +20,9 @@ def _native(root: Path, key: str, files: dict) -> None:
     # invoking even its file validator. Keep the original bytes unchanged.
     require(all(files.get(key + "/" + name) == sha and isinstance(sha, str)
                 for name, sha in meta["sha256"].items()), "原生模型清单与发布内容不一致")
-    if key in NATIVE_CARRY_IDS:
+    if key in COMMUNITY_NATIVE_IDS:
+        check_community_native(key, root=directory, force=True)
+    elif key in NATIVE_CARRY_IDS:
         engine._check_native_carry_install(directory, key, force=True)
     else:
         check = {

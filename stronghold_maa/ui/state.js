@@ -10,6 +10,38 @@ const RAIN_TITLE = "AlphaArk · 幻雨之秋 · 999 层";
 const UNIFIED_CARRY_ID = "unified_metav3_carry";
 const ALPHAARK_CARRY_V2_ID = "alphaark_carry_v2";
 const ALPHAARK_CARRY_V23_ID = "alphaark_carry_v23";
+const ALPHAARK_COND_V031_ID = "alphaark_cond_v031";
+const SIRACUSA_V23_ID = "siracusa_v23";
+const VICTORIA_V1_ID = "victoria_v1";
+const COMMUNITY_NATIVE_META = new Map([
+  [ALPHAARK_COND_V031_ID, {
+    name: "AlphaArk · 通用条件模型 v0.3.1-cond（单人/联机通用）",
+    tag: "条件单网 · v0.3.1-cond",
+    note: "社区 3000 条件单网络 + 原版摆位 v0.2.0 / 评分 v0.1.0",
+    bands: ["band_bonus"],
+    soloOnly: false,
+    econ: "0.3.1-cond",
+    placement: "0.2.0",
+  }],
+  [SIRACUSA_V23_ID, {
+    name: "Siracusa AI · 叙拉古 V23（铃兰 · 单人 20）",
+    tag: "叙拉古 V23 · 仅单人",
+    note: "ops15_env 双网 · 含铃兰主动技头 · 仅支持单人规程 20",
+    bands: ["band_gain"],
+    soloOnly: true,
+    econ: "siracusa-v23",
+    placement: "gen3",
+  }],
+  [VICTORIA_V1_ID, {
+    name: "Siracusa AI · 维多利亚 V1（变形者集群 · 单人 20）",
+    tag: "维多利亚 V1 · 仅单人",
+    note: "原作者仅完成模拟器评测，实机运行请留意观察",
+    bands: ["band_damaztic"],
+    soloOnly: true,
+    econ: "victoria-v1",
+    placement: "vic1",
+  }],
+]);
 const CARRY_V4 = new Map([
   ["alphaark_carry_v4_amiya", {
     name: "AlphaArk V4 · 阿米娅特化 S62 IT64", version: "v4-S62-IT64",
@@ -33,6 +65,7 @@ const ALPHAARK_MODEL_IDS = new Set([
   ALPHAARK_CARRY_V2_ID,
   ALPHAARK_CARRY_V23_ID,
   ...CARRY_V4.keys(),
+  ...COMMUNITY_NATIVE_META.keys(),
 ]);
 const ALPHAARK_DISPLAY_NAME = "AlphaArk · 原版（单人/联机通用）";
 const ALPHAARK_STABLE_DISPLAY_NAME = "AlphaArk · 原版低换位（单人/联机通用）";
@@ -84,6 +117,7 @@ const DEFAULT_COOP_FALLBACKS = {
 for (const [key, profile] of CARRY_V4) {
   DEFAULT_COOP_FALLBACKS[key] = [...new Set([...profile.bands, ...DEFAULT_COOP_FALLBACKS.alphaark_carry_v23])];
 }
+DEFAULT_COOP_FALLBACKS[ALPHAARK_COND_V031_ID] = [...DEFAULT_COOP_FALLBACKS.alphaark];
 
 const DECISION_MODE_META = {
   model: {
@@ -189,6 +223,12 @@ let alphaArkMeta = {
   alphaark_carry_v2_error: "",
   alphaark_carry_v23_available: false,
   alphaark_carry_v23_error: "",
+  alphaark_cond_v031_available: false,
+  alphaark_cond_v031_error: "",
+  siracusa_v23_available: false,
+  siracusa_v23_error: "",
+  victoria_v1_available: false,
+  victoria_v1_error: "",
   portable_default: false,
   economy_version: "v0.3.2",
   placement_version: "v0.2.0",

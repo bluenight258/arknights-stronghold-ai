@@ -90,6 +90,13 @@ class ModelStore:
                     id TEXT, version TEXT, body TEXT NOT NULL, PRIMARY KEY(id, version));
                 CREATE TABLE IF NOT EXISTS active (id TEXT PRIMARY KEY, version TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS pending (id TEXT PRIMARY KEY, body TEXT, previous TEXT);
+                CREATE TABLE IF NOT EXISTS community_installs (
+                    pack_id TEXT PRIMARY KEY,
+                    version TEXT NOT NULL,
+                    body TEXT NOT NULL,
+                    installed_at INTEGER NOT NULL,
+                    verified_at INTEGER NOT NULL
+                );
             """)
             yield db
 
@@ -197,7 +204,7 @@ class ModelStore:
         if self.swap.is_dir():
             shutil.rmtree(self.swap)
 
-    def _publish(self, db, key, item):
+    def _publish(self, db, key, item, *, after_commit_db=None):
         units = _units(key, item)
         before = [n for n in units if (self.models / n).exists()]
         old = self.swap / "old"
@@ -214,6 +221,8 @@ class ModelStore:
         with db:
             self._remember(db, key, item)
             db.execute("DELETE FROM pending WHERE id=?", (key,))
+            if after_commit_db is not None:
+                after_commit_db(db)
 
     @staticmethod
     def _remember(db, key, item):
@@ -233,7 +242,7 @@ class ModelStore:
                     "已有本地模型与记录不符，为保护原文件已停止。请先在其他目录备份并移走该模型。")
         return current
 
-    def adopt(self, db, key, item):
+    def adopt(self, db, key, item, *, after_commit_db=None):
         """Register matching manually installed packages without rewriting any file."""
         with self._live_guard():
             require(_matches(self.models, key, item), "本地模型与目录版本不符")
@@ -248,6 +257,8 @@ class ModelStore:
                     copy.replace(self.objects / sha)
             with db:
                 self._remember(db, key, item)
+                if after_commit_db is not None:
+                    after_commit_db(db)
 
     def cached(self, sha):
         path = self.objects / sha
@@ -260,7 +271,7 @@ class ModelStore:
             with self.writing():
                 pass
 
-    def activate(self, db, key, item, *, source: Path | None = None):
+    def activate(self, db, key, item, *, source: Path | None = None, after_commit_db=None):
         self.check_target(db, key, item)
         new = self.swap / "new"
         self.swap.mkdir()
@@ -285,7 +296,7 @@ class ModelStore:
                 self.models.mkdir(exist_ok=True)
                 self.check_target(db, key, item)
                 try:
-                    self._publish(db, key, item)
+                    self._publish(db, key, item, after_commit_db=after_commit_db)
                 finally:
                     self._recover(db)
         finally:
