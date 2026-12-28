@@ -270,6 +270,16 @@ class PacketMatchState:
         self.strategy_command_round = None
         self.strategy_skill_ready = None
 
+    def _is_draggable_band_gain_command(self) -> bool:
+        """仅放行铃兰『御守之力』可拖拽主动技，防止误拖拜松等点击型主动策略。"""
+        cmd_sid = self.strategy_command_strategy_id
+        cmd_id = self.strategy_command_id
+        return (
+            cmd_sid == "band_gain"
+            or cmd_id == "aceffect_band_97"
+            or (not cmd_sid and self.strategy_id == "band_gain")
+        )
+
     @property
     def is_coop_mode(self) -> bool:
         return bool(self.mode_id and str(self.mode_id).startswith("mode_multi_"))
@@ -590,7 +600,7 @@ class PacketMatchState:
                     if allow_round_regress or self.round_num is None or clamped_r >= self.round_num:
                         if clamped_r != self.round_num:
                             self.round_started_mono = time.monotonic()
-                            if self.round_num is not None:
+                            if self.round_num is not None and clamped_r > self.round_num:
                                 self._clear_strategy_command()
                         self.round_num = clamped_r
                     break
@@ -717,8 +727,13 @@ class PacketMatchState:
                     self.enemy_effects = sum_effs
         raw_cmd = p.get("command")
         if isinstance(raw_cmd, dict):
+            is_stale_cmd_round = (
+                self.strategy_command_round is not None
+                and self.round_num is not None
+                and self.round_num < self.strategy_command_round
+            )
             cmd_limit = _safe_int(raw_cmd.get("limit"))
-            if cmd_limit is not None and cmd_limit > 0:
+            if not is_stale_cmd_round and cmd_limit is not None and cmd_limit > 0:
                 cmd_used = _safe_int(raw_cmd.get("used"))
                 cmd_left = _safe_int(raw_cmd.get("left"))
                 if cmd_left is None and cmd_used is not None:
@@ -733,7 +748,8 @@ class PacketMatchState:
                 self.strategy_command_cost = cost_val
                 self.strategy_command_round = self.round_num
                 self.strategy_skill_ready = bool(
-                    self.strategy_command_left > 0
+                    self._is_draggable_band_gain_command()
+                    and self.strategy_command_left > 0
                     and (self.money is None or self.money >= cost_val)
                 )
         elif (
@@ -743,7 +759,8 @@ class PacketMatchState:
             and self.strategy_command_round == self.round_num
         ):
             self.strategy_skill_ready = bool(
-                self.strategy_command_left > 0
+                self._is_draggable_band_gain_command()
+                and self.strategy_command_left > 0
                 and (self.money is None or self.money >= self.strategy_command_cost)
             )
 
@@ -831,7 +848,8 @@ class PacketMatchState:
             self.wave_enemies.clear()
             self.enemy_effects.clear()
             self.enemy_buff_summary.clear()
-            self._clear_strategy_command()
+            if clamped_incoming > prev_round:
+                self._clear_strategy_command()
 
         # 310 is often only a teammate's change. Absence of our state in
         # that delta cannot cancel a confirmed 307 for the same seat and turn.

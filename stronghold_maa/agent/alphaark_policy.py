@@ -1954,7 +1954,9 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             or getattr(owner, "_strategy_skill_blocked_round", None) == rnd
         )
         q["strategy_skill_ready"] = bool(
-            not skill_blocked and getattr(st, "strategy_skill_ready", None) is True
+            not skill_blocked
+            and q["band"] == "band_gain"
+            and getattr(st, "strategy_skill_ready", None) is True
         )
         q.update(froze=self.froze, fielded=sorted(self.fielded), benched=sorted(self.benched),
                  linked=sorted(self.links), links=[list(v) for v in sorted(self.links.items())])

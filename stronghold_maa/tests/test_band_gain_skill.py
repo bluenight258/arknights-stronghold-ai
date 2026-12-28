@@ -393,9 +393,9 @@ def test_band_gain_skill_obscured_ocr_and_two_retry_cap_fallback(demo, monkeypat
     assert drag_board.call_count == 3
     assert turn_retry._strategy_skill_attempts == 1
 
-    # D. 抓包模式按 command id=aceffect_band_97 识别并确认生效（无需 strategy_id）
+    # D. 抓包模式按 command id=aceffect_band_97 识别并确认生效（command 未带 strategy_id，但当前策略为 band_gain）
     o.info_source = "packet"
-    b.env.strategy_id = ""
+    b.set_strategy("band_gain")
     o.match_strategy_id = ""
     pk_state = PacketMatchState(
         round_num=4,
@@ -428,3 +428,198 @@ def test_band_gain_skill_obscured_ocr_and_two_retry_cap_fallback(demo, monkeypat
     assert b._strategy_skill_blocked_round == 4
     assert turn_pk._verified_details == {}
     assert turn_pk._reviewed_slots == set()
+
+
+def test_non_band_gain_command_never_enables_or_drags_strategy_skill(demo, monkeypatch) -> None:
+    # 1) 抓包层：拜松点击型主动策略 command 必须投影为 False
+    st_bison = PacketMatchState()
+    st_bison.apply_event(
+        PacketEvent(
+            seq=1,
+            ts=1.0,
+            kind="round_sync",
+            payload={
+                "round_num": 2,
+                "money": 6,
+                "strategy_id": "band_bison",
+                "command": {
+                    "id": "aceffect_band_bison",
+                    "name": "打包速递",
+                    "strategy_id": "band_bison",
+                    "cost": 0,
+                    "used": 0,
+                    "limit": 1,
+                    "left": 1,
+                },
+            },
+        )
+    )
+    assert st_bison.strategy_skill_ready is False
+    assert st_bison.to_live_screen_state().strategy_skill_ready is False
+
+    # 即便历史 strategy_id 为 band_gain，显式携带非 band_gain command 仍必须置 False
+    st_mismatch = PacketMatchState(strategy_id="band_gain")
+    st_mismatch.apply_event(
+        PacketEvent(
+            seq=2,
+            ts=2.0,
+            kind="round_sync",
+            payload={
+                "round_num": 2,
+                "money": 6,
+                "command": {
+                    "id": "aceffect_band_bison",
+                    "strategy_id": "band_bison",
+                    "cost": 0,
+                    "used": 0,
+                    "limit": 1,
+                    "left": 1,
+                },
+            },
+        )
+    )
+    assert st_mismatch.strategy_skill_ready is False
+
+    # 2) 策略层与执行层：即使外部强行传入 strategy_skill_ready=True，非 band_gain 也不下发/不拖拽
+    o, b, runner, st, device = demo
+    o.info_source = "packet"
+    o._packet_bridge = SimpleNamespace(state=st_bison)
+    b.set_strategy("band_bison")
+    o.match_strategy_id = "band_bison"
+    st.strategy_skill_ready = True
+    seat = b.observe(o, st, (), map_id="m10")
+    assert seat.state["strategy_skill_ready"] is False
+
+    board_uid = seat.state["board"][0]["uid"]
+    runner.rows = [
+        {"kind": "strategy_skill", "target_uid": board_uid, "logit": 9.0},
+        {"kind": "end", "logit": 1.0},
+    ]
+    drag_board = Mock()
+    monkeypatch.setattr(NativeMaaActions, "drag_active_strategy_to_board_cell", drag_board)
+    monkeypatch.setattr(AlphaArkTurn, "_reposition", lambda self, _seat: None)
+    actor = NativeMaaActions(device, o.geo, 1280, 720, dry_run=False, ui_scale=1.0)
+    turn = AlphaArkTurn(o, b, None, device, 1.0, [])
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    turn.step(actor, st, frame, set(), set(), "m10", lambda _s: True)
+    last_rank = [c for c in runner.calls if c[0] == "rank"][-1][1]
+    assert last_rank["strategy_skill_ready"] is False
+    drag_board.assert_not_called()
+    assert turn.ended is True
+
+
+def test_packet_mode_missing_command_ocr_fallback_confirms_dim_icon_on_first_try(demo, monkeypatch) -> None:
+    o, b, runner, st, device = demo
+    o.info_source = "packet"
+    b.set_strategy("band_gain")
+    o.match_strategy_id = "band_gain"
+    # 抓包状态无本回合 command，且拖拽后抓包字段完全不变
+    pk_state = PacketMatchState(round_num=3, money=5, strategy_id="band_gain")
+    o._packet_bridge = SimpleNamespace(state=pk_state)
+
+    st_r3 = copy.deepcopy(st)
+    st_r3.round_num = 3
+    st_r3.money = 5
+    st_r3.strategy_skill_ready = None
+
+    board_uid = b.observe(o, st_r3, (), map_id="m10").state["board"][0]["uid"]
+    runner.rows = [
+        {"kind": "strategy_skill", "target_uid": board_uid, "logit": 9.0},
+        {"kind": "end", "logit": 1.0},
+    ]
+
+    # 拖拽前亮态 True -> 第 1 次复拍仍亮态 True（触发单次 180ms 等待复拍）-> 第 2 次复拍转灰 False 确认生效
+    detect_seq = iter([True, True, False])
+    o.vision.detect_active_strategy_ready = Mock(side_effect=lambda *_a, **_kw: next(detect_seq))
+    drag_board = Mock()
+    monkeypatch.setattr(NativeMaaActions, "drag_active_strategy_to_board_cell", drag_board)
+    sleep_calls: list[int] = []
+    monkeypatch.setattr(NativeMaaActions, "_sleep", lambda _self, ms: sleep_calls.append(ms))
+
+    actor = NativeMaaActions(device, o.geo, 1280, 720, dry_run=False, ui_scale=1.0)
+    turn = AlphaArkTurn(o, b, None, device, 1.0, [])
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    turn.step(actor, st_r3, frame, set(), set(), "m10", lambda _s: True)
+
+    assert drag_board.call_count == 1
+    assert 180 in sleep_calls
+    assert turn._strategy_skill_attempts == 0
+    assert turn._strategy_skill_spent_round == 3
+    assert b._strategy_skill_blocked_round == 3
+
+
+def test_stale_previous_round_packet_preserves_current_strategy_skill_ready() -> None:
+    st_pm = PacketMatchState()
+    st_pm.apply_event(
+        PacketEvent(
+            seq=10,
+            ts=40.0,
+            kind="round_sync",
+            payload={
+                "round_num": 4,
+                "money": 6,
+                "strategy_id": "band_gain",
+                "command": {
+                    "id": "aceffect_band_97",
+                    "strategy_id": "band_gain",
+                    "cost": 0,
+                    "used": 0,
+                    "limit": 1,
+                    "left": 1,
+                },
+            },
+        )
+    )
+    assert st_pm.strategy_command_round == 4
+    assert st_pm.strategy_skill_ready is True
+
+    # 迟到的 R3 旧回合包（无 command 且低资金）不得误清 R4 已就绪状态
+    st_pm.apply_event(
+        PacketEvent(
+            seq=11,
+            ts=40.5,
+            kind="round_sync",
+            payload={"round_num": 3, "money": 0},
+        )
+    )
+    assert st_pm.strategy_command_round == 4
+    assert st_pm.strategy_command_left == 1
+    assert st_pm.strategy_skill_ready is True
+
+    # 迟到的 R3 旧命令包（used=1, left=0）也不得覆盖 R4 已就绪状态
+    st_pm.apply_event(
+        PacketEvent(
+            seq=12,
+            ts=40.8,
+            kind="round_sync",
+            payload={
+                "round_num": 3,
+                "money": 0,
+                "command": {
+                    "id": "aceffect_band_97",
+                    "strategy_id": "band_gain",
+                    "cost": 0,
+                    "used": 1,
+                    "limit": 1,
+                    "left": 0,
+                },
+            },
+        )
+    )
+    assert st_pm.strategy_command_round == 4
+    assert st_pm.strategy_command_left == 1
+    assert st_pm.strategy_skill_ready is True
+
+    # 推进至 R5（无 command）时正常清空
+    st_pm.apply_event(
+        PacketEvent(
+            seq=13,
+            ts=50.0,
+            kind="round_sync",
+            payload={"round_num": 5, "money": 8},
+        )
+    )
+    assert st_pm.strategy_command_id == ""
+    assert st_pm.strategy_command_round is None
+    assert st_pm.strategy_command_left is None
+    assert st_pm.strategy_skill_ready is None

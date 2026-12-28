@@ -1224,12 +1224,13 @@ class AlphaArkTurn:
             self._strategy_skill_spent_round == round_token
             or self._strategy_skill_attempts >= 2
         )
+        band_gain_active = self._is_band_gain_active()
         st_for_observe = st
         if (
             not preview
             and not skill_blocked
             and getattr(st, "strategy_skill_ready", None) is None
-            and self._is_band_gain_active()
+            and band_gain_active
             and img is not None
             and not self._packet_has_command_for_round(st)
             and hasattr(o.vision, "detect_active_strategy_ready")
@@ -1288,7 +1289,7 @@ class AlphaArkTurn:
         held_round = getattr(o, "_alpha_skip_refresh_round", None)
         skip_refresh = held_round is not None and o._state_round_token(st) in (None, held_round)
         decision_blocked = set(blocked) | {ACT_REFRESH} if skip_refresh else blocked
-        if skill_blocked or getattr(st_for_observe, "strategy_skill_ready", None) is not True:
+        if skill_blocked or not band_gain_active or getattr(st_for_observe, "strategy_skill_ready", None) is not True:
             decision_blocked = set(decision_blocked) | {"strategy_skill"}
         if self._unverified:
             for uid, sig in list(self._unverified.items()):
@@ -1826,6 +1827,7 @@ class AlphaArkTurn:
         o = self.owner
         packet_mode = getattr(o, "info_source", "vision") != "vision"
         bridge = getattr(o, "_packet_bridge", None)
+        has_round_cmd = self._packet_has_command_for_round(before_st)
         if packet_mode and bridge is not None:
             bstate = getattr(bridge, "state", None)
             if bstate is not None:
@@ -1845,12 +1847,27 @@ class AlphaArkTurn:
                         return True
                     if b_left is not None and left is not None and left < b_left:
                         return True
-            if hasattr(o, "read_live_state") and self.controller is not None:
+            img_after = None
+            if not has_round_cmd and callable(getattr(o, "capture", None)):
+                self.check()
+                try:
+                    img_after = o.capture()
+                except Exception:
+                    img_after = None
+            if img_after is None and self.controller is not None:
                 try:
                     img_after = self.controller.post_screencap().wait().get()
                 except Exception:
                     img_after = None
-                if img_after is not None and getattr(img_after, "size", 0):
+            if img_after is not None and getattr(img_after, "size", 0):
+                # 抓包本回合未下发 command（走 OCR 兜底触发拖拽）时，复拍确认右上角图标转灰即可判为生效
+                if (
+                    not has_round_cmd
+                    and hasattr(o.vision, "detect_active_strategy_ready")
+                    and o.vision.detect_active_strategy_ready(img_after, ui_scale=self.k) is False
+                ):
+                    return True
+                if hasattr(o, "read_live_state"):
                     try:
                         after_st = o.read_live_state(
                             self.context, img_after, read_shop=True, controls_only=True, k=self.k
@@ -1917,7 +1934,7 @@ class AlphaArkTurn:
         else:
             raise AlphaArkError("主动技目标位置无效")
         confirmed = self._read_strategy_skill_receipt(st, before_bstate_snap)
-        if not confirmed and packet_mode and hasattr(self.actor, "_sleep"):
+        if not confirmed and hasattr(self.actor, "_sleep"):
             self.actor._sleep(180)
             confirmed = self._read_strategy_skill_receipt(st, before_bstate_snap)
         if confirmed:
