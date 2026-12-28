@@ -90,6 +90,13 @@ class ModelStore:
                     id TEXT, version TEXT, body TEXT NOT NULL, PRIMARY KEY(id, version));
                 CREATE TABLE IF NOT EXISTS active (id TEXT PRIMARY KEY, version TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS pending (id TEXT PRIMARY KEY, body TEXT, previous TEXT);
+                CREATE TABLE IF NOT EXISTS community_installs (
+                    pack_id TEXT PRIMARY KEY,
+                    version TEXT NOT NULL,
+                    body TEXT NOT NULL,
+                    installed_at INTEGER NOT NULL,
+                    verified_at INTEGER NOT NULL
+                );
             """)
             yield db
 

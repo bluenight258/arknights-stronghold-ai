@@ -159,6 +159,41 @@ def download(url: str, dest: Path, limit: int, report) -> None:
         raise ModelError(f"无法下载模型资源（{detail}），请检查网络或使用离线导入") from exc
 
 
+def _check_community_url(url: str) -> None:
+    """校验社区下载 URL（含重定向目标）必须符合白名单 HTTPS 规则。"""
+    from .model_feeds import _allowed_download_url
+    require(_allowed_download_url(url), "拒绝来自未知站点或非 HTTPS 的社区模型下载")
+
+
+class _CommunityRedirect(HTTPRedirectHandler):
+    """社区模型下载重定向守卫：逐跳执行与初始 URL 完全一致的白名单校验。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _check_community_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def download_community(url: str, dest: Path, limit: int, report) -> None:
+    """按白名单 HTTPS 与大小上限下载社区权重文件，失败时清理半截文件且不泄露 URL。"""
+    _check_community_url(url)
+    require(type(limit) is int and limit > 0, "下载大小限制无效")
+    request = Request(url, headers={"User-Agent": "StrongholdMAA-ModelLibrary/1"})
+    try:
+        with build_opener(_CommunityRedirect).open(request, timeout=35) as src, dest.open("wb") as out:
+            while chunk := src.read(256 * 1024):
+                require(out.tell() + len(chunk) <= limit, "下载超出声明大小")
+                out.write(chunk)
+                report(out.tell())
+    except OSError as exc:
+        dest.unlink(missing_ok=True)
+        code = getattr(exc, "code", None)
+        detail = f"HTTP {code}" if code else type(exc).__name__
+        raise ModelError(f"无法下载社区模型资源（{detail}），请检查网络或确认本地缓存") from exc
+    except BaseException:
+        dest.unlink(missing_ok=True)
+        raise
+
+
 def asset_url(asset: str, part: dict) -> str:
     return f"https://github.com/{REPOSITORY}/releases/download/{part['tag']}/{asset}"
 
