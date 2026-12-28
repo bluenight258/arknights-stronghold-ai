@@ -20,6 +20,120 @@ const refreshModelLibrary = (() => {
   let selection = null;
   let models = [], filter = "all", timer = null, generation = 0;
 
+  const cloud = byId("libraryCloud");
+  const cloudStatus = byId("libraryCloudStatus");
+  const seen = byId("librarySeen");
+  const filterBy = key => filters.querySelector('[data-filter="' + key + '"]');
+  const modesCommunity = {
+    alphaark_native_compat: "原生权重",
+    alphaark_custom_rust_runtime: "需要专用引擎",
+    alphaark_cond_runtime: "需要条件模型引擎",
+    onnx_maa_classify: "视觉识别",
+    pytorch_checkpoint: "PyTorch 权重",
+    js_bundle: "需要 JS 运行环境",
+  };
+  let feeds = {}, sequence = 0, checking = false, posting = false;
+  let actionMessage = "", actionFailed = false, previewing = false;
+  let nextCheck = 0, autoTimer = null;
+  const updates = m => m.published && m.installed && m.installed !== m.version;
+  const additions = () => models.filter(m => !m.installed && (feeds.added || []).includes(m.id));
+  const community = () => feeds.community || [];
+  const section = () => filter === "community" ? "community" : "official";
+
+  function displayCloud() {
+    const changes = community().filter(p => p.change).length;
+    const changed = models.filter(updates).length;
+    const added = additions().length;
+    const hints = [];
+    if (changed) hints.push(changed + " 个模型可更新");
+    if (added) hints.push(added + " 个新模型");
+    if (changes) hints.push("社区 " + changes + " 条新动态");
+    for (const node of document.querySelectorAll(".library-open, #dtabModel")) {
+      node.classList.toggle("library-unread", hints.length > 0);
+      node.title = hints.join("，") || "模型库";
+      node.setAttribute("aria-label", hints.length ? "模型库，" + node.title : "模型库");
+    }
+    filterBy("updates").textContent = changed ? "可更新 " + changed : "可更新";
+    const tab = filterBy("community");
+    tab.hidden = !community().length && !feeds.checked?.community && !feeds.errors?.community;
+    tab.textContent = "社区" + (community().length ? " " + community().length : "");
+    tab.classList.toggle("library-unread", changes > 0);
+    filterBy("all").classList.toggle("library-unread", added > 0);
+    const info = [];
+    const time = date => {
+      const t = new Date(date * 1000);
+      return (t.getMonth() + 1) + "/" + t.getDate() + " " +
+        String(t.getHours()).padStart(2, "0") + ":" + String(t.getMinutes()).padStart(2, "0");
+    };
+    const failed = Object.keys(feeds.errors || {}).length > 0;
+    if (checking) info.push("正在检查 GitHub 模型目录…");
+    if (sequence) info.push("正式目录 R" + sequence);
+    if (failed) {
+      const last = source => feeds.checked?.[source] ? time(feeds.checked[source]) : "";
+      const {official, community} = feeds.errors;
+      if (official && official === community && last("official") === last("community")) {
+        info.push(official);
+        if (last("official")) info.push("上次成功 " + last("official"));
+      } else {
+        for (const [source, name] of [["official", "正式目录"], ["community", "社区清单"]]) {
+          const error = feeds.errors[source];
+          if (error) info.push(name + (last(source) ? "（上次成功 " + last(source) + "）" : "") + " " + error);
+        }
+      }
+      if (feeds.automatic) info.push("每 5 分钟重试");
+    } else if (!checking && feeds.checked?.official) {
+      info.push("上次检查 " + time(Math.max(...Object.values(feeds.checked))));
+    }
+    if (hints.length) info.push(hints.join("，"));
+    else if (!checking && !failed && feeds.checked?.official && feeds.automatic) info.push("已是最新");
+    cloud.hidden = !info.length;
+    cloudStatus.textContent = info.join("  ·  ");
+    cloud.classList.toggle("failed", failed);
+    seen.hidden = checking || !(filter === "community" ? changes : filter === "all" && added);
+    seen.textContent = filter === "community" ? "社区动态标为已读" : "新模型标为已读";
+    search.placeholder = filter === "community" ? "搜索社区模型、项目或类型" : "搜索名称、引擎或 ID";
+    byId("libraryTools").hidden = !models.length && tab.hidden;
+    if (!importer.hidden) return;
+    say(actionMessage || (filter === "community"
+      ? "社区收录仅展示项目信息。专用引擎和识别模型无法直接用于作战决策。"
+      : (feeds.automatic === false ? "点击「检查更新」获取目录。" : "自动检查仅同步目录，每 30 分钟一次，也可点击「检查更新」。") +
+        "已安装的模型可离线使用。"), actionFailed);
+  }
+
+  function showCommunity(term) {
+    const packs = [...community()].sort((a, b) => Number(!!b.change) - Number(!!a.change));
+    for (const p of packs) {
+      const type = modesCommunity[p.mode] || "需另行适配";
+      if (![p.name, p.id, type, p.mode, p.repo, p.version, p.notes].join(" ").toLowerCase().includes(term)) continue;
+      const row = element("article", "", "library-row");
+      row.dataset.communityId = p.id;
+      const summary = element("div", "", "library-text");
+      const header = element("div", "", "library-name");
+      header.append(element("strong", p.name), element("span", type));
+      if (p.change) header.append(element("span", p.change === "new" ? "新收录" : "有变化", "fresh"));
+      const local = models.find(m => m.id === p.matches && m.installed);
+      if (local) header.append(element("span", "已有同源权重", "local"));
+      summary.append(header, element("p", p.notes), element("small", [
+        p.repo, p.version, (p.size / 1e6).toFixed(1) + " MB", p.license,
+      ].join("  ·  ")));
+      const actions = element("div", "", "library-actions");
+      if (local) actions.append(button("查看本机模型", () => {
+        search.value = local.name;
+        filterBy("local").click();
+      }));
+      actions.append(button("复制项目地址", async () => {
+        const link = "https://github.com/" + p.repo;
+        try {
+          await navigator.clipboard.writeText(link);
+          showToast("已复制项目地址");
+        } catch (_) { say(link); }
+      }));
+      row.append(summary, actions);
+      rows.append(row);
+    }
+    if (!rows.childElementCount) rows.append(element("p", term ? "没有匹配的社区模型。" : "暂无社区清单。"));
+  }
+
   function element(tag, text, cls) {
     const node = document.createElement(tag);
     if (cls) node.className = cls;
@@ -40,8 +154,10 @@ const refreshModelLibrary = (() => {
   }
 
   function busy(value) {
+    value = value || previewing;
     panel.setAttribute("aria-busy", String(value));
-    sync.disabled = openImport.disabled = value;
+    sync.disabled = value || posting || checking;
+    openImport.disabled = value;
     for (const input of importer.querySelectorAll("input, select, button")) input.disabled = value;
     confirm.disabled = value || !selection;
     for (const node of rows.querySelectorAll("button")) node.disabled = value;
@@ -60,10 +176,16 @@ const refreshModelLibrary = (() => {
 
   function render() {
     rows.replaceChildren();
+    displayCloud();
     const term = search.value.trim().toLowerCase();
+    if (filter === "community") {
+      showCommunity(term);
+      busy(panel.getAttribute("aria-busy") === "true");
+      return;
+    }
     for (const model of models) {
       const {id, name, description, adapter, installed, published, version, present} = model;
-      const upgrade = published && installed && installed !== version;
+      const upgrade = updates(model);
       if (filter === "local" && !present || filter === "updates" && !upgrade) continue;
       if (![name, description, adapter, id, model.author].join(" ").toLowerCase().includes(term)) continue;
       const row = element("article", "", "library-row");
@@ -71,7 +193,8 @@ const refreshModelLibrary = (() => {
       const summary = element("div", "", "library-text");
       const header = element("div", "", "library-name");
       const badge = upgrade ? "可更新" : installed ? "已安装" : present ? "本机已有" : "未安装";
-      header.append(element("strong", name), element("span", badge, present ? "local" : ""));
+      header.append(element("strong", name), element("span", badge, upgrade ? "fresh" : present ? "local" : ""));
+      if (!installed && feeds.added?.includes(id)) header.append(element("span", "新上架", "fresh"));
       const size = model.download_bytes;
       const amount = size > 100000 ? (size / 1e6).toFixed(1) + " MB" : Math.ceil(size / 1000) + " KB";
       const info = [adapter === "onnx" ? "ONNX" : "AlphaArk", id,
@@ -90,7 +213,7 @@ const refreshModelLibrary = (() => {
       const actions = element("div", "", "library-actions");
       if (published && (!installed || upgrade)) {
         actions.append(button(upgrade ? "更新" : present ? "核验并登记" : "安装",
-                              () => submit("install", id), true));
+                              () => submit("install", id, version), true));
       }
       if (installed) {
         actions.append(button("校验", () => submit("verify", id)));
@@ -124,26 +247,92 @@ const refreshModelLibrary = (() => {
       if (!response.ok) throw Error("无法读取模型库，请使用本机工作台。");
       const state = await response.json();
       if (token !== generation) return;
-      busy(state.busy);
-      say(state.message || "点击「检查更新」从 GitHub 获取模型目录。已安装的模型可离线使用。", state.failed);
       if (state.busy) {
+        busy(true);
+        say(state.message, state.failed);
         timer = setTimeout(() => refresh(true), 500);
         return;
       }
       if (afterChange && !state.failed) await loadMeta();
       if (token !== generation) return;
+      const {next_ms, ...next} = state.feeds || {};
+      const changed = JSON.stringify(state.models) !== JSON.stringify(models) ||
+        JSON.stringify(next) !== JSON.stringify(feeds);
+      feeds = next;
+      checking = !!feeds.checking;
+      if (afterChange || !state.models) {
+        actionMessage = state.message;
+        actionFailed = state.failed;
+      }
+      if (!checking && next_ms > 0) schedule(next_ms + 100);
       models = state.models || [];
+      sequence = state.sequence || 0;
       openImport.hidden = state.allow_import === false;
       if (openImport.hidden) setImportOpen(false);
       updateTarget();
-      byId("libraryTools").hidden = !models.length;
       byId("libraryCount").textContent = models.length
         ? "本机 " + models.filter(m => m.present).length + " / " + models.length + " 个模型包  ·  游戏 2.8.01"
         : "按需安装，共享组件自动复用";
-      render();
+      busy(false);
+      if (changed || !checking) render();
+      if (checking) timer = setTimeout(() => refresh(), 750);
     } catch (err) {
-      if (token === generation) { busy(false); say(err.message, true); }
+      if (token === generation) {
+        checking = false;
+        busy(false);
+        say(err.message, true);
+        schedule(60000);
+      }
     }
+  }
+
+  function schedule(delay) {
+    clearTimeout(autoTimer);
+    if (feeds.automatic === false) return;
+    nextCheck = Date.now() + delay;
+    autoTimer = setTimeout(() => { nextCheck = 0; check(); }, delay);
+  }
+
+  async function check(automatic = true) {
+    if (automatic && (document.hidden || feeds.automatic === false || Date.now() < nextCheck)) return;
+    if (posting || checking || panel.getAttribute("aria-busy") === "true") {
+      if (automatic) schedule(60000);
+      return;
+    }
+    if (!automatic) { actionMessage = ""; actionFailed = false; }
+    posting = true;
+    sync.disabled = true;
+    try {
+      const response = await fetch("/api/model-library", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({action: "check", automatic}),
+      });
+      if (!response.ok) throw Error("目录检查未启动，请使用本机工作台。");
+      if (panel.getAttribute("aria-busy") !== "true") await refresh();
+      else schedule(60000);
+    } catch (err) {
+      schedule(60000);
+      if (!automatic) say(err.message, true);
+    } finally {
+      posting = false;
+      sync.disabled = checking || panel.getAttribute("aria-busy") === "true";
+    }
+  }
+
+  async function markRead() {
+    const source = section();
+    const token = feeds.tokens?.[source];
+    if (!token) return;
+    seen.disabled = true;
+    try {
+      const response = await fetch("/api/model-library", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({action: "seen", source, token}),
+      });
+      await refresh();
+      if (!response.ok) say("目录有变化，请重新确认动态。", true);
+    } catch (_) { say("暂时无法标记为已读，请稍后重试。", true); }
+    finally { seen.disabled = false; }
   }
 
   async function submit(action, id = "", version = "") {
@@ -172,6 +361,7 @@ const refreshModelLibrary = (() => {
     updateTarget();
     confirm.disabled = true;
     if (open) files.focus();
+    else displayCloud();
   }
 
   function updateTarget() {
@@ -198,6 +388,7 @@ const refreshModelLibrary = (() => {
     selection = null;
     fields.hidden = true;
     updateTarget();
+    previewing = true;
     busy(true);
     try {
       if (!picked.length) return;
@@ -241,7 +432,7 @@ const refreshModelLibrary = (() => {
       }
       updateTarget();
     } catch (err) { say(err.message, true); }
-    finally { busy(false); }
+    finally { previewing = false; busy(false); }
   }
 
   async function importFiles() {
@@ -278,13 +469,20 @@ const refreshModelLibrary = (() => {
   files.onchange = previewFiles;
   slug.oninput = updateTarget;
   confirm.onclick = importFiles;
-  sync.onclick = () => submit("sync");
+  sync.onclick = () => check(false);
+  seen.onclick = markRead;
   search.oninput = render;
   filters.onclick = event => {
     if (!event.target.dataset.filter) return;
     filter = event.target.dataset.filter;
+    actionMessage = "";
+    actionFailed = false;
     for (const item of filters.children) item.setAttribute("aria-pressed", String(item.dataset.filter === filter));
     render();
   };
-  return refresh;
+  const checkWhenVisible = () => { if (!document.hidden) check(); };
+  window.addEventListener("load", checkWhenVisible, {once: true});
+  document.addEventListener("visibilitychange", checkWhenVisible);
+  window.addEventListener("online", checkWhenVisible);
+  return () => { refresh(); checkWhenVisible(); };
 })();

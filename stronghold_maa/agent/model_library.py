@@ -1,13 +1,13 @@
 """On-demand catalog sync, shared components, offline imports and rollback."""
 from __future__ import annotations
 
-import hashlib
 from pathlib import Path
 import re
 import tempfile
 
 from . import model_catalog as catalog
-from .model_catalog import parse_catalog, require
+from .model_catalog import require
+from .model_feeds import apply_catalog
 from .model_packages import read_package, stage_onnx
 from .model_registry import package_profiles
 from .model_store import ModelStore, _matches, _plain, _validated
@@ -34,20 +34,9 @@ class ModelLibrary(ModelStore):
             require(path.is_file() and path.stat().st_size <= catalog.MAX_CATALOG,
                     "缺少有效的 catalog.json")
             raw = path.read_bytes()
-        doc = parse_catalog(raw)
-        old = self.catalog(db)
-        if source is not None:
-            require(hashlib.sha256(raw).hexdigest() in {catalog.BOOTSTRAP_SHA256, catalog.R2_SHA256} or doc == old,
-                    "离线目录未经本机确认，请先在线检查更新或使用内置版本")
-        if old:
-            require(doc["sequence"] > old["sequence"] or doc == old, "目录版本回退或序号冲突")
-            for key, previous in old["models"].items():
-                item = doc["models"].get(key)
-                if item and previous["version"] == item["version"]:
-                    require(catalog.same_version_data(previous, item), "同一版本的内容发生变化，已保留原目录")
         with db:
-            db.execute("INSERT OR REPLACE INTO catalog VALUES(1,?)", (raw,))
-        return doc
+            db.execute("BEGIN IMMEDIATE")
+            return apply_catalog(self, db, raw, offline=source is not None)
 
     def sync(self, source=None):
         with self.writing() as db:
@@ -88,13 +77,14 @@ class ModelLibrary(ModelStore):
                 })
             return {"sequence": doc["sequence"], "models": result}
 
-    def install(self, key: str, source: Path | None = None, report=_silent):
+    def install(self, key: str, source: Path | None = None, report=_silent, *, expected_version=""):
         require(re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", key), "模型 ID 无效")
         self.check_supported(key)
         with self.writing() as db:
             doc = self._sync(db, source) if source else self.catalog(db) or self._sync(db)
             require(key in doc["models"], "目录中没有此模型")
             item = doc["models"][key]
+            require(not expected_version or item["version"] == expected_version, "模型版本已更新，请重新确认后再安装")
             active = self.check_target(db, key, item)
             if self.exists(key, item) and (not active or active["version"] == item["version"]):
                 self.adopt(db, key, item)

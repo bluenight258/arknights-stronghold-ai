@@ -33,6 +33,10 @@ def test_model_endpoints_are_local_and_never_accept_paths(tmp_path, live_server_
     assert client.post_raw(path, b"{").status_code == 400
     assert client.post(path, {"action": "install", "id": "alphaark", "url": "x"}).status_code == 409
     assert client.post(path, {"action": "import-onnx", "path": "x"}).status_code == 409
+    assert client.post(path, {"action": "check", "automatic": "false"}).status_code == 409
+    assert client.post(path, {"action": "check", "automatic": True, "url": "x"}).status_code == 409
+    assert client.post(path, {"action": "check", "automatic": False}, headers=external).status_code == 403
+    assert client.post(path, {"action": "seen", "source": "community", "token": "old"}).status_code == 409
     assert not (tmp_path / "model_library").exists()
 
 
@@ -42,7 +46,9 @@ def test_model_library_offline_refresh_filter_and_error(workbench, monkeypatch):
 
     items = []
 
-    def sync():
+    def sync(*, automatic):
+        if automatic:
+            return False
         items.extend([
             dict(id="example", adapter="onnx", name="ONNX 试验", version="1",
                  description="<img src=x onerror=alert(1)>", installed=None,
@@ -51,14 +57,14 @@ def test_model_library_offline_refresh_filter_and_error(workbench, monkeypatch):
                  description="测试", installed="1", present=True, published=True,
                  versions=["1"], download_bytes=4096),
         ])
-        return "目录更新完成"
+        return True
 
-    def fail(key, report):
-        assert key == "example"
+    def fail(key, report, *, expected_version):
+        assert key == "example" and expected_version == "1"
         raise ModelError("文件校验失败")
 
     monkeypatch.setattr(ctrl.library, "list", lambda: {"models": items})
-    monkeypatch.setattr(ctrl.library, "sync", sync)
+    monkeypatch.setattr(ctrl.model_feeds, "request", sync)
     monkeypatch.setattr(ctrl.library, "install", fail)
     assert page.click(".library-open")
     page.wait_for("byId('libraryNotice').textContent.includes('检查更新')")
@@ -75,6 +81,89 @@ def test_model_library_offline_refresh_filter_and_error(workbench, monkeypatch):
     page.wait_for("byId('libraryNotice').textContent === '文件校验失败'")
     assert page.eval_js("!byId('librarySync').disabled")
     assert not ctrl._proc
+
+
+def test_model_library_background_updates_before_open(tmp_path, live_server_factory, qt_browser, monkeypatch):
+    from model_feed_fixture import community, install_demo, official
+
+    shutil.copytree(MAA_ROOT / "ui", tmp_path / "ui")
+    server = live_server_factory(tmp_path)
+    ctrl, page = server["controller"], qt_browser
+    monkeypatch.setattr(ctrl, "discover_devices", lambda: {"adb": [], "win32": []})
+    install_demo(ctrl.library)
+    feeds, calls = ctrl.model_feeds, []
+    responses = {"official": official(2, "2", add=True), "community": community()}
+
+    def fetch(source):
+        calls.append(source)
+        return responses[source]
+
+    monkeypatch.setattr(feeds, "_fetch", fetch)
+    feeds.automatic = True
+    assert page.open(server["base_url"] + "/")
+    page.wait_for("connected && metadataReady && !byId('librarySync').disabled && "
+                  "document.querySelector('.library-open.library-unread') !== null")
+    assert not page.eval_js("byId('utilityDock').open")
+    assert sorted(calls) == ["community", "official"]
+    assert page.eval_js("document.querySelector('.library-open').title.includes('1 个模型可更新')")
+    assert page.click(".library-open")
+    page.wait_for("byId('utilityDock').open && byId('libraryRows').textContent.includes('新上架')")
+    assert page.click("#librarySeen")
+    page.wait_for("byId('librarySeen').hidden && !byId('libraryRows').textContent.includes('新上架')")
+    assert page.click("#libraryFilters [data-filter='updates']")
+    page.wait_for("byId('libraryRows').children.length === 1 && byId('libraryRows').textContent.includes('1 → 2')")
+    assert page.click("#libraryFilters [data-filter='community']")
+    page.wait_for("byId('libraryRows').textContent.includes('新收录')")
+    assert page.eval_js("byId('libraryRows').textContent.includes('<img src=x>') && "
+                        "!byId('libraryRows').querySelector('img, script, a') && "
+                        "!byId('libraryRows').textContent.includes('安装')")
+    assert page.click("#librarySeen")
+    page.wait_for("byId('librarySeen').hidden && !byId('libraryRows').textContent.includes('新收录')")
+    assert len(calls) == 2
+    assert page.eval_js("document.querySelector('.library-open').title === '1 个模型可更新'")
+    responses["community"] = community("b" * 64, day="13")
+    responses["official"] = b"bad"
+    assert page.click("#librarySync")
+    page.wait_for("!byId('librarySync').disabled && byId('libraryCloud').classList.contains('failed') && "
+                  "byId('libraryRows').textContent.includes('有变化')")
+    assert len(calls) == 4
+    assert page.click("#libraryFilters [data-filter='updates']")
+    assert page.eval_js("byId('libraryRows').textContent.includes('1 → 2')")
+    assert not ctrl._proc and not ctrl._model_job["busy"] and not page.console_errors
+    assert (ctrl.library.models / "demo.onnx").read_bytes() == b"demo1"
+
+
+def test_visible_workbench_retries_then_checks_again_without_clicks(tmp_path, live_server_factory,
+                                                                  qt_browser, monkeypatch):
+    from agent import model_feeds
+    from model_feed_fixture import community, official
+
+    shutil.copytree(MAA_ROOT / "ui", tmp_path / "ui")
+    server = live_server_factory(tmp_path)
+    ctrl, page = server["controller"], qt_browser
+    monkeypatch.setattr(ctrl, "discover_devices", lambda: {"adb": [], "win32": []})
+    monkeypatch.setattr(model_feeds, "RETRY", 0.5)
+    monkeypatch.setattr(model_feeds, "INTERVAL", 1)
+    ctrl.model_feeds.automatic = True
+    calls = {"official": 0, "community": 0}
+
+    def fetch(source):
+        calls[source] += 1
+        if source == "community":
+            if calls[source] == 1:
+                raise OSError("offline")
+            return community()
+        count = min(3, calls[source])
+        return official(count, str(count))
+
+    monkeypatch.setattr(ctrl.model_feeds, "_fetch", fetch)
+    assert page.open(server["base_url"] + "/")
+    page.wait_for("byId('libraryCloudStatus').textContent.includes('正式目录 R3') && "
+                  "byId('libraryCloudStatus').textContent.includes('社区 1 条新动态') && "
+                  "!byId('librarySync').disabled", timeout_sec=14)
+    assert min(calls.values()) >= 3
+    assert not page.eval_js("byId('utilityDock').open")
+    assert not ctrl._proc and not ctrl.model_feeds.snapshot()["errors"] and not page.console_errors
 
 
 def test_ready_review_threshold_survives_reload(workbench):

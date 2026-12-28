@@ -420,10 +420,15 @@
           <div class="library-tools" id="libraryTools" hidden>
             <input type="search" id="librarySearch" aria-label="搜索模型" placeholder="搜索名称、引擎或 ID" />
             <div id="libraryFilters" role="group" aria-label="筛选模型">
-              <button type="button" data-filter="all" aria-pressed="true">全部</button>
+              <button type="button" data-filter="all" aria-pressed="true">模型包</button>
               <button type="button" data-filter="local" aria-pressed="false">本机</button>
               <button type="button" data-filter="updates" aria-pressed="false">可更新</button>
+              <button type="button" data-filter="community" aria-pressed="false" hidden>社区</button>
             </div>
+          </div>
+          <div class="library-cloud" id="libraryCloud" hidden>
+            <div class="library-cloud-status" id="libraryCloudStatus" role="status" aria-live="polite"></div>
+            <button type="button" class="btn btn-xs" id="librarySeen" hidden>标为已读</button>
           </div>
           <div id="libraryNotice" role="status" aria-live="polite"></div>
           <div id="libraryRows"></div>

@@ -397,6 +397,7 @@ from agent.decision import DECISION_LABELS, MODEL, DecisionUnavailable  # noqa: 
 from agent.model_catalog import ModelError  # noqa: E402
 from agent.onnx_adapter import ordered_dims  # noqa: E402
 from agent.model_library import ModelLibrary  # noqa: E402
+from agent.model_feeds import ModelFeeds  # noqa: E402
 from agent.program_updates import ProgramUpdates  # noqa: E402
 from agent import model_upload  # noqa: E402
 from agent.model_registry import (  # noqa: E402
@@ -646,6 +647,7 @@ class StrongholdWebController:
     def __init__(self, root_dir: Path | None = None, *, reset_memory_on_init: bool = False):
         self.root_dir = root_dir or _ROOT
         self.library = ModelLibrary(self.root_dir)
+        self.model_feeds = ModelFeeds(self.library)
         self.program_updates = ProgramUpdates(self.root_dir)
         self._model_job = {"busy": False, "message": "", "failed": False}
         self.data_dir = resolve_data_dir()
@@ -2045,14 +2047,32 @@ class StrongholdWebController:
             job = self._model_job.copy()
         if job["busy"]:
             return job
+        # Snapshot first. A check finishing during list() will still trigger another poll.
         try:
-            return {**job, **self.library.list(), "allow_import": not self.library.protected("local_")}
+            feeds = self.model_feeds.snapshot()
+        except Exception:
+            feeds = {"errors": {"community": "缓存读取失败，请重新检查更新"}}
+        try:
+            return {**job, **self.library.list(), "feeds": feeds,
+                    "allow_import": not self.library.protected("local_")}
         except Exception:
             return {"busy": False, "message": "无法读取模型库，请检查目录权限或数据库。", "failed": True}
 
     def start_model_job(self, payload: dict[str, Any], *, upload=None) -> tuple[bool, str]:
         action = payload.get("action")
         key, version = payload.get("id", ""), payload.get("version", "")
+        if upload is None and action == "check":
+            if set(payload) != {"action", "automatic"} or type(payload["automatic"]) is not bool:
+                return False, "模型库请求无效"
+            started = self.model_feeds.request(automatic=payload["automatic"])
+            return True, "正在检查模型目录" if started else "沿用现有检查结果"
+        if upload is None and action == "seen":
+            if (set(payload) != {"action", "source", "token"}
+                    or not isinstance(payload["source"], str) or not isinstance(payload["token"], str)):
+                return False, "模型库请求无效"
+            if self.model_feeds.acknowledge(payload["source"], payload["token"]):
+                return True, "已标记为已读"
+            return False, "目录已有新变化，请刷新后重试"
         if upload is not None:
             # Only the bounded file endpoint supplies this server-owned snapshot.
             action = "import"
@@ -2095,7 +2115,7 @@ class StrongholdWebController:
                 elif action == "sync":
                     message = self.library.sync()
                 elif action == "install":
-                    message = self.library.install(key, report=progress)
+                    message = self.library.install(key, report=progress, expected_version=version)
                 elif action == "use":
                     message = self.library.use(key, version)
                 else:
