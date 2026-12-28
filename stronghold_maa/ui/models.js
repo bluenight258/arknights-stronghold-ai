@@ -240,6 +240,7 @@ function syncCoopConfigFromStatus(cfg, isRunning) {
 function defaultFallbacksForModelId(modelId) {
   const id = String(modelId || "").trim();
   if (id === ALPHAARK_MODEL_ID) return [...(defaultCoopFallbacks.alphaark || DEFAULT_COOP_FALLBACKS.alphaark)];
+  if (id === ALPHAARK_COND_V031_ID) return [...(defaultCoopFallbacks[id] || DEFAULT_COOP_FALLBACKS.alphaark)];
   if (id === RAIN_ID) return [...(defaultCoopFallbacks[id] || DEFAULT_COOP_FALLBACKS.alphaark)];
   if (id === ALPHAARK_STABLE_ID) return [...(defaultCoopFallbacks.alphaark_stable || DEFAULT_COOP_FALLBACKS.alphaark_stable)];
   if (id === ALPHAARK_BLOODWOLF_ID) return [...(defaultCoopFallbacks.alphaark_bloodwolf || DEFAULT_COOP_FALLBACKS.alphaark_bloodwolf)];
@@ -829,7 +830,7 @@ function alphaArkEngineStatus(id) {
   let prefix = "";
   if (id === ALPHAARK_STABLE_ID) prefix = "stable_";
   else if (id === ALPHAARK_BLOODWOLF_ID) prefix = "bloodwolf_";
-  else if (isMetaV3Model(id) || id === RAIN_ID || id === ALPHAARK_CARRY_V2_ID || id === ALPHAARK_CARRY_V23_ID || CARRY_V4.has(id)) {
+  else if (isMetaV3Model(id) || id === RAIN_ID || id === ALPHAARK_CARRY_V2_ID || id === ALPHAARK_CARRY_V23_ID || CARRY_V4.has(id) || COMMUNITY_NATIVE_META.has(id)) {
     prefix = id + "_";
   }
   return {
@@ -842,6 +843,10 @@ function alphaArkVersions(id) {
   if (CARRY_V4.has(id)) {
     const version = CARRY_V4.get(id).version;
     return ["v0.3.2-carry-" + version, "v0.2.0-carry-" + version];
+  }
+  if (COMMUNITY_NATIVE_META.has(id)) {
+    const cm = COMMUNITY_NATIVE_META.get(id);
+    return [cm.econ, cm.placement];
   }
   if (id === ALPHAARK_CARRY_V23_ID) return ["v0.3.2-carry-v2.3-IT64", "v0.2.0-carry-v2.3-IT64"];
   if (id === ALPHAARK_CARRY_V2_ID) return ["v0.3.2-carry-v2-999L", "v0.2.0-carry-v2-stable"];
@@ -868,6 +873,7 @@ function renderAlphaArkInlineCard() {
   const isBw = curId === ALPHAARK_BLOODWOLF_ID;
   const isStable = curId === ALPHAARK_STABLE_ID;
   const v4 = CARRY_V4.get(curId);
+  const cm = COMMUNITY_NATIVE_META.get(curId);
   const isCarryV2 = curId === ALPHAARK_CARRY_V2_ID;
   const isUni = isMetaV3Model(curId);
   const isCarry = curId === UNIFIED_CARRY_ID;
@@ -876,14 +882,14 @@ function renderAlphaArkInlineCard() {
   const metaEl = byId("alphaArkInlineMeta");
   const warnEl = byId("alphaArkInlineWarn");
   if (titleEl) {
-    titleEl.textContent = v4 ? v4.name : curId === ALPHAARK_CARRY_V23_ID ? "AlphaArk · 四策略兜底 V2.3 IT64" : curId === RAIN_ID ? RAIN_TITLE : isUni
+    titleEl.textContent = v4 ? v4.name : cm ? cm.name : curId === ALPHAARK_CARRY_V23_ID ? "AlphaArk · 四策略兜底 V2.3 IT64" : curId === RAIN_ID ? RAIN_TITLE : isUni
       ? (isCarry ? "MetaV3 · 兜底版 V6.1" : "MetaV3 · 血狼版（上限）")
       : (isCarryV2 ? "AlphaArk · 原版999层兜底V2" : (isBw ? "AlphaArk · 血狼电表倒转版" : (isStable ? "AlphaArk · 原版低换位 CPU" : "AlphaArk · 原版 CPU")));
   }
   const [ecoVer, plcVer] = isCarry ? ["V6.1 IT24", "V6.1 IT24"]
       : isUni ? ["Unified-3.19M-MetaV3", "Unified-SHGENRS4-MetaV3"] : alphaArkVersions(curId);
   if (metaEl) {
-    metaEl.textContent = v4 ? v4.note : curId === ALPHAARK_CARRY_V23_ID
+    metaEl.textContent = v4 ? v4.note : cm ? cm.note : curId === ALPHAARK_CARRY_V23_ID
       ? "复奏 / 阿米娅 / 私募基金 / 重点监护 · 999 层"
       : isUni
       ? (isCarry ? "IT24 · 推荐复奏 / 阿米娅 · 999 层" : "原通用权重 · 固定血狼版 · 999 层")
@@ -1024,13 +1030,15 @@ function renderSelectedModelInfo() {
     renderAlphaArkInlineCard();
     const disp = (activeEntry && activeEntry.display_name) || (selVal === RAIN_ID && RAIN_TITLE)
       || CARRY_V4.get(selVal)?.name
+      || COMMUNITY_NATIVE_META.get(selVal)?.name
       || (selVal === ALPHAARK_CARRY_V23_ID && ALPHAARK_CARRY_V23_DISPLAY_NAME)
       || (isUni ? (isCarry ? UNIFIED_CARRY_DISPLAY_NAME : UNIFIED_METAV3_DISPLAY_NAME) : (isCarryV2 ? ALPHAARK_CARRY_V2_DISPLAY_NAME : (isBw ? ALPHAARK_BLOODWOLF_DISPLAY_NAME : (isStable ? ALPHAARK_STABLE_DISPLAY_NAME : ALPHAARK_DISPLAY_NAME))));
     const [ecoVer, plcVer] = isCarry ? ["V6.1 IT24", "V6.1 IT24"]
       : isUni ? ["Unified-3.19M-MetaV3", "Unified-SHGENRS4-MetaV3"] : alphaArkVersions(selVal);
     const { available: engineReady, error: engineErr } = alphaArkEngineStatus(selVal);
     const presetConflict = Boolean(presetsState && presetsState.enabled && activePresetLive);
-    const modeTag = brainZone === "coop" ? "联机模式 · 通用引擎" : "单人 20 · 通用引擎";
+    const cmInfo = COMMUNITY_NATIVE_META.get(selVal);
+    const modeTag = cmInfo?.soloOnly ? "单人 20 · 专精引擎" : (brainZone === "coop" ? "联机模式 · 通用引擎" : "单人 20 · 通用引擎");
     const stLine = !engineReady
       ? `<div class="model-info-status is-danger">● 引擎不可用：${escHtml(engineErr || "请检查安装状态")}</div>`
       : (presetConflict
@@ -1049,6 +1057,8 @@ function renderSelectedModelInfo() {
       ? `人工锁定 <b>${escHtml(strategyLabelById(curStratId))}</b>（<code translate="no">${escHtml(curStratId)}</code>，未刷到或被抢则暂停）`
       : (brainZone === "coop"
         ? `自动顺位 <b>${escHtml(fbLabels.join(" → "))}${fbIds.length > fbLabels.length ? " …" : ""}</b>`
+        : cmInfo
+          ? `默认优先 <b>${escHtml(cmInfo.bands.map(strategyLabelById).join(" → "))}</b>，支持人工指定或锁定`
         : CARRY_V4.has(selVal)
           ? `默认优先 <b>${escHtml(CARRY_V4.get(selVal).bands.map(strategyLabelById).join(" → "))}</b>，支持人工指定或锁定`
         : (isBw
@@ -1057,6 +1067,7 @@ function renderSelectedModelInfo() {
     box.innerHTML = `<div>当前引擎：<b>${escHtml(disp)}</b><span class="info-pill is-accent">${modeTag}</span></div>
       <div class="model-info-dim">经济决策（${escHtml(ecoVer)}）、摆位（${escHtml(plcVer)}）和评分（v0.1.0）；单人与联机共享通用模型池。</div>
       <div class="tnum">路由参数：<code translate="no">--brain onnx --model ${escHtml(selVal)}${brainZone === "coop" ? " --play-mode coop" : ""}${escHtml(lockArg)}${escHtml(customFbArg)}</code></div>
+      ${cmInfo && selVal === VICTORIA_V1_ID ? '<div class="model-info-status is-amber">● 原作者仅完成模拟器评测，实机运行请留意观察。</div>' : ""}
       ${isUni ? '<div class="model-info-dim">按所选版本固定权重，改选策略或连打时保持当前版本。</div>' : ""}
       <div>开局选策：${stratDesc}</div>
       ${stLine}`;
@@ -1158,7 +1169,7 @@ function renderCoopModels() {
 
   grid.innerHTML = list.map(m => {
     const selected = curId === m.id;
-    const tagTxt = CARRY_V4.has(m.id) ? CARRY_V4.get(m.id).tag : m.id === ALPHAARK_CARRY_V23_ID ? "四策略兜底 · V2.3 IT64" : m.id === RAIN_ID ? "hs-iter5 · 999 层" : isMetaV3Model(m.id)
+    const tagTxt = CARRY_V4.has(m.id) ? CARRY_V4.get(m.id).tag : COMMUNITY_NATIVE_META.has(m.id) ? COMMUNITY_NATIVE_META.get(m.id).tag : m.id === ALPHAARK_CARRY_V23_ID ? "四策略兜底 · V2.3 IT64" : m.id === RAIN_ID ? "hs-iter5 · 999 层" : isMetaV3Model(m.id)
       ? (m.id === UNIFIED_CARRY_ID ? "兜底 · V6.1 IT24" : "血狼 · 上限")
       : (m.id === ALPHAARK_CARRY_V2_ID ? "原版双网 · 999层兜底V2" : (isAlphaArkModelId(m.id) ? "AlphaArk 通用" : "通用 ONNX"));
     const fbIds = m.coop_fallback_ids || defaultFallbacksForModelId(m.id);
@@ -1247,6 +1258,7 @@ function validateAlphaArkStart(brainCfg) {
       || s === `${UNIFIED_METAV3_ID}.onnx`
       || s.startsWith(`${UNIFIED_METAV3_ID}:`)
       || CARRY_V4.has(s.split(":")[0].replace(/\.onnx$/, ""))
+      || COMMUNITY_NATIVE_META.has(s.split(":")[0].replace(/\.onnx$/, ""))
       || s === ALPHAARK_CARRY_V23_ID
       || s === ALPHAARK_CARRY_V23_ID + ".onnx"
       || s.startsWith(ALPHAARK_CARRY_V23_ID + ":")
@@ -1259,7 +1271,10 @@ function validateAlphaArkStart(brainCfg) {
     return "AlphaArk 仅支持 ONNX 路由（--brain onnx --model alphaark），禁止与阵营或规则脚本混用。";
   }
   if (parts.includes("coop") || !isAlphaArkModelId(mp)) {
-    return "AlphaArk 模型标识必须为精确小写 alphaark、alphaark_stable、alphaark_bloodwolf、unified_metav3、unified_metav3_carry、alphaark_carry_v2、alphaark_carry_v23、alphaark_carry_v4_amiya、alphaark_carry_v4_bonus 或 alphaark_rain_hs5，不能拼接 models/ 或 .onnx 后缀。";
+    return "AlphaArk 模型标识必须为精确小写原生 ID（如 alphaark、alphaark_cond_v031、siracusa_v23、victoria_v1 等），不能拼接 models/ 或 .onnx 后缀。";
+  }
+  if (brainCfg && brainCfg.play_mode === "coop" && COMMUNITY_NATIVE_META.get(mp)?.soloOnly) {
+    return `${COMMUNITY_NATIVE_META.get(mp).name} 仅支持单人模式，联机请选用原版 AlphaArk 或 alphaark_cond_v031。`;
   }
   if (String((brainCfg && brainCfg.focus_faction) || "").trim()) {
     return "AlphaArk 不支持指定目标阵营参数，请清空后再启动。";

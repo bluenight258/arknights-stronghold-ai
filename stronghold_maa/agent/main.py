@@ -42,7 +42,12 @@ from agent.runtime import (
 from agent.geometry import StrongholdGeometry
 from agent.decision import MODEL, DecisionUnavailable
 from agent.model_registry import (
-    ALPHAARK_BLOODWOLF_ID, ALPHAARK_DAMAZTIC_ID, CARRY_V4_PREFERRED, NATIVE_IDS, reserved_onnx_name,
+    ALPHAARK_BLOODWOLF_ID,
+    ALPHAARK_DAMAZTIC_ID,
+    CARRY_V4_PREFERRED,
+    COMMUNITY_NATIVE_PREFERRED,
+    NATIVE_IDS,
+    reserved_onnx_name,
 )
 from agent.onnx_brain import (
     route_decision_mode,
@@ -9838,7 +9843,7 @@ class StrongholdAgentController:
         is_alphaark_bw = model_path == ALPHAARK_BLOODWOLF_ID
         is_alphaark_dm = model_path == ALPHAARK_DAMAZTIC_ID
         is_alphaark_orig = is_alphaark and not (is_alphaark_bw or is_alphaark_dm)
-        native_opening = CARRY_V4_PREFERRED.get(model_path, ("band_bonus",))
+        native_opening = COMMUNITY_NATIVE_PREFERRED.get(model_path) or CARRY_V4_PREFERRED.get(model_path, ("band_bonus",))
         custom_fallbacks = parse_strategy_fallbacks(cfg.get("strategy_fallbacks")) if is_coop else ()
         coop_priority: tuple[str, ...] = (
             build_coop_strategy_priority(

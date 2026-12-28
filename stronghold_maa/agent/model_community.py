@@ -8,14 +8,22 @@ import re
 import secrets
 import shutil
 import sqlite3
+import stat
 import tempfile
 import threading
 import time
+import zipfile
+from functools import partial
 
 from . import model_catalog as catalog
 from .model_catalog import ModelError, digest, require
-from .model_feeds import parse_community_installable
-from .model_store import ModelStore, _plain
+from .model_feeds import apply_catalog, fetch_runners_manifest, parse_community_installable
+from .model_registry import (
+    COMMUNITY_NATIVE_IDS,
+    COMMUNITY_SOLO_NATIVE_IDS,
+    NATIVE_PROFILES,
+)
+from .model_store import ModelStore, _matches, _plain, _validated
 
 COMMUNITY_NATIVE_PACK_MAP: dict[str, str] = {
     "jiyideshenke_alphaark_cond_v031": "alphaark_cond_v031",
@@ -506,7 +514,10 @@ def inspect_community_packs(store: ModelStore, db: sqlite3.Connection, raw: byte
 
         installable = bool(auto_download and can_obtain_all)
         native_profile = _matches_native_active(store, active_map, pack_id, pack, live=False)
-        if native_profile:
+        if native_profile and (
+            native_profile not in COMMUNITY_NATIVE_IDS
+            or store.exists(native_profile, active_map[native_profile])
+        ):
             result[pack_id] = _status_dict(
                 auto_download=True,
                 installable=True,
@@ -799,3 +810,408 @@ def verify_community_pack(
     with db:
         _touch_verified(db, pack_id, now)
     return f"{pack['name']} 校验通过（共 {len(files)} 个文件）"
+
+
+def _derive_native_version(release_tag: str, primary_weight_sha: str) -> str:
+    """生成满足 _VERSION 正则的派生版本号 <release_tag>-<sha8>。"""
+    slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", str(release_tag or "v1").strip()).strip(".-_")
+    if not slug or not slug[0].isalnum():
+        slug = "v1"
+    suffix = primary_weight_sha[:8].lower()
+    prefix_max = 64 - 1 - len(suffix)
+    prefix = slug[:prefix_max].rstrip(".-_") or "v1"
+    version = f"{prefix}-{suffix}"
+    require(bool(catalog._VERSION.fullmatch(version)), "生成的社区原生模型版本号无效")
+    return version
+
+
+def _native_description(profile_id: str, pack: dict) -> str:
+    """返回社区原生模型的简体中文描述（含 victoria_v1 模拟器评测提醒）。"""
+    if profile_id == "alphaark_cond_v031":
+        return "社区通用条件经济模型（3000 条件单网络，econ-v0.3.1-cond）+ 原版摆位 v0.2.0 与评分 v0.1.0，支持单人与联机。"
+    if profile_id == "siracusa_v23":
+        return "社区叙拉古 V23 双网（ops15_env，含铃兰主动技头），仅支持单人规程 20。"
+    if profile_id == "victoria_v1":
+        return "社区维多利亚 V1 双网（变形者集群 + 单自选莫菲丝），仅支持单人规程 20。原作者仅完成模拟器评测，实机运行请留意观察。"
+    return str(pack.get("notes") or pack.get("name") or profile_id)[:400]
+
+
+def _ensure_official_catalog(store: ModelStore, db: sqlite3.Connection) -> dict:
+    """优先复用本机正式目录；若干净按需版尚未同步，则拉取并验证正式目录。"""
+    doc = store.catalog(db)
+    if doc is not None:
+        return doc
+    with tempfile.TemporaryDirectory(dir=store.home) as tmp:
+        cat_path = Path(tmp) / "catalog.json"
+        catalog.download(catalog.CATALOG_URL, cat_path, catalog.MAX_CATALOG, lambda _n: None)
+        require(cat_path.is_file() and cat_path.stat().st_size <= catalog.MAX_CATALOG, "正式目录文件无效")
+        raw = cat_path.read_bytes()
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        return apply_catalog(store, db, raw, offline=False)
+
+
+def _download_missing_parts(
+    store: ModelStore,
+    doc: dict,
+    needed_shas: set[str],
+    report,
+) -> None:
+    """仅下载并解包尚未缓存在 objects/ 中的正式目录组件 zip。"""
+    cached = {sha for sha in needed_shas if store.cached(sha)}
+    missing = needed_shas - cached
+    if not missing:
+        return
+    parts = {
+        name: part
+        for name, part in doc["parts"].items()
+        if any(sha in missing for sha, _size in part["entries"].values())
+    }
+    covered = {
+        sha
+        for part in parts.values()
+        for sha, _size in part["entries"].values()
+    }
+    require(missing <= covered, "正式目录缺少所需的共享数据组件")
+    total = sum(part["size"] for part in parts.values())
+    done = 0
+    for idx, (asset, part) in enumerate(parts.items(), 1):
+        with tempfile.TemporaryDirectory(dir=store.home) as tmp:
+            folder = Path(tmp)
+            label = f"共享组件 {idx}/{len(parts)}"
+            report(label)
+            zpath = folder / asset
+            catalog.download(
+                catalog.asset_url(asset, part),
+                zpath,
+                part["size"],
+                lambda n, _label=label, _done=done, _total=max(1, total): report(
+                    f"{_label} · {min(100, (_done + n) * 100 // _total)}%"
+                ),
+            )
+            catalog.unpack(zpath, part, store.objects, folder)
+            done += part["size"]
+
+
+def _is_shared_rel(rel: str, *, need_placement_v020: bool) -> bool:
+    """筛选可安全复用的 2.8.01 共享数据、评分器与许可证文件（绝不引入旧运行器或旧经济权重）。"""
+    if rel in ("tables_v3_1_1.json", "diy_v3_1_1.json", "placement-scorer-v0.1.0.bin", "LICENSE", "NOTICE.md"):
+        return True
+    if need_placement_v020 and rel == "placement-v0.2.0.genrs":
+        return True
+    return rel.startswith("data/") or rel.startswith("training/")
+
+
+def _collect_shared_base_files(
+    store: ModelStore,
+    db: sqlite3.Connection,
+    *,
+    need_placement_v020: bool,
+    report,
+) -> dict[str, tuple[Path, str]]:
+    """收集 2.8.01 共享数据与评分器映射 {relpath: (source_path, sha256)}。"""
+    from .alphaark_community import REQUIRED_SHARED_FILES
+
+    required = set(REQUIRED_SHARED_FILES)
+    if need_placement_v020:
+        required.add("placement-v0.2.0.genrs")
+
+    # 优先零下载只读复用本机已有的完整原生目录，绝不修改原目录。
+    scan_keys = ["alphaark", *(k for k in catalog.RUNNERS if k != "alphaark")]
+    for key in scan_keys:
+        base_dir = store.models / key
+        try:
+            if not _plain(base_dir) or not base_dir.is_dir():
+                continue
+            found: dict[str, tuple[Path, str]] = {}
+            ok = True
+            for rel in sorted(required):
+                leaf, state = _check_chain(base_dir, *rel.split("/"))
+                if state != "present" or leaf is None:
+                    ok = False
+                    break
+                found[rel] = (leaf, digest(leaf))
+            if not ok:
+                continue
+            for extra_root in ("training",):
+                er = base_dir / extra_root
+                if _plain(er) and er.is_dir():
+                    for p in sorted(er.rglob("*")):
+                        if not p.is_file() or not _plain(p):
+                            continue
+                        rel = p.relative_to(base_dir).as_posix()
+                        if rel in found or not catalog._safe_path(rel):
+                            continue
+                        found[rel] = (p, digest(p))
+            for notice_rel in ("LICENSE", "NOTICE.md"):
+                leaf, state = _check_chain(base_dir, notice_rel)
+                if state == "present" and leaf is not None:
+                    found[notice_rel] = (leaf, digest(leaf))
+            return found
+        except OSError:
+            continue
+
+    # 干净按需版：从正式目录拉取共享数据/评分器压缩包落入 objects/（跳过不相关的旧运行器包）。
+    doc = _ensure_official_catalog(store, db)
+    require("alphaark" in doc["models"], "正式目录缺少共享基础数据，无法拼装社区原生模型")
+    alpha_files = doc["models"]["alphaark"]["files"]
+    selected: dict[str, str] = {}
+    for full_rel, sha in alpha_files.items():
+        if not full_rel.startswith("alphaark/"):
+            continue
+        rel = full_rel[len("alphaark/"):]
+        if _is_shared_rel(rel, need_placement_v020=need_placement_v020):
+            selected[rel] = sha
+    missing_req = required - set(selected)
+    require(not missing_req, f"正式目录缺少必需共享文件：{', '.join(sorted(missing_req)[:4])}")
+    _download_missing_parts(store, doc, set(selected.values()), report)
+    return {rel: (store.objects / sha, sha) for rel, sha in selected.items()}
+
+
+def _extract_community_runner(
+    store: ModelStore,
+    profile_id: str,
+    dest_dir: Path,
+    report,
+) -> dict[str, str]:
+    """定位并校验受信任社区运行器压缩包，安全提取全部必需文件到 dest_dir。"""
+    from .alphaark_community import COMMUNITY_RUNNER_SPECS
+
+    spec = COMMUNITY_RUNNER_SPECS[profile_id]
+    zip_name = spec["zip_name"]
+    expected_exe_sha = catalog.RUNNERS[profile_id]
+    require(spec["exe_sha256"] == expected_exe_sha, "受信任运行器摘要配置不一致")
+    expected_files = set(spec["zip_files"])
+
+    with tempfile.TemporaryDirectory(dir=store.home) as tmp:
+        zpath: Path | None = None
+        env_dir = os.environ.get("STRONGHOLD_COMMUNITY_RUNNERS_DIR", "").strip()
+        if env_dir:
+            env_root = Path(env_dir)
+            require(_plain(env_root), "本地运行器目录包含符号链接或联接点")
+            cand = env_root / zip_name
+            if cand.exists() or not _plain(cand):
+                require(_plain(cand) and cand.is_file(), "本地运行器压缩包类型异常或包含链接")
+                zpath = cand
+        if zpath is None:
+            runners_map = fetch_runners_manifest(store, allow_network=True)
+            info = runners_map.get(spec["runner_id"])
+            require(info is not None, f"运行器清单缺少 {spec['runner_id']} 配置")
+            require(info["runner_exe_sha256"] == expected_exe_sha, "远端运行器摘要未通过信任校验")
+            require(info["asset"] == zip_name, "远端运行器文件名与预期不符")
+            zpath = Path(tmp) / zip_name
+            url = f"https://github.com/{catalog.REPOSITORY}/releases/download/{info['tag']}/{info['asset']}"
+            report(f"下载受信任运行器 {zip_name}")
+            catalog.download(
+                url,
+                zpath,
+                info["size"],
+                lambda n, _sz=max(1, info["size"]): report(
+                    f"下载受信任运行器 · {min(100, n * 100 // _sz)}%"
+                ),
+            )
+            require(zpath.stat().st_size == info["size"], "受信任运行器压缩包大小不匹配")
+            require(digest(zpath) == info["sha256"], "受信任运行器压缩包 SHA-256 校验失败")
+
+        extracted: dict[str, str] = {}
+        try:
+            with zipfile.ZipFile(zpath, "r") as zf:
+                entries = zf.infolist()
+                file_names: list[str] = []
+                for info in entries:
+                    if info.is_dir():
+                        continue
+                    mode = (info.external_attr >> 16) & 0o170000
+                    require(mode != stat.S_IFLNK, "运行器压缩包包含符号链接")
+                    require(catalog._safe_path(info.filename), f"运行器压缩包路径不安全：{info.filename}")
+                    require(Path(info.filename).suffix.lower() != ".dll", "运行器压缩包禁止携带 DLL")
+                    file_names.append(info.filename)
+                require(len(file_names) == len(set(file_names)), "运行器压缩包包含重复条目")
+                require(set(file_names) == expected_files, "运行器压缩包内容与预期文件集不符")
+                for rel in sorted(expected_files):
+                    zi = zf.getinfo(rel)
+                    require(zi.file_size <= catalog.MAX_PART, "运行器压缩包内文件超出大小上限")
+                    out_path = dest_dir / rel
+                    out_path.parent.mkdir(parents=True, exist_ok=True)
+                    with zf.open(zi) as src, out_path.open("wb") as out:
+                        while chunk := src.read(256 * 1024):
+                            out.write(chunk)
+                    require(out_path.stat().st_size == zi.file_size, f"运行器文件解压大小异常：{rel}")
+                    extracted[rel] = digest(out_path)
+        except (zipfile.BadZipFile, OSError) as exc:
+            raise ModelError(f"受信任运行器压缩包损坏或无法读取（{type(exc).__name__}）") from exc
+
+    require(extracted.get("alphaark_cpu.exe") == expected_exe_sha, "运行器 alphaark_cpu.exe 未通过信任校验")
+    return extracted
+
+
+def _install_alphaark_compat_native(
+    store: ModelStore,
+    db: sqlite3.Connection,
+    pack: dict,
+    report,
+) -> str:
+    """干净按需版下零下载复用 archettto_alphaark_v032 权重并补齐共享组件激活原版 AlphaArk。"""
+    doc = _ensure_official_catalog(store, db)
+    require("alphaark" in doc["models"], "正式目录缺少原版 AlphaArk 条目")
+    alpha_item = doc["models"]["alphaark"]
+    _download_missing_parts(store, doc, set(alpha_item["files"].values()), report)
+    report("正在校验并激活原版 AlphaArk")
+    store.activate(db, "alphaark", alpha_item)
+    now = int(time.time())
+    body = _build_install_body(
+        pack,
+        target="native:alphaark",
+        selectable_profile_id="alphaark",
+        onnx_info=[],
+    )
+    with db:
+        _upsert_install(db, pack["id"], alpha_item["version"], body, now, now)
+    return f"{pack['name']} 已复用权重并激活原版 alphaark"
+
+
+def assemble_community_native_pack(
+    store: ModelStore,
+    db: sqlite3.Connection,
+    pack: dict,
+    report,
+) -> str:
+    """双源拼装社区原生模型，通过临时目录真实 status 握手后再原子激活与登记。"""
+    pack_id = pack["id"]
+    if pack_id == ALPHAARK_COMPAT_PACK_ID:
+        return _install_alphaark_compat_native(store, db, pack, report)
+
+    profile_id = COMMUNITY_NATIVE_PACK_MAP.get(pack_id)
+    require(bool(profile_id), "未注册的社区原生模型包")
+    from .alphaark_community import (
+        COMMUNITY_EXPECTED_STATUS,
+        COMMUNITY_RUNNER_SPECS,
+        check_community_native,
+    )
+    from .alphaark_runtime import AlphaArkRuntime
+
+    spec = COMMUNITY_RUNNER_SPECS[profile_id]
+    files = pack["files"]
+    primary_sha = files[0]["sha256"]
+    version = _derive_native_version(pack["version"], primary_sha)
+    weight_rels = {entry["local_relpath"] for entry in files}
+    need_placement_v020 = profile_id == "alphaark_cond_v031" and "placement-v0.2.0.genrs" not in weight_rels
+
+    # 在创建临时目录前检查目标目录现状与同版本不可变契约。
+    store.check_supported(profile_id)
+    shared_map = _collect_shared_base_files(
+        store, db, need_placement_v020=need_placement_v020, report=report
+    )
+
+    with tempfile.TemporaryDirectory(dir=store.home) as tmp:
+        tmp_root = Path(tmp)
+        prof_dir = tmp_root / profile_id
+        prof_dir.mkdir(parents=True)
+
+        # 源 2：共享 2.8.01 数据与评分器
+        for rel, (src_path, sha) in shared_map.items():
+            _copy_verified_to_path(src_path, prof_dir / rel, sha)
+
+        # 源 3：受信任运行器与配套表（覆盖同路径数据如 runner_data/* 与 data/gain.json）
+        report(f"正在校验并组装受信任运行器 {profile_id}")
+        _extract_community_runner(store, profile_id, prof_dir, report)
+
+        # 源 1：已验证落盘于 objects/ 的社区权重文件
+        for entry in files:
+            rel = entry["local_relpath"]
+            sha = entry["sha256"]
+            obj_path = store.objects / sha
+            require(_plain(obj_path) and obj_path.is_file(), "社区权重对象缺失")
+            _copy_verified_to_path(obj_path, prof_dir / rel, sha)
+
+        # 写入 runner_profile.json
+        profile_bytes = json.dumps(spec["profile_data"], ensure_ascii=False, indent=2).encode("utf-8")
+        (prof_dir / "runner_profile.json").write_bytes(profile_bytes)
+
+        # 生成全量 SHA-256 清单与模型库目录条目
+        file_hashes: dict[str, str] = {}
+        for p in sorted(prof_dir.rglob("*")):
+            if not p.is_file():
+                continue
+            rel = p.relative_to(prof_dir).as_posix()
+            if rel == "manifest.json":
+                continue
+            require(catalog._safe_path(rel), f"拼装产出了不安全路径：{rel}")
+            file_hashes[rel] = digest(p)
+
+        manifest_obj = {
+            "api": 1,
+            "variant": profile_id,
+            "release_tag": pack["version"],
+            "source_repo": pack["repo"],
+            "sha256": file_hashes,
+        }
+        manifest_bytes = json.dumps(manifest_obj, ensure_ascii=False, indent=2).encode("utf-8")
+        manifest_path = prof_dir / "manifest.json"
+        manifest_path.write_bytes(manifest_bytes)
+        manifest_sha = digest(manifest_path)
+
+        play_mode = "solo" if profile_id in COMMUNITY_SOLO_NATIVE_IDS else "both"
+        item = {
+            "name": NATIVE_PROFILES[profile_id].display_name,
+            "description": _native_description(profile_id, pack),
+            "version": version,
+            "adapter": "alphaark",
+            "play_mode": play_mode,
+            "author": pack["repo"].split("/")[0],
+            "files": {
+                f"{profile_id}/manifest.json": manifest_sha,
+                **{f"{profile_id}/{rel}": sha for rel, sha in file_hashes.items()},
+            },
+        }
+        catalog.check_model(profile_id, item)
+        check_community_native(profile_id, root=prof_dir, force=True)
+
+        # 在提交正式目录前，对临时目录执行真实 status 握手验证。
+        report(f"正在验证 {profile_id} 引擎握手")
+        expected_status = COMMUNITY_EXPECTED_STATUS[profile_id]
+        runner = AlphaArkRuntime(
+            root=prof_dir,
+            checker=partial(check_community_native, profile_id, root=prof_dir),
+            expected_version=expected_status,
+        )
+        try:
+            info = runner.request("status")
+        finally:
+            runner.close()
+        require(
+            all(info.get(k) == v for k, v in expected_status.items()),
+            f"{profile_id} 引擎握手返回版本不匹配",
+        )
+
+        # 通过 store.activate 原子提交到 models/<profile_id>/ 并写入 versions/active。
+        report(f"正在原子激活 {profile_id}")
+        store.activate(db, profile_id, item, source=tmp_root)
+
+    now = int(time.time())
+    body = _build_install_body(
+        pack,
+        target=f"native:{profile_id}",
+        selectable_profile_id=profile_id,
+        onnx_info=[],
+    )
+    with db:
+        _upsert_install(db, pack_id, version, body, now, now)
+    return f"{pack['name']} 已拼装并通过握手，已激活为 {profile_id} ({version})"
+
+
+def verify_community_native_pack(
+    store: ModelStore,
+    db: sqlite3.Connection,
+    pack: dict,
+) -> str:
+    """无外层锁复验已激活社区原生模型（避免与 community_verify 的 writer.lock 死锁）。"""
+    native_key = _native_key_for(pack["id"])
+    require(bool(native_key), "此社区模型不是受管原生模型")
+    store.check_supported(native_key)
+    item = store.active(db).get(native_key)
+    require(item and _matches(store.models, native_key, item), "模型未登记、文件缺失或已更改")
+    checked = _validated(store.models, native_key, item)
+    with db:
+        store._remember(db, native_key, checked)
+    return f"{item['name']} 文件与推理接口校验通过"

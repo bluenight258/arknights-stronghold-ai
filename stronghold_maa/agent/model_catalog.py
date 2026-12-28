@@ -9,7 +9,14 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 import zipfile
 
-from .model_registry import NATIVE_CARRY_IDS, reserved_onnx_name
+from .model_registry import (
+    ALPHAARK_COND_V031_ID,
+    COMMUNITY_SOLO_NATIVE_IDS,
+    NATIVE_CARRY_IDS,
+    SIRACUSA_V23_ID,
+    VICTORIA_V1_ID,
+    reserved_onnx_name,
+)
 
 GAME = "2.8.01"
 PLAY_MODES = ("both", "solo", "coop")
@@ -25,10 +32,15 @@ MAX_MODEL = 512 * 1024 * 1024
 # An online catalog cannot add an executable, change runner family or supply a DLL.
 _DUAL = "91c43981889fa063cd17fcd31beeba2c991f7d7b377ce6099d6d1250e35b29fc"
 _BASE = "dc607e265491861572e44cc4a417c68198462b1d2c2d5d1fe8597acc6db99d33"
+COND_RUNNER_SHA256 = "9b1c44e1e9b39f54bf45951b4092ed845dfff58ae259cc17c9e5c4570fa7ab22"
+SIRACUSA_RUNNER_SHA256 = "3e4db7955f705fb22cdbede82869b951e1ed172aa84430db046db75f8b328bf5"
 RUNNERS = {
     "alphaark": _BASE, "alphaark_stable": _BASE,
     "alphaark_bloodwolf": "98170058c3dd98be8c5ce733bac4505711bb5ec45e90b1d85f67d6f4cd3a19d3",
     "alphaark_rain_hs5": "82c20d2e9af4ad5cc337a237b2dbbef917b1adeb79d16d782efa33ebe20b1658",
+    ALPHAARK_COND_V031_ID: COND_RUNNER_SHA256,
+    SIRACUSA_V23_ID: SIRACUSA_RUNNER_SHA256,
+    VICTORIA_V1_ID: SIRACUSA_RUNNER_SHA256,
     **dict.fromkeys(NATIVE_CARRY_IDS, _DUAL), "unified_metav3": _DUAL,
 }
 _VERSION = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}")
@@ -89,7 +101,10 @@ def check_model(key: str, item: dict) -> None:
             key + ".onnx", key + ".facing.npz", key + ".item.npz"})
         require(key + ".item.npz" not in files or key + ".facing.npz" in files)
         return
-    require(item.get("play_mode", "both") == "both", "原生配置的玩法由客户端确定")
+    if key in COMMUNITY_SOLO_NATIVE_IDS:
+        require(item.get("play_mode", "both") == "solo", "此社区原生模型仅支持单人模式")
+    else:
+        require(item.get("play_mode", "both") == "both", "原生配置的玩法由客户端确定")
     require(item["adapter"] == "alphaark" and key in RUNNERS, "此版本不支持该模型适配器")
     require(key + "/manifest.json" in files)
     engines = {key + "/alphaark_cpu.exe"}

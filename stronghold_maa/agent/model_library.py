@@ -8,7 +8,13 @@ import time
 
 from . import model_catalog as catalog
 from .model_catalog import ModelError, require
-from .model_community import inspect_community_packs, install_community_pack, verify_community_pack
+from .model_community import (
+    assemble_community_native_pack,
+    inspect_community_packs,
+    install_community_pack,
+    verify_community_native_pack,
+    verify_community_pack,
+)
 from .model_feeds import COMMUNITY_URL, ModelFeeds, apply_catalog, parse_community
 from .model_packages import read_package, stage_onnx
 from .model_registry import package_profiles
@@ -200,12 +206,19 @@ class ModelLibrary(ModelStore):
         return ModelFeeds(self).snapshot()["community"]
 
     def community_install(self, pack_id: str, report=_silent) -> str:
-        """零重复复用或在线安装指定的社区权重包。"""
+        """零重复复用或在线安装指定的社区权重包，原生模型自动执行双源拼装与握手。"""
         require(not self.protected("local_"), "此精简版只支持原版 AlphaArk")
         require(isinstance(pack_id, str) and bool(_PACK_ID_RE.fullmatch(pack_id)), "社区模型包 ID 无效")
         with self.writing() as db:
             raw = self._community_raw(db, allow_fetch=True)
-            return install_community_pack(self, db, raw, pack_id, report=report)
+            return install_community_pack(
+                self,
+                db,
+                raw,
+                pack_id,
+                report=report,
+                native_installer=assemble_community_native_pack,
+            )
 
     def community_verify(self, pack_id: str) -> str:
         """对已安装的社区权重包执行实时完整性复验。"""
@@ -213,4 +226,10 @@ class ModelLibrary(ModelStore):
         require(isinstance(pack_id, str) and bool(_PACK_ID_RE.fullmatch(pack_id)), "社区模型包 ID 无效")
         with self.writing() as db:
             raw = self._community_raw(db, allow_fetch=False)
-            return verify_community_pack(self, db, raw, pack_id)
+            return verify_community_pack(
+                self,
+                db,
+                raw,
+                pack_id,
+                native_verifier=verify_community_native_pack,
+            )
