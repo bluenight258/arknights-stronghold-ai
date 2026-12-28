@@ -34,6 +34,11 @@ FORBIDDEN_PATH_TOKENS = (
     "community-bridge",
     "bluenight",
     "蓝夜",
+    "c:\\users",
+    "e:\\",
+    "e:/",
+    "sh-834",
+    "gcc\\bin",
     "nvcuda.dll",
     "nvrtc64_120_0.dll",
 )
@@ -230,6 +235,8 @@ def test_cond_runner_protocol_and_condition_sensitivity(tmp_path: Path) -> None:
         **base_seat,
         "bans": ["siracusaShip", "kazimierzShip", "ursusShip", "iberiaShip", "lethaniaShip"],
     }
+    seat_empty_bans = {**base_seat, "bans": []}
+    seat_no_bans = {k: v for k, v in base_seat.items() if k != "bans"}
     promo_seat = {
         **base_seat,
         "promo": True,
@@ -257,6 +264,8 @@ def test_cond_runner_protocol_and_condition_sensitivity(tmp_path: Path) -> None:
         base_seat,
         seat_alt_band,
         seat_alt_bans,
+        seat_empty_bans,
+        seat_no_bans,
         promo_seat,
         layout_seat,
     ]
@@ -281,10 +290,12 @@ def test_cond_runner_protocol_and_condition_sensitivity(tmp_path: Path) -> None:
     res_base_2 = replies[4]["result"]
     res_band = replies[5]["result"]
     res_bans = replies[6]["result"]
-    res_promo = replies[7]["result"]
-    res_layout = replies[8]["result"]
+    res_empty_bans = replies[7]["result"]
+    res_no_bans = replies[8]["result"]
+    res_promo = replies[9]["result"]
+    res_layout = replies[10]["result"]
 
-    for r in (res_base_1, res_base_2, res_band, res_bans, res_promo):
+    for r in (res_base_1, res_base_2, res_band, res_bans, res_empty_bans, res_no_bans, res_promo):
         _assert_all_finite_rank(r)
 
     # 相同输入必须完全可复现。
@@ -297,6 +308,9 @@ def test_cond_runner_protocol_and_condition_sensitivity(tmp_path: Path) -> None:
 
     assert _signature(res_base_1) != _signature(res_band), "切换 band 后 rank 输出未变化"
     assert _signature(res_base_1) != _signature(res_bans), "切换 bans 后 rank 输出未变化"
+    # 空 bans=[] 与省略 bans 均编码未知 core_mask=0，须逐位一致且与合法 5 禁不同。
+    assert _signature(res_empty_bans) == _signature(res_no_bans), "空 bans 与省略 bans 输出不一致"
+    assert _signature(res_empty_bans) != _signature(res_base_1), "空 bans 与 5 禁 bans 输出未区分"
 
     _assert_valid_layout(res_layout, {101, 102})
     assert "candidates" in res_layout and len(res_layout["candidates"]) >= 1
@@ -520,11 +534,23 @@ def test_siracusa_and_victoria_shared_runner_protocol_and_suzuran_head(tmp_path:
         ],
         "strategy_skill_ready": True,
     }
+    vic_with_morphs = {
+        **vic_base,
+        "round": 10,
+        "level": 5,
+        "board": [
+            {"uid": 301, "name": "哈洛德", "cell": [2, 1], "dir": "right", "items": []},
+            {"uid": 302, "name": "莫菲丝", "tier": 6, "cell": [3, 2], "dir": "right", "items": []},
+        ],
+    }
+    vic_diy6 = {**vic_base, "op": "diy", "tier": 6}
     vic_reqs = [
         {"api": 1, "op": "status"},
         {"api": 1, "op": "catalog"},
         {**vic_base, "op": "tiles"},
         vic_base,
+        vic_with_morphs,
+        vic_diy6,
         {**vic_base, "op": "layout", "seed": 11, "include_current": True, "match_identical": True},
     ]
     vic_replies = _call_runner(vic_stage / "alphaark_cpu.exe", vic_reqs)
@@ -536,13 +562,51 @@ def test_siracusa_and_victoria_shared_runner_protocol_and_suzuran_head(tmp_path:
     assert vic_status["placement"] == "vic1"
     assert vic_status["scorer"] == "0.1.0"
     assert vic_status["names"] > 50 and vic_status["items"] > 10
-    assert len(vic_replies[1]["result"]["operators"]) > 50
+    vic_ops = vic_replies[1]["result"]["operators"]
+    assert len(vic_ops) > 50
+    assert "莫菲丝" in vic_ops, "victoria_v1 catalog 未暴露自选干员莫菲丝"
     assert len(vic_replies[2]["result"]["tiles"]) >= 8
 
     vic_rank = vic_replies[3]["result"]
     _assert_all_finite_rank(vic_rank)
     assert not any(a["kind"] == "strategy_skill" for a in vic_rank["ranked"]), vic_rank
 
-    vic_layout = vic_replies[4]["result"]
+    vic_morphs_rank = vic_replies[4]["result"]
+    _assert_all_finite_rank(vic_morphs_rank)
+
+    vic_diy6_rank = vic_replies[5]["result"]
+    _assert_all_finite_rank(vic_diy6_rank)
+    assert any(a.get("name") == "莫菲丝" for a in vic_diy6_rank["ranked"]), "T6 DIY 候选缺少莫菲丝"
+
+    vic_layout = vic_replies[6]["result"]
     _assert_valid_layout(vic_layout, {301, 302})
     assert "candidates" in vic_layout and len(vic_layout["candidates"]) >= 1
+
+
+def test_runner_profile_rejects_path_traversal_and_absolute_paths(tmp_path: Path) -> None:
+    """两套运行器必须拒绝包含目录穿越或绝对路径的 runner_profile.json 并以非零退出。"""
+    dist = _dist_dir()
+    cases = [
+        ("cond", "runtime-community-cond.zip", {"econ_file": "../escape"}),
+        ("cond", "runtime-community-cond.zip", {"placement_file": r"C:\Windows\System32\kernel32.dll"}),
+        ("cond", "runtime-community-cond.zip", {"scorer_file": "/etc/passwd"}),
+        ("siracusa", "runtime-community-siracusa.zip", {"econ_file": "../escape"}),
+        ("siracusa", "runtime-community-siracusa.zip", {"econ_spec": r"C:\secret.json"}),
+        ("siracusa", "runtime-community-siracusa.zip", {"tables_file": "../escape.json"}),
+        ("siracusa", "runtime-community-siracusa.zip", {"diy_file": r"E:\outside\diy.json"}),
+    ]
+    for idx, (runner_key, zip_name, profile) in enumerate(cases):
+        stage = tmp_path / f"bad_{runner_key}_{idx}"
+        _extract_zip(dist / zip_name, stage)
+        (stage / "runner_profile.json").write_text(json.dumps(profile), encoding="utf-8")
+        proc = subprocess.run(
+            [str(stage / "alphaark_cpu.exe")],
+            input='{"api":1,"op":"status"}\n',
+            text=True,
+            encoding="utf-8",
+            capture_output=True,
+            cwd=str(stage),
+            timeout=15,
+            check=False,
+        )
+        assert proc.returncode != 0, f"{runner_key} 未拒绝非法 profile {profile}: stdout={proc.stdout} stderr={proc.stderr}"

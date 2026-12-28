@@ -18,7 +18,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead, Write};
-use std::path::Path;
+use std::path::{Component, Path};
 use stronghold_rs as aa;
 
 type Result<T> = std::result::Result<T, String>;
@@ -132,13 +132,76 @@ impl RunnerProfile {
     }
 }
 
-fn load_profile() -> Result<RunnerProfile> {
-    let p = Path::new("runner_profile.json");
-    if !p.is_file() {
-        return Ok(RunnerProfile::default());
+fn validate_safe_relpath(raw: &str, base_dir_canon: &Path) -> Result<()> {
+    if raw.is_empty() || raw.trim() != raw {
+        return Err(format!("invalid profile path: {:?}", raw));
     }
-    let raw = std::fs::read_to_string(p).map_err(|e| format!("runner_profile.json: {}", e))?;
-    serde_json::from_str(&raw).map_err(|e| format!("runner_profile.json: {}", e))
+    if raw.contains('\\')
+        || raw.contains(':')
+        || raw.starts_with('/')
+        || raw.bytes().any(|b| b < 0x20 || b == 0x7f)
+    {
+        return Err(format!("forbidden profile path: {:?}", raw));
+    }
+    let path = Path::new(raw);
+    if path.is_absolute() {
+        return Err(format!("absolute profile path rejected: {:?}", raw));
+    }
+    let mut normal_count = 0usize;
+    for comp in path.components() {
+        match comp {
+            Component::Normal(_) => normal_count += 1,
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(format!("path escape rejected: {:?}", raw));
+            }
+        }
+    }
+    if normal_count == 0 {
+        return Err(format!("empty relative profile path: {:?}", raw));
+    }
+    if path.exists() || std::fs::symlink_metadata(path).is_ok() {
+        let resolved = std::fs::canonicalize(path)
+            .map_err(|e| format!("cannot resolve profile path {:?}: {}", raw, e))?;
+        if !resolved.starts_with(base_dir_canon) {
+            return Err(format!("profile path escapes runner dir: {:?}", raw));
+        }
+    }
+    Ok(())
+}
+
+fn validate_profile(profile: &RunnerProfile, base_dir_canon: &Path) -> Result<()> {
+    validate_safe_relpath(&profile.econ_file, base_dir_canon)?;
+    validate_safe_relpath(&profile.econ_spec, base_dir_canon)?;
+    validate_safe_relpath(&profile.placement_file, base_dir_canon)?;
+    validate_safe_relpath(&profile.scorer_file, base_dir_canon)?;
+    validate_safe_relpath(&profile.gain_file, base_dir_canon)?;
+    for opt in [&profile.tables_file, &profile.loadout_file, &profile.diy_file] {
+        if let Some(ref raw) = opt {
+            validate_safe_relpath(raw, base_dir_canon)?;
+        }
+    }
+    Ok(())
+}
+
+fn load_profile(base_dir_canon: &Path) -> Result<RunnerProfile> {
+    let p = Path::new("runner_profile.json");
+    let profile = if !p.is_file() {
+        RunnerProfile::default()
+    } else {
+        let raw = std::fs::read_to_string(p).map_err(|e| format!("runner_profile.json: {}", e))?;
+        serde_json::from_str(&raw).map_err(|e| format!("runner_profile.json: {}", e))?
+    };
+    validate_profile(&profile, base_dir_canon)?;
+    Ok(profile)
+}
+
+fn enabled_diy_tiers(tab: &aa::diy::DiyTable) -> Vec<(usize, &aa::diy::DiyTier)> {
+    tab.tiers
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| aa::diy::tier_on(t.tier))
+        .collect()
 }
 
 fn arr(x: &Value) -> &[Value] {
@@ -588,32 +651,80 @@ impl Engine {
         }
         let mut names = self.names.clone();
         if let Some(tab) = sh.diy {
+            let enabled = enabled_diy_tiers(tab);
+            let default_tier = enabled.first().map(|(_, t)| t.tier).unwrap_or(5);
             let mut st = BringSt {
-                tier: 5,
+                tier: default_tier,
                 picks: vec![],
                 used_owned: vec![],
                 off: g.diy_off(),
                 tab,
             };
-            if let Some(ti) = tab.tier_ix(5) {
-                let t = &tab.tiers[ti];
-                for (ci, c) in t.cands.iter().enumerate() {
-                    if st.picks.len() >= t.cap || names.contains_key(&c.name) {
+            // 按请求中实际观测到的干员名（含可选 tier 指定）从全部已启用 DIY tier 中装载自选槽位。
+            let mut observed: Vec<(String, Option<i64>)> = Vec::new();
+            let mut push_obs = |v: &Value| {
+                let nm = text(&v["name"]);
+                if nm.is_empty() || names.contains_key(nm) {
+                    return;
+                }
+                let pt = v["tier"].as_i64().filter(|&t| aa::diy::tier_on(t));
+                if !observed.iter().any(|(x, _)| x == nm) {
+                    observed.push((nm.to_string(), pt));
+                }
+            };
+            for area in ["board", "bench"] {
+                for v in arr(&q[area]) {
+                    push_obs(v);
+                }
+            }
+            for v in arr(&q["shop"]) {
+                if text(&v["kind"]) != "equipment" {
+                    push_obs(v);
+                }
+            }
+            let mut tier_counts: HashMap<i64, usize> = HashMap::new();
+            for (obs_name, pref_tier) in observed {
+                let mut picked = false;
+                let mut try_order: Vec<(usize, &aa::diy::DiyTier)> = Vec::with_capacity(enabled.len());
+                if let Some(pt) = pref_tier {
+                    if let Some(&entry) = enabled.iter().find(|(_, t)| t.tier == pt) {
+                        try_order.push(entry);
+                    }
+                }
+                for &entry in &enabled {
+                    if pref_tier != Some(entry.1.tier) {
+                        try_order.push(entry);
+                    }
+                }
+                for (ti, t) in try_order {
+                    let max_slots = t.cap.min(t.slots.len());
+                    let used = *tier_counts.get(&t.tier).unwrap_or(&0);
+                    if used >= max_slots {
                         continue;
                     }
-                    let si = st.picks.len();
-                    let base = t.slots[si];
-                    let golden = sh.d.golden_chess(base).ok_or("invalid DIY slot")?;
-                    names.insert(c.name.clone(), base);
-                    st.picks.push(DiyPick {
-                        base,
-                        golden,
-                        tier: 5,
-                        ti,
-                        ci,
-                        si,
-                    });
+                    if let Some((ci, c)) = t.cands.iter().enumerate().find(|(_, c)| {
+                        c.name == obs_name && (c.proto || !st.used_owned.contains(&c.char_id))
+                    }) {
+                        let base = t.slots[used];
+                        let golden = sh.d.golden_chess(base).ok_or("invalid DIY slot")?;
+                        if !c.proto {
+                            st.used_owned.push(c.char_id.clone());
+                        }
+                        names.insert(c.name.clone(), base);
+                        st.picks.push(DiyPick {
+                            base,
+                            golden,
+                            tier: t.tier,
+                            ti,
+                            ci,
+                            si: used,
+                        });
+                        tier_counts.insert(t.tier, used + 1);
+                        picked = true;
+                        break;
+                    }
                 }
+                let _ = picked;
             }
             g.diy_apply(&st);
         }
@@ -922,9 +1033,16 @@ impl Engine {
                 g.enumerate_cards(&sh.tabs, cards, &available, &|g, k| g.bounty_kill_chance(k))
             }
             "diy" => {
-                let tab = sh.diy.ok_or("missing T5 table")?;
+                let tab = sh.diy.ok_or("missing DIY table")?;
+                let enabled = enabled_diy_tiers(tab);
+                let req_tier = q["tier"]
+                    .as_i64()
+                    .unwrap_or_else(|| enabled.first().map(|(_, t)| t.tier).unwrap_or(5));
+                if !aa::diy::tier_on(req_tier) || tab.tier_ix(req_tier).is_none() {
+                    return Err(format!("DIY tier {} is disabled or unavailable", req_tier));
+                }
                 let st = BringSt {
-                    tier: 5,
+                    tier: req_tier,
                     picks: vec![],
                     used_owned: vec![],
                     off: g.diy_off(),
@@ -935,10 +1053,8 @@ impl Engine {
             _ => return Err("unknown phase".into()),
         };
         if phase == "econ" {
-            let filtered: Vec<_> = cands.iter().filter(|c| ops15::valid(g, c)).cloned().collect();
-            if !filtered.is_empty() {
-                cands = filtered;
-            }
+            // 严格按 ops15::valid 过滤，全部非法时由下方检查明确报错，绝不静默回退放行。
+            cands.retain(|c| ops15::valid(g, c));
         }
         if cands.is_empty() {
             return Err("no legal choices".into());
@@ -1396,14 +1512,15 @@ impl Engine {
         if q["op"] == "catalog" {
             let mut ops: Vec<_> = self.names.keys().collect();
             if let Some(tab) = self.sh.diy {
-                if let Some(ti) = tab.tier_ix(5) {
-                    let t = &tab.tiers[ti];
-                    ops.extend(t.cands.iter().take(t.cap).map(|c| &c.name));
+                for (_, t) in enabled_diy_tiers(tab) {
+                    ops.extend(t.cands.iter().map(|c| &c.name));
                 }
             }
             let mut gear: Vec<_> = self.items.keys().collect();
             ops.sort();
+            ops.dedup();
             gear.sort();
+            gear.dedup();
             return Ok(json!({"operators": ops, "items": gear}));
         }
         let mut g = self.seat(q)?;
@@ -1496,15 +1613,16 @@ fn configure_runtime_env(profile: &RunnerProfile) {
 fn main() -> Result<()> {
     // 强制切到自身目录并清空所有外部 SH_/ECON_/OPS15_ 变量，防止污染推理。
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    std::env::set_current_dir(exe.parent().ok_or("no runner directory")?)
-        .map_err(|e| e.to_string())?;
+    let runner_dir = exe.parent().ok_or("no runner directory")?;
+    std::env::set_current_dir(runner_dir).map_err(|e| e.to_string())?;
+    let base_dir_canon = std::fs::canonicalize(runner_dir).map_err(|e| e.to_string())?;
     for (name, _) in std::env::vars_os() {
         let key = name.to_string_lossy().to_ascii_uppercase();
         if key.starts_with("SH_") || key.starts_with("ECON_") || key.starts_with("OPS15_") {
             std::env::remove_var(name);
         }
     }
-    let profile = load_profile()?;
+    let profile = load_profile(&base_dir_canon)?;
     configure_runtime_env(&profile);
     let engine = Engine::new(profile)?;
     let mut out = io::BufWriter::new(io::stdout().lock());

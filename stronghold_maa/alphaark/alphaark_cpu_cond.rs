@@ -15,6 +15,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead, Write};
+use std::path::{Component, Path};
 use stronghold_rs as aa;
 
 type Result<T> = std::result::Result<T, String>;
@@ -80,13 +81,61 @@ impl Default for RunnerProfile {
     }
 }
 
-fn load_profile() -> Result<RunnerProfile> {
-    let p = std::path::Path::new("runner_profile.json");
-    if !p.is_file() {
-        return Ok(RunnerProfile::default());
+fn validate_safe_relpath(raw: &str, base_dir_canon: &Path) -> Result<()> {
+    if raw.is_empty() || raw.trim() != raw {
+        return Err(format!("invalid profile path: {:?}", raw));
     }
-    let raw = std::fs::read_to_string(p).map_err(|e| format!("runner_profile.json: {}", e))?;
-    serde_json::from_str(&raw).map_err(|e| format!("runner_profile.json: {}", e))
+    if raw.contains('\\')
+        || raw.contains(':')
+        || raw.starts_with('/')
+        || raw.bytes().any(|b| b < 0x20 || b == 0x7f)
+    {
+        return Err(format!("forbidden profile path: {:?}", raw));
+    }
+    let path = Path::new(raw);
+    if path.is_absolute() {
+        return Err(format!("absolute profile path rejected: {:?}", raw));
+    }
+    let mut normal_count = 0usize;
+    for comp in path.components() {
+        match comp {
+            Component::Normal(_) => normal_count += 1,
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(format!("path escape rejected: {:?}", raw));
+            }
+        }
+    }
+    if normal_count == 0 {
+        return Err(format!("empty relative profile path: {:?}", raw));
+    }
+    if path.exists() || std::fs::symlink_metadata(path).is_ok() {
+        let resolved = std::fs::canonicalize(path)
+            .map_err(|e| format!("cannot resolve profile path {:?}: {}", raw, e))?;
+        if !resolved.starts_with(base_dir_canon) {
+            return Err(format!("profile path escapes runner dir: {:?}", raw));
+        }
+    }
+    Ok(())
+}
+
+fn validate_profile(profile: &RunnerProfile, base_dir_canon: &Path) -> Result<()> {
+    validate_safe_relpath(&profile.econ_file, base_dir_canon)?;
+    validate_safe_relpath(&profile.placement_file, base_dir_canon)?;
+    validate_safe_relpath(&profile.scorer_file, base_dir_canon)?;
+    Ok(())
+}
+
+fn load_profile(base_dir_canon: &Path) -> Result<RunnerProfile> {
+    let p = Path::new("runner_profile.json");
+    let profile = if !p.is_file() {
+        RunnerProfile::default()
+    } else {
+        let raw = std::fs::read_to_string(p).map_err(|e| format!("runner_profile.json: {}", e))?;
+        serde_json::from_str(&raw).map_err(|e| format!("runner_profile.json: {}", e))?
+    };
+    validate_profile(&profile, base_dir_canon)?;
+    Ok(profile)
 }
 
 fn arr(x: &Value) -> &[Value] {
@@ -434,7 +483,8 @@ impl Engine {
                 g.disabled_bonds.push(id);
             }
         }
-        // 由 bans 反推未禁用的核心盟约集合并写入 bond_choice，驱动 tokens::core_mask 填充 global[13]。
+        // 仅在提供完整合法的 5 禁核心盟约（剩余恰好 5 个未禁核心盟约）时写入 bond_choice，
+        // 其余缺省/空/不完整禁选保留 None（core_mask=0），贴合模型训练分布。
         let active_core_ids: Vec<u8> = CORE_BONDS
             .iter()
             .filter_map(|&cid| {
@@ -446,7 +496,11 @@ impl Engine {
                 }
             })
             .collect();
-        g.bond_choice = Some(([active_core_ids, Vec::new()], Some(0)));
+        g.bond_choice = if active_core_ids.len() == 5 {
+            Some(([active_core_ids, Vec::new()], Some(0)))
+        } else {
+            None
+        };
 
         for (i, ch) in sh.d.chess.iter().enumerate() {
             if ch.bonds.iter().any(|b| g.disabled_bonds.contains(b)) {
@@ -1214,15 +1268,16 @@ impl Engine {
 fn main() -> Result<()> {
     // 强制切到自身目录并清空所有外部 SH_/ECON_/OPS15_ 变量，防止污染推理。
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    std::env::set_current_dir(exe.parent().ok_or("no runner directory")?)
-        .map_err(|e| e.to_string())?;
+    let runner_dir = exe.parent().ok_or("no runner directory")?;
+    std::env::set_current_dir(runner_dir).map_err(|e| e.to_string())?;
+    let base_dir_canon = std::fs::canonicalize(runner_dir).map_err(|e| e.to_string())?;
     for (name, _) in std::env::vars_os() {
         let key = name.to_string_lossy().to_ascii_uppercase();
         if key.starts_with("SH_") || key.starts_with("ECON_") || key.starts_with("OPS15_") {
             std::env::remove_var(name);
         }
     }
-    let profile = load_profile()?;
+    let profile = load_profile(&base_dir_canon)?;
     for (k, v) in [
         ("ECON_VERSION", "act3autochess@V3_1_1"),
         ("SH_DATA_DIR", "data"),
