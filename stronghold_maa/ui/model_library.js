@@ -312,7 +312,11 @@ const refreshModelLibrary = (() => {
         actionMessage = state.message;
         actionFailed = state.failed;
       }
-      if (!checking && next_ms > 0) schedule(next_ms + 100);
+      const hasFeedState = Object.keys(feeds.checked || {}).length > 0 ||
+        Object.keys(feeds.errors || {}).length > 0;
+      if (!checking && feeds.automatic !== false && (next_ms > 0 || hasFeedState)) {
+        schedule(next_ms > 0 ? next_ms + 100 : 100);
+      }
       models = state.models || [];
       sequence = state.sequence || 0;
       openImport.hidden = state.allow_import === false;
