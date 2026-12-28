@@ -385,6 +385,17 @@ def _verify_onnx_files(base: Path, files: list[dict]) -> list[dict]:
     return results
 
 
+def _remove_path(path: Path) -> None:
+    """安全删除文件、符号链接或目录，避免对非目录调用 shutil.rmtree 触发 NotADirectoryError。"""
+    if not _plain(path):
+        path.unlink(missing_ok=True)
+        return
+    if path.is_dir():
+        shutil.rmtree(path)
+    else:
+        path.unlink(missing_ok=True)
+
+
 def _copy_verified_to_path(src: Path, dest: Path, sha: str) -> None:
     """复制源文件到目标路径并在写入后强制校验大小上限与实时 SHA-256。"""
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -622,6 +633,7 @@ def install_community_pack(
         tmp_objects = tmp_root / "objects"
         tmp_objects.mkdir()
         new_objects: dict[str, Path] = {}
+        actual_total = 0
 
         # 第 1 阶段：全部文件校验并暂存到临时目录；任一失败均不污染 objects/ 与 SQLite。
         for index, entry in enumerate(files, 1):
@@ -634,11 +646,15 @@ def install_community_pack(
 
             if _object_matches(store, sha, live=True) is not None:
                 _copy_verified_to_path(store.objects / sha, staged, sha)
+                actual_total += staged.stat().st_size
+                require(actual_total <= catalog.MAX_MODEL, "社区模型包实际总大小超出上限")
                 continue
 
             cached = _find_reusable_cache_file(roots, pack_id, entry, live=True, strict=True)
             if cached is not None:
                 _copy_verified_to_path(cached[0], staged, sha)
+                actual_total += staged.stat().st_size
+                require(actual_total <= catalog.MAX_MODEL, "社区模型包实际总大小超出上限")
                 if sha not in new_objects:
                     obj_copy = tmp_objects / sha
                     _copy_verified_to_path(staged, obj_copy, sha)
@@ -669,8 +685,23 @@ def install_community_pack(
             staged.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(dl_path, staged)
             require(digest(staged) == sha, "暂存文件 SHA-256 校验失败")
+            actual_total += staged.stat().st_size
+            require(actual_total <= catalog.MAX_MODEL, "社区模型包实际总大小超出上限")
             if sha not in new_objects:
                 new_objects[sha] = dl_path
+
+        # 落入 objects/ 前复核实际累计总大小与目标目录形态，避免失败时污染对象缓存。
+        require(actual_total <= catalog.MAX_MODEL, "社区模型包实际总大小超出上限")
+        delegated_native = native_installer is not None and (
+            pack_id in COMMUNITY_NATIVE_PACK_MAP or pack_id == ALPHAARK_COMPAT_PACK_ID
+        )
+        community_root = store.home / "community"
+        target = community_root / pack_id
+        if not delegated_native:
+            require(_plain(community_root), "社区模型目录不能是符号链接或联接点")
+            require(not community_root.exists() or community_root.is_dir(), "社区模型目录路径不是目录，已取消操作")
+            require(_plain(target), "社区模型目标目录包含符号链接，已取消操作")
+            require(not target.exists() or target.is_dir(), "社区模型目标路径不是目录，已取消操作")
 
         # 第 2 阶段：ONNX 视觉包在写入 objects/ 与登记前先通过真实 CPU 会话加载验证。
         onnx_info = _verify_onnx_files(stage_pack, files) if pack["mode"] == "onnx_maa_classify" else []
@@ -682,16 +713,12 @@ def install_community_pack(
             candidate.replace(dest_obj)
 
         # 第 4 阶段：原生拼装委托或原子铺盘到 model_library/community/<pack_id>/。
-        if pack_id in COMMUNITY_NATIVE_PACK_MAP and native_installer is not None:
-            return native_installer(store, db, pack, report)
-        if pack_id == ALPHAARK_COMPAT_PACK_ID and native_installer is not None:
+        if delegated_native:
             return native_installer(store, db, pack, report)
 
-        community_root = store.home / "community"
-        require(_plain(community_root), "社区模型目录不能是符号链接或联接点")
         community_root.mkdir(parents=True, exist_ok=True)
-        target = community_root / pack_id
         require(_plain(target), "社区模型目标目录包含符号链接，已取消操作")
+        require(not target.exists() or target.is_dir(), "社区模型目标路径不是目录，已取消操作")
 
         backup: Path | None = None
         if target.exists():
@@ -715,13 +742,13 @@ def install_community_pack(
             with db:
                 _upsert_install(db, pack_id, pack["version"], body, now, now)
         except BaseException:
-            if target.exists():
-                shutil.rmtree(target)
+            if target.exists() or not _plain(target):
+                _remove_path(target)
             if backup is not None and backup.exists():
                 backup.rename(target)
             raise
-        if backup is not None and backup.exists():
-            shutil.rmtree(backup)
+        if backup is not None and (backup.exists() or not _plain(backup)):
+            _remove_path(backup)
 
     return f"{pack['name']} 已校验并落盘（共 {len(files)} 个文件）"
 

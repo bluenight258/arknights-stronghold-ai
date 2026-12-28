@@ -423,3 +423,66 @@ def test_onnx_vision_pack_runs_cpu_session_check_on_install_and_verify(tmp_path,
         assert list(store_bad.objects.iterdir()) == []
         assert mc.list_community_installs(db) == {}
         assert not (store_bad.home / "community" / pack_bad).exists()
+
+
+def test_install_rejects_actual_total_size_over_max_model_without_polluting_objects(tmp_path, monkeypatch):
+    cache_root = tmp_path / "cache"
+    store = ModelLibrary(tmp_path / "app")
+    monkeypatch.setenv("STRONGHOLD_COMMUNITY_CACHE_DIR", str(cache_root))
+    monkeypatch.setattr(catalog, "download_community", lambda *a, **kw: pytest.fail("unexpected network"))
+    monkeypatch.setattr(catalog, "MAX_MODEL", 50)
+
+    blob_1 = b"A" * 30
+    blob_2 = b"B" * 30
+    pack_id = "oversize_actual_pack"
+    _seed_cache(cache_root, pack_id, "part1.bin", blob_1)
+    _seed_cache(cache_root, pack_id, "part2.bin", blob_2)
+    # 清单声明估算值仅 10 字节（低于 50 字节阈值），但实际暂存总字节为 60 字节（超限）。
+    raw = _make_manifest([
+        _make_pack(pack_id, [
+            {"local_relpath": "part1.bin", "size_bytes": 5, "sha256": _sha256(blob_1),
+             "url": "https://github.com/author/project/releases/download/v1.0.0/part1.bin"},
+            {"local_relpath": "part2.bin", "size_bytes": 5, "sha256": _sha256(blob_2),
+             "url": "https://github.com/author/project/releases/download/v1.0.0/part2.bin"},
+        ]),
+    ])
+
+    with store.connect() as db:
+        with pytest.raises(catalog.ModelError, match="实际总大小超出上限"):
+            mc.install_community_pack(store, db, raw, pack_id)
+        assert list(store.objects.iterdir()) == []
+        assert mc.list_community_installs(db) == {}
+        assert not (store.home / "community" / pack_id).exists()
+
+
+def test_install_rejects_regular_file_target_without_rmtree_error(tmp_path, monkeypatch):
+    cache_root = tmp_path / "cache"
+    store = ModelLibrary(tmp_path / "app")
+    monkeypatch.setenv("STRONGHOLD_COMMUNITY_CACHE_DIR", str(cache_root))
+    monkeypatch.setattr(catalog, "download_community", lambda *a, **kw: pytest.fail("unexpected network"))
+
+    blob = b"safe-weights-payload"
+    pack_id = "file_collision_pack"
+    _seed_cache(cache_root, pack_id, "model.pt", blob)
+    raw = _make_manifest([_make_pack(pack_id, [_file_entry("model.pt", blob)])])
+
+    stray = store.home / "community" / pack_id
+    stray.parent.mkdir(parents=True, exist_ok=True)
+    stray.write_bytes(b"preexisting-regular-file")
+
+    with store.connect() as db:
+        with pytest.raises(catalog.ModelError, match="不是目录"):
+            mc.install_community_pack(store, db, raw, pack_id)
+        assert stray.is_file() and stray.read_bytes() == b"preexisting-regular-file"
+        assert list(store.objects.iterdir()) == []
+        assert mc.list_community_installs(db) == {}
+
+    # 额外直接验证安全清理助手对普通文件与目录均不抛 NotADirectoryError。
+    mc._remove_path(stray)
+    assert not stray.exists()
+    temp_dir = store.home / "community" / "temp_dir_cleanup"
+    temp_dir.mkdir(parents=True, exist_ok=True)
+    (temp_dir / "nested.bin").write_bytes(b"x")
+    mc._remove_path(temp_dir)
+    assert not temp_dir.exists()
+
