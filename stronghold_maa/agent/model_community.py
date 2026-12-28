@@ -628,7 +628,7 @@ def install_community_pack(
                 onnx_info=[],
             )
             with db:
-                _upsert_install(db, pack_id, pack["version"], body, now, now)
+                _upsert_install(db, pack_id, active_map["alphaark"]["version"], body, now, now)
             return f"{pack['name']} 已复用本机激活的原版 AlphaArk"
 
     # 若显式配置的外部缓存根目录本身为符号链接/联接点，直接拒绝以免静默降级到联网。
@@ -911,44 +911,80 @@ def _collect_shared_base_files(
 ) -> dict[str, tuple[Path, str]]:
     """收集 2.8.01 共享数据与评分器映射 {relpath: (source_path, sha256)}。"""
     from .alphaark_community import REQUIRED_SHARED_FILES
+    from .alphaark_runtime import WEIGHTS
 
+    fixed_scorer_sha = WEIGHTS["placement-scorer-v0.1.0.bin"]
     required = set(REQUIRED_SHARED_FILES)
     if need_placement_v020:
         required.add("placement-v0.2.0.genrs")
 
-    # 优先零下载只读复用本机已有的完整原生目录，绝不修改原目录。
+    # 优先零下载只读复用本机已有的完整且清单校验通过的原生目录，绝不修改原目录。
     scan_keys = ["alphaark", *(k for k in catalog.RUNNERS if k != "alphaark")]
     for key in scan_keys:
         base_dir = store.models / key
         try:
             if not _plain(base_dir) or not base_dir.is_dir():
                 continue
+            man_leaf, man_state = _check_chain(base_dir, "manifest.json")
+            if man_state != "present" or man_leaf is None:
+                continue
+            meta = json.loads(man_leaf.read_bytes())
+            man_hashes = meta.get("sha256") if isinstance(meta, dict) else None
+            if not isinstance(man_hashes, dict) or not man_hashes:
+                continue
+            if man_hashes.get("placement-scorer-v0.1.0.bin") != fixed_scorer_sha:
+                continue
+
             found: dict[str, tuple[Path, str]] = {}
             ok = True
             for rel in sorted(required):
+                expected_sha = man_hashes.get(rel)
+                if not isinstance(expected_sha, str) or not _HEX64_RE.fullmatch(expected_sha):
+                    ok = False
+                    break
                 leaf, state = _check_chain(base_dir, *rel.split("/"))
                 if state != "present" or leaf is None:
                     ok = False
                     break
-                found[rel] = (leaf, digest(leaf))
+                actual_sha = digest(leaf)
+                if actual_sha != expected_sha:
+                    ok = False
+                    break
+                if rel == "placement-scorer-v0.1.0.bin" and actual_sha != fixed_scorer_sha:
+                    ok = False
+                    break
+                found[rel] = (leaf, actual_sha)
             if not ok:
                 continue
-            for extra_root in ("training",):
-                er = base_dir / extra_root
-                if _plain(er) and er.is_dir():
-                    for p in sorted(er.rglob("*")):
-                        if not p.is_file() or not _plain(p):
-                            continue
-                        rel = p.relative_to(base_dir).as_posix()
-                        if rel in found or not catalog._safe_path(rel):
-                            continue
-                        found[rel] = (p, digest(p))
-            for notice_rel in ("LICENSE", "NOTICE.md"):
-                leaf, state = _check_chain(base_dir, notice_rel)
-                if state == "present" and leaf is not None:
-                    found[notice_rel] = (leaf, digest(leaf))
+
+            # 仅收录清单显式声明且逐级无链接、哈希完全匹配的 training/ 与许可证文件。
+            for rel, expected_sha in sorted(man_hashes.items()):
+                if rel in found:
+                    continue
+                is_training = rel.startswith("training/") and Path(rel).suffix.lower() in {".json", ".md"}
+                is_notice = rel in ("LICENSE", "NOTICE.md")
+                if not (is_training or is_notice):
+                    continue
+                if (
+                    not catalog._safe_path(rel)
+                    or not isinstance(expected_sha, str)
+                    or not _HEX64_RE.fullmatch(expected_sha)
+                ):
+                    ok = False
+                    break
+                leaf, state = _check_chain(base_dir, *rel.split("/"))
+                if state != "present" or leaf is None:
+                    ok = False
+                    break
+                actual_sha = digest(leaf)
+                if actual_sha != expected_sha:
+                    ok = False
+                    break
+                found[rel] = (leaf, actual_sha)
+            if not ok:
+                continue
             return found
-        except OSError:
+        except (OSError, ValueError, TypeError, RecursionError):
             continue
 
     # 干净按需版：从正式目录拉取共享数据/评分器压缩包落入 objects/（跳过不相关的旧运行器包）。
@@ -964,6 +1000,10 @@ def _collect_shared_base_files(
             selected[rel] = sha
     missing_req = required - set(selected)
     require(not missing_req, f"正式目录缺少必需共享文件：{', '.join(sorted(missing_req)[:4])}")
+    require(
+        selected.get("placement-scorer-v0.1.0.bin") == fixed_scorer_sha,
+        "正式目录中的摆位评分器未通过信任校验",
+    )
     _download_missing_parts(store, doc, set(selected.values()), report)
     return {rel: (store.objects / sha, sha) for rel, sha in selected.items()}
 
@@ -997,6 +1037,7 @@ def _extract_community_runner(
             runners_map = fetch_runners_manifest(store, allow_network=True)
             info = runners_map.get(spec["runner_id"])
             require(info is not None, f"运行器清单缺少 {spec['runner_id']} 配置")
+            require(bool(catalog._VERSION.fullmatch(info["tag"])), "远端运行器版本标签无效")
             require(info["runner_exe_sha256"] == expected_exe_sha, "远端运行器摘要未通过信任校验")
             require(info["asset"] == zip_name, "远端运行器文件名与预期不符")
             zpath = Path(tmp) / zip_name
@@ -1023,22 +1064,30 @@ def _extract_community_runner(
                         continue
                     mode = (info.external_attr >> 16) & 0o170000
                     require(mode != stat.S_IFLNK, "运行器压缩包包含符号链接")
+                    require(not (info.flag_bits & 1), "运行器压缩包不支持加密条目")
                     require(catalog._safe_path(info.filename), f"运行器压缩包路径不安全：{info.filename}")
                     require(Path(info.filename).suffix.lower() != ".dll", "运行器压缩包禁止携带 DLL")
                     file_names.append(info.filename)
                 require(len(file_names) == len(set(file_names)), "运行器压缩包包含重复条目")
                 require(set(file_names) == expected_files, "运行器压缩包内容与预期文件集不符")
+                total_written = 0
                 for rel in sorted(expected_files):
                     zi = zf.getinfo(rel)
+                    require(not (zi.flag_bits & 1), "运行器压缩包不支持加密条目")
                     require(zi.file_size <= catalog.MAX_PART, "运行器压缩包内文件超出大小上限")
                     out_path = dest_dir / rel
                     out_path.parent.mkdir(parents=True, exist_ok=True)
+                    written = 0
                     with zf.open(zi) as src, out_path.open("wb") as out:
                         while chunk := src.read(256 * 1024):
+                            written += len(chunk)
+                            total_written += len(chunk)
+                            require(written <= zi.file_size, f"运行器文件解压超出声明大小：{rel}")
+                            require(total_written <= catalog.MAX_MODEL, "运行器压缩包解压总大小超出上限")
                             out.write(chunk)
-                    require(out_path.stat().st_size == zi.file_size, f"运行器文件解压大小异常：{rel}")
+                    require(written == zi.file_size, f"运行器文件解压大小异常：{rel}")
                     extracted[rel] = digest(out_path)
-        except (zipfile.BadZipFile, OSError) as exc:
+        except (zipfile.BadZipFile, OSError, RuntimeError) as exc:
             raise ModelError(f"受信任运行器压缩包损坏或无法读取（{type(exc).__name__}）") from exc
 
     require(extracted.get("alphaark_cpu.exe") == expected_exe_sha, "运行器 alphaark_cpu.exe 未通过信任校验")
@@ -1057,7 +1106,6 @@ def _install_alphaark_compat_native(
     alpha_item = doc["models"]["alphaark"]
     _download_missing_parts(store, doc, set(alpha_item["files"].values()), report)
     report("正在校验并激活原版 AlphaArk")
-    store.activate(db, "alphaark", alpha_item)
     now = int(time.time())
     body = _build_install_body(
         pack,
@@ -1065,8 +1113,14 @@ def _install_alphaark_compat_native(
         selectable_profile_id="alphaark",
         onnx_info=[],
     )
-    with db:
-        _upsert_install(db, pack["id"], alpha_item["version"], body, now, now)
+    store.activate(
+        db,
+        "alphaark",
+        alpha_item,
+        after_commit_db=lambda tx: _upsert_install(
+            tx, pack["id"], alpha_item["version"], body, now, now
+        ),
+    )
     return f"{pack['name']} 已复用权重并激活原版 alphaark"
 
 
@@ -1184,19 +1238,22 @@ def assemble_community_native_pack(
             f"{profile_id} 引擎握手返回版本不匹配",
         )
 
-        # 通过 store.activate 原子提交到 models/<profile_id>/ 并写入 versions/active。
+        # 通过 store.activate 在同一 SQLite 事务内原子提交 models/<profile_id>/、versions/active 与 community_installs。
         report(f"正在原子激活 {profile_id}")
-        store.activate(db, profile_id, item, source=tmp_root)
-
-    now = int(time.time())
-    body = _build_install_body(
-        pack,
-        target=f"native:{profile_id}",
-        selectable_profile_id=profile_id,
-        onnx_info=[],
-    )
-    with db:
-        _upsert_install(db, pack_id, version, body, now, now)
+        now = int(time.time())
+        body = _build_install_body(
+            pack,
+            target=f"native:{profile_id}",
+            selectable_profile_id=profile_id,
+            onnx_info=[],
+        )
+        store.activate(
+            db,
+            profile_id,
+            item,
+            source=tmp_root,
+            after_commit_db=lambda tx: _upsert_install(tx, pack_id, version, body, now, now),
+        )
     return f"{pack['name']} 已拼装并通过握手，已激活为 {profile_id} ({version})"
 
 

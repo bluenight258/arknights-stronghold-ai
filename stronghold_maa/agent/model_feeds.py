@@ -354,6 +354,7 @@ def parse_runners_manifest(raw: bytes) -> tuple[str, dict[str, dict]]:
                     and bool(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,119}", runner_id))
                     and runner_id not in result)
             tag = _text(item["tag"], 128)
+            require(bool(catalog._VERSION.fullmatch(tag)))
             asset = _text(item["asset"], 256)
             require(catalog._safe_path(asset))
             sha256 = _hex_hash(item["sha256"])

@@ -480,13 +480,23 @@ def test_solo_community_native_blocked_in_coop_and_alphaark_only(tmp_path, monke
         assert ok_cond, msg_cond
         popen_mock.assert_called_once()
 
-    # alphaark.only 精简版隐藏全部社区原生模型并拦截安装与校验
+    # alphaark.only 精简版隐藏全部社区原生模型、拒绝 start_task 启动并拦截安装与校验
     (app_root / "alphaark.only").touch()
     solo_after = {m["id"] for m in ctrl.list_available_models()}
     coop_after = {m["id"] for m in ctrl.list_coop_models()}
     for mid in ("alphaark_cond_v031", "siracusa_v23", "victoria_v1"):
         assert mid not in solo_after
         assert mid not in coop_after
+    for blocked_mode in ("solo", "coop"):
+        ok_only, msg_only = ctrl.start_task({
+            "mode": "dry",
+            "brain": "onnx",
+            "play_mode": blocked_mode,
+            "model_path": "alphaark_cond_v031",
+        })
+        assert not ok_only
+        assert "AlphaArk" in msg_only
+        assert ctrl._proc is None
     with pytest.raises(ModelError, match="精简版"):
         lib.community_install("jiyideshenke_alphaark_cond_v031")
     with pytest.raises(ModelError, match="精简版"):
@@ -540,3 +550,161 @@ def test_catalog_check_model_enforces_solo_mode_and_runner_pin():
             "alphaark_cond_v031",
             _item("alphaark_cond_v031", exe_sha=EXPECTED_COND_EXE_SHA, play_mode="both", extra={"alphaark_cond_v031/x.dll": "4" * 64}),
         )
+
+
+def test_online_runner_manifest_download_verify_and_rejections(tmp_path, monkeypatch):
+    """覆盖在线运行器清单分支：正常下载验真、压缩包篡改拒绝、恶意 tag 拒绝。"""
+    from agent.model_feeds import parse_runners_manifest
+
+    cond_zip = RUNNERS_DIST_DIR / "runtime-community-cond.zip"
+    cond_zip_sha = _sha256_file(cond_zip)
+    cond_zip_size = cond_zip.stat().st_size
+
+    valid_info = {
+        "runner_id": "cond",
+        "tag": "community-runners-v1",
+        "asset": "runtime-community-cond.zip",
+        "sha256": cond_zip_sha,
+        "size": cond_zip_size,
+        "runner_exe_sha256": EXPECTED_COND_EXE_SHA,
+        "source_asset": "AlphaArk-cond-source.zip",
+        "source_sha256": "a" * 64,
+        "profiles": ["alphaark_cond_v031"],
+    }
+
+    # parse_runners_manifest 本身也必须拒绝带路径穿越的恶意 tag。
+    bad_manifest_raw = json.dumps({
+        "schema": 1,
+        "updated_at_utc": "2026-12-28T10:00:00Z",
+        "runner_count": 1,
+        "runners": [{**valid_info, "tag": "v1/../evil"}],
+    }).encode("utf-8")
+    with pytest.raises(ModelError):
+        parse_runners_manifest(bad_manifest_raw)
+
+    monkeypatch.delenv("STRONGHOLD_COMMUNITY_RUNNERS_DIR", raising=False)
+    monkeypatch.setenv("STRONGHOLD_COMMUNITY_CACHE_DIR", str(COMMUNITY_CACHE_ROOT))
+    monkeypatch.setattr(catalog, "download_community", lambda *a, **kw: pytest.fail("权重应零下载复用"))
+
+    raw_comm = _build_community_manifest_bytes()
+
+    # 场景 1：正常在线拉取并完成拼装握手
+    app_ok = tmp_path / "app_ok"
+    shutil.copytree(SOURCE_ALPHAARK_ROOT, app_ok / "models" / "alphaark")
+    lib_ok = ModelLibrary(app_ok)
+    _seed_community_db(lib_ok, raw_comm)
+    dl_urls: list[str] = []
+
+    def _dl_ok(url: str, dest: Path, limit: int, report) -> None:
+        dl_urls.append(url)
+        shutil.copyfile(cond_zip, dest)
+        report(dest.stat().st_size)
+
+    monkeypatch.setattr(mc, "fetch_runners_manifest", lambda *_a, **_kw: {"cond": dict(valid_info)})
+    monkeypatch.setattr(catalog, "download", _dl_ok)
+    msg = lib_ok.community_install("jiyideshenke_alphaark_cond_v031")
+    assert "alphaark_cond_v031" in msg
+    assert dl_urls == [
+        f"https://github.com/{catalog.REPOSITORY}/releases/download/community-runners-v1/runtime-community-cond.zip"
+    ]
+    assert (lib_ok.models / "alphaark_cond_v031" / "alphaark_cpu.exe").is_file()
+
+    # 场景 2：远端运行器压缩包 SHA-256 篡改拒绝且零残留
+    app_bad_sha = tmp_path / "app_bad_sha"
+    shutil.copytree(SOURCE_ALPHAARK_ROOT, app_bad_sha / "models" / "alphaark")
+    lib_bad_sha = ModelLibrary(app_bad_sha)
+    _seed_community_db(lib_bad_sha, raw_comm)
+
+    def _dl_tampered(url: str, dest: Path, limit: int, report) -> None:
+        data = bytearray(cond_zip.read_bytes())
+        data[-1] ^= 0x01
+        dest.write_bytes(bytes(data))
+        report(len(data))
+
+    monkeypatch.setattr(catalog, "download", _dl_tampered)
+    with pytest.raises(ModelError, match="SHA-256"):
+        lib_bad_sha.community_install("jiyideshenke_alphaark_cond_v031")
+    assert not (lib_bad_sha.models / "alphaark_cond_v031").exists()
+    assert not lib_bad_sha.swap.exists()
+    with lib_bad_sha.connect() as db:
+        assert "alphaark_cond_v031" not in lib_bad_sha.active(db)
+        assert "jiyideshenke_alphaark_cond_v031" not in mc.list_community_installs(db)
+
+    # 场景 3：恶意 tag（含 ../）必须在发起下载前拒绝且零残留
+    app_bad_tag = tmp_path / "app_bad_tag"
+    shutil.copytree(SOURCE_ALPHAARK_ROOT, app_bad_tag / "models" / "alphaark")
+    lib_bad_tag = ModelLibrary(app_bad_tag)
+    _seed_community_db(lib_bad_tag, raw_comm)
+    monkeypatch.setattr(
+        mc,
+        "fetch_runners_manifest",
+        lambda *_a, **_kw: {"cond": {**valid_info, "tag": "v1/../evil"}},
+    )
+    monkeypatch.setattr(catalog, "download", lambda *a, **kw: pytest.fail("恶意 tag 不应发起下载"))
+    with pytest.raises(ModelError, match="标签"):
+        lib_bad_tag.community_install("jiyideshenke_alphaark_cond_v031")
+    assert not (lib_bad_tag.models / "alphaark_cond_v031").exists()
+    assert not lib_bad_tag.swap.exists()
+    with lib_bad_tag.connect() as db:
+        assert "alphaark_cond_v031" not in lib_bad_tag.active(db)
+        assert "jiyideshenke_alphaark_cond_v031" not in mc.list_community_installs(db)
+
+
+@pytest.mark.parametrize("corrupt_rel", ["data/chess.json", "placement-scorer-v0.1.0.bin"])
+def test_corrupted_local_shared_data_rejected_without_network(tmp_path, monkeypatch, corrupt_rel):
+    """本地 models/alphaark 共享数据或评分器损坏 1 字节时，禁网下必须拒绝复用并全量回滚。"""
+    app_root = tmp_path / "app"
+    base_alpha = app_root / "models" / "alphaark"
+    shutil.copytree(SOURCE_ALPHAARK_ROOT, base_alpha)
+    victim = base_alpha / corrupt_rel
+    blob = bytearray(victim.read_bytes())
+    blob[0] ^= 0x01
+    victim.write_bytes(bytes(blob))
+    before_alpha = _snapshot_tree_hashes(base_alpha)
+
+    monkeypatch.setenv("STRONGHOLD_COMMUNITY_CACHE_DIR", str(COMMUNITY_CACHE_ROOT))
+    monkeypatch.setenv("STRONGHOLD_COMMUNITY_RUNNERS_DIR", str(RUNNERS_DIST_DIR))
+    monkeypatch.setattr(catalog, "download_community", lambda *a, **kw: pytest.fail("unexpected network"))
+
+    def _no_network(*_a, **_kw):
+        raise ModelError("离线禁网，无法获取正式目录")
+
+    monkeypatch.setattr(catalog, "download", _no_network)
+
+    lib = ModelLibrary(app_root)
+    _seed_community_db(lib, _build_community_manifest_bytes())
+    with pytest.raises(ModelError, match="离线禁网"):
+        lib.community_install("jiyideshenke_alphaark_cond_v031")
+    assert not (lib.models / "alphaark_cond_v031").exists()
+    assert not lib.swap.exists()
+    with lib.connect() as db:
+        assert "alphaark_cond_v031" not in lib.active(db)
+        assert lib.versions(db, "alphaark_cond_v031") == {}
+        assert "jiyideshenke_alphaark_cond_v031" not in mc.list_community_installs(db)
+    assert _snapshot_tree_hashes(base_alpha) == before_alpha
+
+
+def test_activate_after_commit_db_failure_rolls_back_files_and_db(tmp_path, monkeypatch):
+    """同一事务钩子 after_commit_db 抛错时，必须原子回滚模型目录、versions、active 与 community_installs。"""
+    app_root = tmp_path / "app"
+    shutil.copytree(SOURCE_ALPHAARK_ROOT, app_root / "models" / "alphaark")
+    monkeypatch.setenv("STRONGHOLD_COMMUNITY_CACHE_DIR", str(COMMUNITY_CACHE_ROOT))
+    monkeypatch.setenv("STRONGHOLD_COMMUNITY_RUNNERS_DIR", str(RUNNERS_DIST_DIR))
+    monkeypatch.setattr(catalog, "download_community", lambda *a, **kw: pytest.fail("unexpected network"))
+
+    lib = ModelLibrary(app_root)
+    _seed_community_db(lib, _build_community_manifest_bytes())
+
+    def _boom(_tx):
+        raise RuntimeError("模拟事务写入失败")
+
+    monkeypatch.setattr(mc, "_upsert_install", lambda *_a, **_kw: _boom(None))
+    with pytest.raises(RuntimeError, match="模拟事务写入失败"):
+        lib.community_install("jiyideshenke_alphaark_cond_v031")
+    assert not (lib.models / "alphaark_cond_v031").exists()
+    assert not lib.swap.exists()
+    with lib.connect() as db:
+        assert "alphaark_cond_v031" not in lib.active(db)
+        assert lib.versions(db, "alphaark_cond_v031") == {}
+        assert "jiyideshenke_alphaark_cond_v031" not in mc.list_community_installs(db)
+        assert db.execute("SELECT COUNT(*) FROM pending").fetchone()[0] == 0
