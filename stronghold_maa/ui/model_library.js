@@ -32,6 +32,36 @@ const refreshModelLibrary = (() => {
     pytorch_checkpoint: "PyTorch 权重",
     js_bundle: "需要 JS 运行环境",
   };
+  const communityStatusBadges = {
+    ready_selectable: ["已就绪", "local"],
+    installed_weights_only: ["权重已落盘", "local"],
+    reusable_local: ["可零下载复用", "local"],
+    unlicensed_blocked: ["未声明许可", "blocked"],
+    verify_failed: ["校验异常", "warn"],
+  };
+  const formatMB = bytes => (Number(bytes || 0) / 1e6).toFixed(1) + " MB";
+  function findCommunityTargetZone(p) {
+    const id = p.selectable_profile_id;
+    if (!id) return "";
+    const has = (list, target) => list.some(m => m.id === target);
+    if (p.play_mode === "solo") return has(availableModels, id) ? "solo" : "";
+    if (p.play_mode === "coop") return has(coopModels, id) ? "coop" : "";
+    const primary = brainZone === "coop" ? "coop" : "solo";
+    const secondary = primary === "coop" ? "solo" : "coop";
+    const listOf = z => z === "coop" ? coopModels : availableModels;
+    if (has(listOf(primary), id)) return primary;
+    if (has(listOf(secondary), id)) return secondary;
+    return "";
+  }
+  function communitySizeSummary(p) {
+    if (p.status === "ready_selectable" || p.status === "installed_weights_only") return "已校验落盘";
+    if (p.status === "reusable_local") return "可零下载复用 " + formatMB(p.reusable_bytes || p.size);
+    if (p.status === "unlicensed_blocked" || !p.installable) return formatMB(p.size);
+    if ((p.reusable_bytes || 0) > 0) {
+      return "可复用 " + formatMB(p.reusable_bytes) + " / 需下载 " + formatMB(p.download_bytes);
+    }
+    return "需下载 " + formatMB(p.download_bytes || p.size);
+  }
   let feeds = {}, sequence = 0, checking = false, posting = false;
   let actionMessage = "", actionFailed = false, previewing = false;
   let nextCheck = 0, autoTimer = null;
@@ -95,7 +125,7 @@ const refreshModelLibrary = (() => {
     byId("libraryTools").hidden = !models.length && tab.hidden;
     if (!importer.hidden) return;
     say(actionMessage || (filter === "community"
-      ? "社区收录仅展示项目信息。专用引擎和识别模型无法直接用于作战决策。"
+      ? "社区模型支持零重复复用本机已验证权重、在线安装与完整性校验；未声明许可的包禁止安装。"
       : (feeds.automatic === false ? "点击「检查更新」获取目录。" : "自动检查仅同步目录，每 30 分钟一次，也可点击「检查更新」。") +
         "已安装的模型可离线使用。"), actionFailed);
   }
@@ -104,19 +134,37 @@ const refreshModelLibrary = (() => {
     const packs = [...community()].sort((a, b) => Number(!!b.change) - Number(!!a.change));
     for (const p of packs) {
       const type = modesCommunity[p.mode] || "需另行适配";
-      if (![p.name, p.id, type, p.mode, p.repo, p.version, p.notes].join(" ").toLowerCase().includes(term)) continue;
+      if (![p.name, p.id, type, p.mode, p.repo, p.version, p.notes, p.status_label || ""].join(" ").toLowerCase().includes(term)) continue;
       const row = element("article", "", "library-row");
       row.dataset.communityId = p.id;
       const summary = element("div", "", "library-text");
       const header = element("div", "", "library-name");
       header.append(element("strong", p.name), element("span", type));
       if (p.change) header.append(element("span", p.change === "new" ? "新收录" : "有变化", "fresh"));
+      const badge = communityStatusBadges[p.status];
+      if (badge) header.append(element("span", badge[0], badge[1]));
       const local = models.find(m => m.id === p.matches && m.installed);
       if (local) header.append(element("span", "已有同源权重", "local"));
       summary.append(header, element("p", p.notes), element("small", [
-        p.repo, p.version, (p.size / 1e6).toFixed(1) + " MB", p.license,
+        p.repo, p.version, communitySizeSummary(p), p.license,
       ].join("  ·  ")));
       const actions = element("div", "", "library-actions");
+      if (p.status === "ready_selectable") {
+        const targetZone = findCommunityTargetZone(p);
+        if (targetZone) {
+          actions.append(button(
+            p.play_mode === "solo" ? "单人选用" : "选用",
+            () => choose(p.selectable_profile_id, targetZone),
+          ));
+        }
+        actions.append(button("校验", () => submit("community_verify", p.id)));
+      } else if (p.status === "installed_weights_only") {
+        actions.append(button("校验", () => submit("community_verify", p.id)));
+      } else if (p.status === "reusable_local" && p.installable && p.status !== "unlicensed_blocked") {
+        actions.append(button("复用并登记", () => submit("community_install", p.id), true));
+      } else if (p.installable && p.status !== "unlicensed_blocked") {
+        actions.append(button("安装", () => submit("community_install", p.id), true));
+      }
       if (local) actions.append(button("查看本机模型", () => {
         search.value = local.name;
         filterBy("local").click();

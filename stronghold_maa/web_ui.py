@@ -2076,6 +2076,11 @@ class StrongholdWebController:
         if upload is not None:
             # Only the bounded file endpoint supplies this server-owned snapshot.
             action = "import"
+        elif action in ("community_install", "community_verify"):
+            if (set(payload) - {"action", "id", "version"}
+                    or not isinstance(key, str) or not (0 < len(key) <= 120)
+                    or not isinstance(version, str) or len(version) > 64):
+                return False, "模型库请求无效"
         elif (action not in ("sync", "install", "use", "verify")
                 or set(payload) - {"action", "id", "version"}
                 or not all(isinstance(v, str) and len(v) <= 64 for v in (key, version))
@@ -2088,7 +2093,7 @@ class StrongholdWebController:
                                      or (self._proc is not None and self._proc.poll() is None)
                                      or live_task_running(self.debug_dir)):
                 return False, "请先停止实机任务"
-            if action in ("install", "use", "import") and self._shadow_controller is not None:
+            if action in ("install", "use", "import", "community_install") and self._shadow_controller is not None:
                 # Manual recalculation caches sessions by path, not weight version.
                 # Release idle native executables before renaming their directories.
                 for brain in self._shadow_controller._brains.values():
@@ -2118,6 +2123,10 @@ class StrongholdWebController:
                     message = self.library.install(key, report=progress, expected_version=version)
                 elif action == "use":
                     message = self.library.use(key, version)
+                elif action == "community_install":
+                    message = self.library.community_install(key, report=progress)
+                elif action == "community_verify":
+                    message = self.library.community_verify(key)
                 else:
                     message = self.library.verify(key)
             except ModelError as exc:

@@ -40,6 +40,8 @@
   border-radius: 4px; padding: 2px 6px; white-space: nowrap;
 }
 .library-name span.local { background: var(--ok-soft); color: var(--ok); }
+.library-name span.blocked { background: var(--danger-soft); color: var(--danger); }
+.library-name span.warn { background: var(--warning-soft, rgba(244, 197, 117, 0.16)); color: var(--warning, #f4c575); }
 .library-text p, #libraryRows > p, .library-help { margin: 4px 0; font-size: 13px; color: var(--ink-sub); }
 .library-actions { justify-content: flex-end; max-width: 320px; }
 .library-actions .btn { min-height: 30px; white-space: normal; overflow-wrap: anywhere; }

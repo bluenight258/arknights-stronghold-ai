@@ -456,19 +456,26 @@ def test_snapshot_states_degradation_and_overlay_sanitization(cloud, monkeypatch
     assert not view["errors"]
     by_id = {entry["id"]: entry for entry in view["community"]}
     assert set(by_id) == {"ready_pack", "unlicensed_pack", "nonstandard_rel"}
-    assert by_id["ready_pack"]["status"] == "ready_selectable"
-    assert by_id["ready_pack"]["installed"] is True
-    assert by_id["ready_pack"]["selectable_profile_id"] == "demo"
+    # 接入 Task 3 真实 overlay 后，未列入原生映射的同哈希辅助包不得误标为 ready_selectable。
+    assert by_id["ready_pack"]["status"] == "not_installed"
+    assert by_id["ready_pack"]["matches"] == "demo"
     assert by_id["unlicensed_pack"]["status"] == "unlicensed_blocked"
     assert by_id["unlicensed_pack"]["download_bytes"] == 0
     assert by_id["nonstandard_rel"]["installable"] is False
     assert by_id["nonstandard_rel"]["download_bytes"] == 0
 
+    # 无 overlay 时仍保留 _default_community_status 的默认回退契约。
+    monkeypatch.setattr(lib, "community_status_overlay", None)
+    fallback_by_id = {entry["id"]: entry for entry in feeds.snapshot()["community"]}
+    assert fallback_by_id["ready_pack"]["status"] == "ready_selectable"
+    assert fallback_by_id["ready_pack"]["installed"] is True
+    assert fallback_by_id["ready_pack"]["selectable_profile_id"] == "demo"
+
     def bad_overlay(db, raw):
         return {
             "ready_pack": {
-                "status": "cached_reusable",
-                "status_label": "已命中缓存 · 可选用",
+                "status": "reusable_local",
+                "status_label": "可零下载复用",
                 "installed": True,
                 "reusable_bytes": 5,
                 "download_bytes": 0,
@@ -496,8 +503,8 @@ def test_snapshot_states_degradation_and_overlay_sanitization(cloud, monkeypatch
     monkeypatch.setattr(lib, "community_status_overlay", bad_overlay, raising=False)
     overlaid = feeds.snapshot()
     obby = {entry["id"]: entry for entry in overlaid["community"]}
-    assert obby["ready_pack"]["status"] == "cached_reusable"
-    assert obby["ready_pack"]["status_label"] == "已命中缓存 · 可选用"
+    assert obby["ready_pack"]["status"] == "reusable_local"
+    assert obby["ready_pack"]["status_label"] == "可零下载复用"
     assert obby["ready_pack"]["selectable_profile_id"] == "models/demo.onnx"
     assert obby["ready_pack"]["play_mode"] == "solo"
     assert obby["ready_pack"]["matches"] == "demo"
@@ -511,6 +518,25 @@ def test_snapshot_states_degradation_and_overlay_sanitization(cloud, monkeypatch
     assert "/home/alice" not in json.dumps(overlaid)
     assert "evil.com" not in json.dumps(overlaid)
     assert "file://" not in json.dumps(overlaid)
+
+    # 规格 6 态枚举均应通过 overlay 脱敏校验，旧非规格状态必须被过滤。
+    six_states = (
+        "not_installed",
+        "reusable_local",
+        "installed_weights_only",
+        "ready_selectable",
+        "unlicensed_blocked",
+        "verify_failed",
+    )
+    for state in six_states:
+        monkeypatch.setattr(
+            lib,
+            "community_status_overlay",
+            lambda db, raw, _s=state: {"ready_pack": {"status": _s}},
+            raising=False,
+        )
+        snap = {entry["id"]: entry for entry in feeds.snapshot()["community"]}
+        assert snap["ready_pack"]["status"] == state
 
 
 def test_fetch_runners_manifest_cache_hit_offline_error_and_rollback(cloud):

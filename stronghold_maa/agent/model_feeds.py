@@ -31,16 +31,11 @@ _SHA256_RE = re.compile(r"[0-9a-fA-F]{64}")
 _MD5_RE = re.compile(r"[0-9a-fA-F]{32}")
 _ALLOWED_STATUS_VALUES = frozenset({
     "not_installed",
+    "reusable_local",
+    "installed_weights_only",
     "ready_selectable",
     "unlicensed_blocked",
-    "cached_reusable",
-    "needs_runner",
-    "runner_missing",
-    "partial",
-    "installing",
-    "installed",
-    "incompatible",
-    "unavailable",
+    "verify_failed",
 })
 _ALLOWED_PLAY_MODES = frozenset({"both", "solo", "coop", "aux"})
 _UNSAFE_TEXT_RE = re.compile(
