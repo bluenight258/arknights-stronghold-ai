@@ -610,3 +610,103 @@ def test_runner_profile_rejects_path_traversal_and_absolute_paths(tmp_path: Path
             check=False,
         )
         assert proc.returncode != 0, f"{runner_key} 未拒绝非法 profile {profile}: stdout={proc.stdout} stderr={proc.stderr}"
+
+
+def test_siracusa_runner_enforces_ops15_valid_filtering(tmp_path: Path) -> None:
+    """验证 siracusa 运行器在 econ 阶段强制执行 ops15::valid 过滤且绝不静默回退。"""
+    dist = _dist_dir()
+    # 1) 源码契约检查：cands.retain(|c| ops15::valid(g, c)); 后紧跟空集报错且无回退分支。
+    src_path = Path(__file__).resolve().parents[1] / "alphaark" / "siracusa_cpu.rs"
+    src_txt = src_path.read_text(encoding="utf-8")
+    retain_stmt = "cands.retain(|c| ops15::valid(g, c));"
+    assert retain_stmt in src_txt, "siracusa_cpu.rs 缺少 cands.retain ops15::valid 过滤"
+    assert "if !filtered.is_empty()" not in src_txt, "siracusa_cpu.rs 仍残留非法候选静默回退"
+    after_retain = src_txt.split(retain_stmt, 1)[1].lstrip()
+    assert after_retain.startswith('}\n        if cands.is_empty() {\n            return Err("no legal choices".into());'), (
+        "ops15::valid 过滤后必须紧跟 cands.is_empty() 明确报错"
+    )
+
+    # 2) 真实进程对拍：同一含可 link 干员（渡桥/空弦）与精锐干员+博士投影的局面，
+    #    cond 会产出 link 与精锐博士投影 equip 候选；siracusa 必须全部过滤掉。
+    shared_seat = {
+        "api": 1,
+        "op": "rank",
+        "round": 8,
+        "level": 4,
+        "money": 10,
+        "hp": 25,
+        "cap": 6,
+        "upgrade": 6,
+        "free": 0,
+        "frozen": False,
+        "map": "m02",
+        "boss": "boss_1",
+        "band": "band_gain",
+        "bans": ["yanShip", "egirShip", "sargonShip", "victoriaShip", "kjeragShip"],
+        "layers": {"visiShip": 4, "preciShip": 4},
+        "board": [
+            {"uid": 401, "name": "渡桥", "elite": True, "cell": [2, 1], "dir": "right", "items": []},
+            {"uid": 402, "name": "空弦", "elite": True, "cell": [3, 1], "dir": "right", "items": []},
+        ],
+        "bench": [],
+        "bag": [
+            {"uid": 403, "name": "博士投影", "slot": 0},
+        ],
+        "shop": [
+            {"idx": 0, "kind": "chess", "name": "灰喉"},
+        ],
+    }
+
+    cond_stage = tmp_path / "cond_probe"
+    _copy_shared_alphaark_data(cond_stage)
+    _extract_zip(dist / "runtime-community-cond.zip", cond_stage)
+    for name in ("cur", "cur.json", "placement-v0.2.0.genrs"):
+        shutil.copy2(COND_WEIGHTS_ROOT / name, cond_stage / name)
+    cond_res = _call_runner(cond_stage / "alphaark_cpu.exe", [shared_seat])[0]
+    assert "error" not in cond_res, cond_res
+    cond_ranked = cond_res["result"]["ranked"]
+    assert any(a["kind"] == "link" for a in cond_ranked), "对照夹具未触发 link 候选"
+    # 注：alpha-ark-cond 已在 enumerate_econ 内部禁止博士投影装备精锐干员，而 siracusa 经 ops15::valid 过滤。
+    assert not any(
+        a["kind"] == "equip" and a.get("item") == 403 and a.get("target") in (401, 402)
+        for a in cond_ranked
+    ), cond_ranked
+
+    sir_stage = tmp_path / "sir_filter"
+    _copy_shared_alphaark_data(sir_stage)
+    _extract_zip(dist / "runtime-community-siracusa.zip", sir_stage)
+    for rel in ("siracusa-v23.bin", "siracusa-v23.json", "placement/gen3.genrs"):
+        target = sir_stage / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(SIRACUSA_WEIGHTS_ROOT / rel, target)
+    (sir_stage / "runner_profile.json").write_text(
+        json.dumps(
+            {
+                "profile": "siracusa_v23",
+                "econ_file": "siracusa-v23.bin",
+                "econ_spec": "siracusa-v23.json",
+                "placement_file": "placement/gen3.genrs",
+                "placement_version": "gen3",
+                "main_bond": "siracusaShip",
+                "gain_file": "data/gain.json",
+            }
+        ),
+        encoding="utf-8",
+    )
+    replies = _call_runner(
+        sir_stage / "alphaark_cpu.exe",
+        [
+            shared_seat,
+            {**shared_seat, "op": "card", "cards": []},
+        ],
+    )
+    assert "error" not in replies[0], replies[0]
+    sir_ranked = replies[0]["result"]["ranked"]
+    _assert_all_finite_rank(replies[0]["result"])
+    assert not any(a["kind"] == "link" for a in sir_ranked), sir_ranked
+    assert not any(
+        a["kind"] == "equip" and a.get("item") == 403 and a.get("target") in (401, 402)
+        for a in sir_ranked
+    ), sir_ranked
+    assert "error" in replies[1], replies[1]
+
