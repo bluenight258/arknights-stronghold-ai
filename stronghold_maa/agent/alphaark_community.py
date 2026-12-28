@@ -257,10 +257,11 @@ def check_community_native(
     if not manifest_path.is_file():
         raise AlphaArkError(f"缺少 models/{variant}/manifest.json")
     meta = json.loads(manifest_path.read_bytes())
+    if not isinstance(meta, dict):
+        raise AlphaArkError(f"{variant} 清单格式不符")
     hashes = meta.get("sha256")
     if (
-        not isinstance(meta, dict)
-        or meta.get("api") != 1
+        meta.get("api") != 1
         or meta.get("variant") != variant
         or not isinstance(hashes, dict)
         or not hashes

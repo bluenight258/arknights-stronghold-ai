@@ -14,39 +14,77 @@ import zipfile
 
 import pytest
 
-DEFAULT_DIST_DIR = Path(
-    r"C:\Users\蓝夜\.gemini\antigravity\brain\fc3c2f6b-fa81-4306-9436-6cfd086c1ee6"
-    r"\scratch\community_runners_dist"
-)
-COMMUNITY_MODELS_ROOT = Path(
-    r"E:\一堆代码\欧耶耶\何忆卫\stronghold_rl_ai\runs\community_models"
-)
-ALPHAARK_DATA_ROOT = Path(
-    r"E:\一堆代码\欧耶耶\何忆卫\stronghold_maa\models\alphaark"
-)
-COND_WEIGHTS_ROOT = COMMUNITY_MODELS_ROOT / "jiyideshenke_alphaark_cond_v031"
-SIRACUSA_WEIGHTS_ROOT = COMMUNITY_MODELS_ROOT / "jayzili_siracusa_v23"
-VICTORIA_WEIGHTS_ROOT = COMMUNITY_MODELS_ROOT / "jayzili_victoria_v1"
+def _env_dir(name: str) -> Path | None:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return None
+    p = Path(raw)
+    return p if p.is_dir() else None
 
-FORBIDDEN_PATH_TOKENS = (
-    "runner-build",
-    "sh-model-library-20261227",
-    "community-bridge",
-    "bluenight",
-    "蓝夜",
-    "c:\\users",
-    "e:\\",
-    "e:/",
-    "sh-834",
-    "gcc\\bin",
-    "nvcuda.dll",
-    "nvrtc64_120_0.dll",
+
+DIST_DIR = _env_dir("STRONGHOLD_COMMUNITY_RUNNERS_DIST")
+COMMUNITY_MODELS_ROOT = _env_dir("STRONGHOLD_COMMUNITY_MODELS_DIR")
+ALPHAARK_DATA_ROOT = _env_dir("STRONGHOLD_BASE_ALPHAARK_DIR")
+COND_WEIGHTS_ROOT = (
+    COMMUNITY_MODELS_ROOT / "jiyideshenke_alphaark_cond_v031"
+    if COMMUNITY_MODELS_ROOT is not None
+    else None
 )
+SIRACUSA_WEIGHTS_ROOT = (
+    COMMUNITY_MODELS_ROOT / "jayzili_siracusa_v23"
+    if COMMUNITY_MODELS_ROOT is not None
+    else None
+)
+VICTORIA_WEIGHTS_ROOT = (
+    COMMUNITY_MODELS_ROOT / "jayzili_victoria_v1"
+    if COMMUNITY_MODELS_ROOT is not None
+    else None
+)
+
+_SKIP_NO_DIST = pytest.mark.skipif(
+    DIST_DIR is None,
+    reason="未设置有效环境变量 STRONGHOLD_COMMUNITY_RUNNERS_DIST，跳过运行器产物校验测试",
+)
+_SKIP_NO_ALL_ASSETS = pytest.mark.skipif(
+    not (DIST_DIR and COMMUNITY_MODELS_ROOT and ALPHAARK_DATA_ROOT),
+    reason=(
+        "未设置有效环境变量 STRONGHOLD_COMMUNITY_RUNNERS_DIST / "
+        "STRONGHOLD_COMMUNITY_MODELS_DIR / STRONGHOLD_BASE_ALPHAARK_DIR，"
+        "跳过真实运行器进程对拍测试"
+    ),
+)
+
+
+def _forbidden_path_tokens() -> tuple[str, ...]:
+    """生成不含硬编码个人字面量的通用敏感路径检测模式，并动态加入当前用户名。"""
+    tokens = [
+        "runner-build",
+        "c:\\users\\",
+        "c:/users/",
+        "\\appdata\\",
+        "/appdata/",
+        "\\.cargo\\",
+        "/.cargo/",
+        "\\.gemini\\",
+        "/.gemini/",
+        "brain\\",
+        "brain/",
+        "gcc\\bin",
+        "gcc/bin",
+        "nvcuda.dll",
+        "nvrtc64_120_0.dll",
+    ]
+    for candidate in (os.environ.get("USERNAME", ""), Path.home().name):
+        name = candidate.strip().lower()
+        if len(name) >= 2 and name not in {"root", "user", "admin"}:
+            tokens.append(name)
+    return tuple(dict.fromkeys(tokens))
 
 
 def _dist_dir() -> Path:
-    raw = os.environ.get("STRONGHOLD_COMMUNITY_RUNNERS_DIST", "").strip()
-    return Path(raw) if raw else DEFAULT_DIST_DIR
+    if DIST_DIR is None:
+        raise RuntimeError("未设置有效环境变量 STRONGHOLD_COMMUNITY_RUNNERS_DIST")
+    return DIST_DIR
 
 
 def _sha256(path: Path) -> str:
@@ -138,6 +176,7 @@ def _assert_valid_layout(res: dict, expected_uids: set[int]) -> None:
         assert math.isfinite(score), res
 
 
+@_SKIP_NO_DIST
 def test_built_executables_contain_zero_local_build_paths(tmp_path: Path) -> None:
     """校验产物清单哈希、零本机构建路径泄露、零 CUDA DLL 引用及合规 GPL 源码包。"""
     dist = _dist_dir()
@@ -169,7 +208,7 @@ def test_built_executables_contain_zero_local_build_paths(tmp_path: Path) -> Non
         assert exe.is_file(), f"{zip_name} 缺少 alphaark_cpu.exe"
         assert _sha256(exe) == manifest["runners"][runner_key]["exe_sha256"]
         raw = exe.read_bytes().lower()
-        for token in FORBIDDEN_PATH_TOKENS:
+        for token in _forbidden_path_tokens():
             for codec in ("utf-8", "utf-16-le"):
                 needle = token.lower().encode(codec)
                 assert needle not in raw, f"{zip_name} 的 alphaark_cpu.exe 命中敏感字符串 {token!r} ({codec})"
@@ -190,6 +229,7 @@ def test_built_executables_contain_zero_local_build_paths(tmp_path: Path) -> Non
         assert f"engine/src/bin/{adapter_name}" in names or adapter_name in names, src_zip
 
 
+@_SKIP_NO_ALL_ASSETS
 def test_cond_runner_protocol_and_condition_sensitivity(tmp_path: Path) -> None:
     """真实进程验证 cond 运行器协议全集，并确认切换 band/bans 会可复现地改变输出。"""
     dist = _dist_dir()
@@ -316,6 +356,7 @@ def test_cond_runner_protocol_and_condition_sensitivity(tmp_path: Path) -> None:
     assert "candidates" in res_layout and len(res_layout["candidates"]) >= 1
 
 
+@_SKIP_NO_ALL_ASSETS
 def test_siracusa_and_victoria_shared_runner_protocol_and_suzuran_head(tmp_path: Path) -> None:
     """同一份 siracusa 运行器分别挂载 siracusa-v23 与 victoria-v1，并验证铃兰主动技头。"""
     dist = _dist_dir()
@@ -583,6 +624,7 @@ def test_siracusa_and_victoria_shared_runner_protocol_and_suzuran_head(tmp_path:
     assert "candidates" in vic_layout and len(vic_layout["candidates"]) >= 1
 
 
+@_SKIP_NO_DIST
 def test_runner_profile_rejects_path_traversal_and_absolute_paths(tmp_path: Path) -> None:
     """两套运行器必须拒绝包含目录穿越或绝对路径的 runner_profile.json 并以非零退出。"""
     dist = _dist_dir()
@@ -612,6 +654,7 @@ def test_runner_profile_rejects_path_traversal_and_absolute_paths(tmp_path: Path
         assert proc.returncode != 0, f"{runner_key} 未拒绝非法 profile {profile}: stdout={proc.stdout} stderr={proc.stderr}"
 
 
+@_SKIP_NO_ALL_ASSETS
 def test_siracusa_runner_enforces_ops15_valid_filtering(tmp_path: Path) -> None:
     """验证 siracusa 运行器在 econ 阶段强制执行 ops15::valid 过滤且绝不静默回退。"""
     dist = _dist_dir()

@@ -1173,7 +1173,9 @@ function renderCoopModels() {
       ? (m.id === UNIFIED_CARRY_ID ? "兜底 · V6.1 IT24" : "血狼 · 上限")
       : (m.id === ALPHAARK_CARRY_V2_ID ? "原版双网 · 999层兜底V2" : (isAlphaArkModelId(m.id) ? "AlphaArk 通用" : "通用 ONNX"));
     const fbIds = m.coop_fallback_ids || defaultFallbacksForModelId(m.id);
-    const stratTxt = fbIds.slice(0, 4).map(strategyLabelById).join(" → ") || "自动识图选策";
+    const stratLine = m.supports_coop === false
+      ? "适用模式：仅单人模式（不参与联机）"
+      : `联机策略顺位：${fbIds.slice(0, 4).map(strategyLabelById).join(" → ") || "自动识图选策"}`;
     return `<article class="coop-card${selected ? " is-selected" : ""}" data-model-id="${escHtml(m.id)}">
       <div class="coop-card-head">
         <div class="coop-card-meta">
@@ -1183,7 +1185,7 @@ function renderCoopModels() {
         <div class="coop-card-title" title="${escHtml(m.display_name)}">${escHtml(m.display_name)}</div>
       </div>
       <div class="coop-desc">${escHtml(m.desc || m.name)}</div>
-      <div class="coop-strats">联机策略顺位：${escHtml(stratTxt)}</div>
+      <div class="coop-strats">${escHtml(stratLine)}</div>
     </article>`;
   }).join("");
 }

@@ -600,7 +600,9 @@ class PacketMatchState:
                     if allow_round_regress or self.round_num is None or clamped_r >= self.round_num:
                         if clamped_r != self.round_num:
                             self.round_started_mono = time.monotonic()
-                            if self.round_num is not None and clamped_r > self.round_num:
+                            if self.round_num is None or clamped_r > max(
+                                self.round_num, self.strategy_command_round or 0
+                            ):
                                 self._clear_strategy_command()
                         self.round_num = clamped_r
                     break
@@ -848,7 +850,7 @@ class PacketMatchState:
             self.wave_enemies.clear()
             self.enemy_effects.clear()
             self.enemy_buff_summary.clear()
-            if clamped_incoming > prev_round:
+            if clamped_incoming > max(prev_round, self.strategy_command_round or 0):
                 self._clear_strategy_command()
 
         # 310 is often only a teammate's change. Absence of our state in
@@ -1193,7 +1195,11 @@ class PacketMatchState:
             refresh_button_center=refresh_center,
             freeze_button_center=freeze_center,
             shop_capacity=self.shop_capacity,
-            strategy_skill_ready=self.strategy_skill_ready,
+            strategy_skill_ready=(
+                self.strategy_skill_ready
+                if (self.round_num is not None and self.strategy_command_round == self.round_num)
+                else None
+            ),
         )
 
 

@@ -2001,8 +2001,10 @@ class StrongholdWebController:
         norm_parts = [p.lower() for p in raw_model.replace("\\", "/").split("/") if p]
         if "coop" in norm_parts or len(norm_parts) > 1 or raw_model not in NATIVE_IDS:
             if "coop" in norm_parts:
-                return "AlphaArk 禁止拼接 models/coop/ 前缀，联机请使用 --play-mode coop --model alphaark、alphaark_stable、alphaark_bloodwolf、unified_metav3、unified_metav3_carry、alphaark_carry_v2、alphaark_carry_v23、alphaark_carry_v4_amiya、alphaark_carry_v4_bonus 或 alphaark_rain_hs5。"
-            return "AlphaArk 模型标识必须为精确小写 alphaark、alphaark_stable、alphaark_bloodwolf、unified_metav3、unified_metav3_carry、alphaark_carry_v2、alphaark_carry_v23、alphaark_carry_v4_amiya、alphaark_carry_v4_bonus 或 alphaark_rain_hs5，禁止拼接 models/ 前缀、.onnx 后缀或修改大小写。"
+                coop_ids = "、".join(UNIVERSAL_ALPHAARK_IDS[:-1]) + " 或 " + UNIVERSAL_ALPHAARK_IDS[-1]
+                return f"AlphaArk 禁止拼接 models/coop/ 前缀，联机请使用 --play-mode coop --model {coop_ids}。"
+            all_ids = "、".join(NATIVE_IDS[:-1]) + " 或 " + NATIVE_IDS[-1]
+            return f"AlphaArk 模型标识必须为精确小写 {all_ids}，禁止拼接 models/ 前缀、.onnx 后缀或修改大小写。"
         eff_play_mode = normalize_play_mode(play_mode, zone=zone, coop_flag=coop_flag, game_mode=game_mode)
         if raw_model == ALPHAARK_DAMAZTIC_ID and eff_play_mode == PLAY_MODE_COOP:
             return "变形者集群专精版仅支持单人专精，联机请选用原版 AlphaArk 或血狼多策略版。"

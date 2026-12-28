@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import time
+from contextlib import nullcontext
 from copy import copy
 from dataclasses import dataclass
 from typing import Any
@@ -23,6 +24,49 @@ from .vision import DetailPanelReading
 _NO_REFRESH_DEBIT = "刷新后未确认扣款，已阻止重复刷新"
 _EQUIP_REJECTED = object()
 _BOARD_IDENTITY_CONSUMABLES: frozenset[str] = frozenset({"拟态物质", "博士投影"})
+
+
+def _read_packet_state_snapshot(
+    bridge: Any,
+    *,
+    include_containers: bool = True,
+) -> dict[str, Any] | None:
+    """线程安全地读取抓包桥接状态快照；无锁或遇并发修改时短暂重试并保守降级。"""
+    if bridge is None:
+        return None
+    lock = getattr(bridge, "_lock", None)
+    if lock is None:
+        lock = getattr(bridge, "lock", None)
+    has_ctx = lock is not None and hasattr(lock, "__enter__") and hasattr(lock, "__exit__")
+    for _ in range(3):
+        try:
+            with lock if has_ctx else nullcontext():
+                bstate = getattr(bridge, "state", None)
+                if bstate is None:
+                    return None
+                snap: dict[str, Any] = {
+                    "strategy_id": str(getattr(bstate, "strategy_id", "") or ""),
+                    "strategy_command_strategy_id": str(
+                        getattr(bstate, "strategy_command_strategy_id", "") or ""
+                    ),
+                    "strategy_command_id": str(getattr(bstate, "strategy_command_id", "") or ""),
+                    "strategy_command_limit": getattr(bstate, "strategy_command_limit", None),
+                    "strategy_command_round": getattr(bstate, "strategy_command_round", None),
+                    "strategy_command_used": getattr(bstate, "strategy_command_used", None),
+                    "strategy_command_left": getattr(bstate, "strategy_command_left", None),
+                    "strategy_skill_ready": getattr(bstate, "strategy_skill_ready", None),
+                    "money": getattr(bstate, "money", None),
+                }
+                if include_containers:
+                    bench_raw = getattr(bstate, "bench_units", None)
+                    bag_raw = getattr(bstate, "equip_bag", None)
+                    snap["bench_units"] = dict(bench_raw) if bench_raw else {}
+                    snap["equip_bag"] = dict(bag_raw) if bag_raw else {}
+                return snap
+        except RuntimeError:
+            # 无锁测试桩或并发写入触发字典迭代异常时，重试后保守降级为未确认。
+            continue
+    return None
 
 
 class _UnconfirmedShopAction(AlphaArkError):
@@ -866,13 +910,13 @@ class AlphaArkTurn:
         if str(getattr(o, "match_strategy_id", "") or "") == "band_gain":
             return True
         bridge = getattr(o, "_packet_bridge", None)
-        bstate = getattr(bridge, "state", None)
-        if bstate is not None:
-            if str(getattr(bstate, "strategy_id", "") or "") == "band_gain":
+        snap = _read_packet_state_snapshot(bridge, include_containers=False)
+        if snap is not None:
+            if snap["strategy_id"] == "band_gain":
                 return True
-            if str(getattr(bstate, "strategy_command_strategy_id", "") or "") == "band_gain":
+            if snap["strategy_command_strategy_id"] == "band_gain":
                 return True
-            if str(getattr(bstate, "strategy_command_id", "") or "") == "aceffect_band_97":
+            if snap["strategy_command_id"] == "aceffect_band_97":
                 return True
         return False
 
@@ -881,11 +925,11 @@ class AlphaArkTurn:
         bridge = getattr(o, "_packet_bridge", None)
         if bridge is None or getattr(o, "info_source", "vision") == "vision":
             return False
-        bstate = getattr(bridge, "state", None)
-        if bstate is None:
+        snap = _read_packet_state_snapshot(bridge, include_containers=False)
+        if snap is None:
             return False
-        limit = getattr(bstate, "strategy_command_limit", None)
-        cmd_round = getattr(bstate, "strategy_command_round", None)
+        limit = snap["strategy_command_limit"]
+        cmd_round = snap["strategy_command_round"]
         return bool(limit is not None and limit > 0 and cmd_round == getattr(st, "round_num", None))
 
     @staticmethod
@@ -1239,7 +1283,7 @@ class AlphaArkTurn:
             if detected is True:
                 st_for_observe = copy(st)
                 st_for_observe.strategy_skill_ready = True
-        if skill_blocked and seat_round is not None:
+        if not preview and skill_blocked and seat_round is not None:
             brain._strategy_skill_blocked_round = seat_round
         seat = brain.observe(o, st_for_observe, locked, map_id=map_id)
         if not preview and self._resolve_unread(seat, img=img):
@@ -1829,21 +1873,21 @@ class AlphaArkTurn:
         bridge = getattr(o, "_packet_bridge", None)
         has_round_cmd = self._packet_has_command_for_round(before_st)
         if packet_mode and bridge is not None:
-            bstate = getattr(bridge, "state", None)
-            if bstate is not None:
-                if getattr(bstate, "strategy_skill_ready", None) is False:
+            snap = _read_packet_state_snapshot(bridge)
+            if snap is not None:
+                if snap["strategy_skill_ready"] is False:
                     return True
-                used = getattr(bstate, "strategy_command_used", None)
-                left = getattr(bstate, "strategy_command_left", None)
+                used = snap["strategy_command_used"]
+                left = snap["strategy_command_left"]
                 if used is not None and left is not None and used > 0 and left == 0:
                     return True
                 if before_bstate_snap is not None:
                     b_money, b_bench, b_bag, b_left = before_bstate_snap
-                    if b_money is not None and getattr(bstate, "money", None) is not None and bstate.money != b_money:
+                    if b_money is not None and snap["money"] is not None and snap["money"] != b_money:
                         return True
-                    if dict(getattr(bstate, "bench_units", {}) or {}) != b_bench:
+                    if snap["bench_units"] != b_bench:
                         return True
-                    if dict(getattr(bstate, "equip_bag", {}) or {}) != b_bag:
+                    if snap["equip_bag"] != b_bag:
                         return True
                     if b_left is not None and left is not None and left < b_left:
                         return True
@@ -1911,15 +1955,15 @@ class AlphaArkTurn:
         self.check()
         packet_mode = getattr(o, "info_source", "vision") != "vision"
         bridge = getattr(o, "_packet_bridge", None)
-        bstate = getattr(bridge, "state", None) if (packet_mode and bridge is not None) else None
+        snap = _read_packet_state_snapshot(bridge) if (packet_mode and bridge is not None) else None
         before_bstate_snap = (
             (
-                getattr(bstate, "money", None),
-                dict(getattr(bstate, "bench_units", {}) or {}),
-                dict(getattr(bstate, "equip_bag", {}) or {}),
-                getattr(bstate, "strategy_command_left", None),
+                snap["money"],
+                snap["bench_units"],
+                snap["equip_bag"],
+                snap["strategy_command_left"],
             )
-            if bstate is not None
+            if snap is not None
             else None
         )
         if "cell" in tgt:
@@ -1948,7 +1992,7 @@ class AlphaArkTurn:
             self._strategy_skill_spent_round = round_token
             if seat_round is not None:
                 self.brain._strategy_skill_blocked_round = seat_round
-            _safe_print("  [御守之力] 御守之力连续 2 次未确认生效，本回合转入冷却并回退常规决策")
+            _safe_print("  [御守之力] 连续 2 次未确认生效，本回合转入冷却并回退常规决策")
         else:
             _safe_print(f"  [御守之力] 第 {self._strategy_skill_attempts}/2 次未确认生效，待下次决策复核")
         return False

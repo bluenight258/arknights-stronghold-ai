@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import sys
@@ -23,15 +24,26 @@ from agent.model_catalog import ModelError, digest
 from agent.model_library import ModelLibrary
 from web_ui import StrongholdWebController
 
-RUNNERS_DIST_DIR = Path(
-    r"C:\Users\蓝夜\.gemini\antigravity\brain\fc3c2f6b-fa81-4306-9436-6cfd086c1ee6"
-    r"\scratch\community_runners_dist"
-)
-COMMUNITY_CACHE_ROOT = Path(
-    r"E:\一堆代码\欧耶耶\何忆卫\stronghold_rl_ai\runs\community_models"
-)
-SOURCE_ALPHAARK_ROOT = Path(
-    r"E:\一堆代码\欧耶耶\何忆卫\stronghold_maa\models\alphaark"
+
+def _env_dir(name: str) -> Path | None:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return None
+    p = Path(raw)
+    return p if p.is_dir() else None
+
+
+RUNNERS_DIST_DIR = _env_dir("STRONGHOLD_COMMUNITY_RUNNERS_DIST")
+COMMUNITY_CACHE_ROOT = _env_dir("STRONGHOLD_COMMUNITY_MODELS_DIR")
+SOURCE_ALPHAARK_ROOT = _env_dir("STRONGHOLD_BASE_ALPHAARK_DIR")
+
+_SKIP_REAL_ASSETS = pytest.mark.skipif(
+    not (RUNNERS_DIST_DIR and COMMUNITY_CACHE_ROOT and SOURCE_ALPHAARK_ROOT),
+    reason=(
+        "未设置有效环境变量 STRONGHOLD_COMMUNITY_RUNNERS_DIST / "
+        "STRONGHOLD_COMMUNITY_MODELS_DIR / STRONGHOLD_BASE_ALPHAARK_DIR，"
+        "跳过依赖本机真实运行器与权重的集成测试"
+    ),
 )
 
 EXPECTED_COND_EXE_SHA = "9b1c44e1e9b39f54bf45951b4092ed845dfff58ae259cc17c9e5c4570fa7ab22"
@@ -262,6 +274,7 @@ def _snapshot_tree_hashes(root: Path) -> dict[str, str]:
     }
 
 
+@_SKIP_REAL_ASSETS
 def test_clean_on_demand_dual_source_assembly_without_base_alphaark(tmp_path, monkeypatch):
     """干净按需版（不含 models/alphaark）完成 4 套原生包零下载权重复用、双源拼装、握手与 selfcheck。"""
     import model_library as cli
@@ -371,6 +384,7 @@ def test_clean_on_demand_dual_source_assembly_without_base_alphaark(tmp_path, mo
     ), downloads
 
 
+@_SKIP_REAL_ASSETS
 def test_dual_source_assembly_rollback_on_bad_runner_or_handshake_failure(tmp_path, monkeypatch):
     """坏运行器哈希与真实握手失败必须全量回滚，不得残留目录/暂存区/SQLite 脏记录或改动既有 alphaark。"""
     from agent.alphaark_runtime import AlphaArkError, AlphaArkRuntime
@@ -420,6 +434,7 @@ def test_dual_source_assembly_rollback_on_bad_runner_or_handshake_failure(tmp_pa
     assert _snapshot_tree_hashes(base_alpha) == before_alpha
 
 
+@_SKIP_REAL_ASSETS
 def test_solo_community_native_blocked_in_coop_and_alphaark_only(tmp_path, monkeypatch):
     """玩法隔离红线：siracusa_v23 / victoria_v1 仅单人；联机拒绝启动；alphaark.only 全量隐藏拦截。"""
     app_root = tmp_path / "app"
@@ -552,6 +567,7 @@ def test_catalog_check_model_enforces_solo_mode_and_runner_pin():
         )
 
 
+@_SKIP_REAL_ASSETS
 def test_online_runner_manifest_download_verify_and_rejections(tmp_path, monkeypatch):
     """覆盖在线运行器清单分支：正常下载验真、压缩包篡改拒绝、恶意 tag 拒绝。"""
     from agent.model_feeds import parse_runners_manifest
@@ -650,6 +666,7 @@ def test_online_runner_manifest_download_verify_and_rejections(tmp_path, monkeyp
         assert "jiyideshenke_alphaark_cond_v031" not in mc.list_community_installs(db)
 
 
+@_SKIP_REAL_ASSETS
 @pytest.mark.parametrize("corrupt_rel", ["data/chess.json", "placement-scorer-v0.1.0.bin"])
 def test_corrupted_local_shared_data_rejected_without_network(tmp_path, monkeypatch, corrupt_rel):
     """本地 models/alphaark 共享数据或评分器损坏 1 字节时，禁网下必须拒绝复用并全量回滚。"""
@@ -684,6 +701,7 @@ def test_corrupted_local_shared_data_rejected_without_network(tmp_path, monkeypa
     assert _snapshot_tree_hashes(base_alpha) == before_alpha
 
 
+@_SKIP_REAL_ASSETS
 def test_activate_after_commit_db_failure_rolls_back_files_and_db(tmp_path, monkeypatch):
     """同一事务钩子 after_commit_db 抛错时，必须原子回滚模型目录、versions、active 与 community_installs。"""
     app_root = tmp_path / "app"
@@ -708,3 +726,21 @@ def test_activate_after_commit_db_failure_rolls_back_files_and_db(tmp_path, monk
         assert lib.versions(db, "alphaark_cond_v031") == {}
         assert "jiyideshenke_alphaark_cond_v031" not in mc.list_community_installs(db)
         assert db.execute("SELECT COUNT(*) FROM pending").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("raw_json", ["[]", "null", "123", '"not-an-object"'])
+def test_check_community_native_rejects_non_dict_manifest_json(tmp_path: Path, raw_json: str) -> None:
+    """合法但非对象的 manifest.json 必须干净地转为 AlphaArkError，不得泄漏 AttributeError。"""
+    from agent.alphaark_community import check_community_native, community_native_status
+    from agent.alphaark_runtime import AlphaArkError
+
+    root = tmp_path / "alphaark_cond_v031"
+    root.mkdir(parents=True)
+    (root / "manifest.json").write_text(raw_json, encoding="utf-8")
+
+    with pytest.raises(AlphaArkError, match="清单格式不符"):
+        check_community_native("alphaark_cond_v031", root=root)
+
+    st = community_native_status("alphaark_cond_v031", root=root)
+    assert st["available"] is False
+    assert "清单格式不符" in st["error"]

@@ -376,7 +376,8 @@ def test_band_gain_skill_obscured_ocr_and_two_retry_cap_fallback(demo, monkeypat
     assert turn_retry._strategy_skill_spent_round == 2
     assert b._strategy_skill_blocked_round == 2
     out = capsys.readouterr().out
-    assert "御守之力连续 2 次未确认生效，本回合转入冷却并回退常规决策" in out
+    assert "[御守之力] 连续 2 次未确认生效，本回合转入冷却并回退常规决策" in out
+    assert "[御守之力] 御守之力" not in out
 
     # 第 3 步仍在第 2 回合：强制写 False 并屏蔽 strategy_skill，直接回退常规 end，绝不第 3 次拖拽
     turn_retry.step(actor, st, frame, set(), set(), "m10", lambda _s: True)
@@ -623,3 +624,246 @@ def test_stale_previous_round_packet_preserves_current_strategy_skill_ready() ->
     assert st_pm.strategy_command_round is None
     assert st_pm.strategy_command_left is None
     assert st_pm.strategy_skill_ready is None
+
+
+def test_none_round_command_cleared_on_r1_without_command() -> None:
+    """round_num=None 收到 command 后进入无 command 的 R1，必须清空残留就绪态。"""
+    st_pm = PacketMatchState()
+    st_pm.apply_event(
+        PacketEvent(
+            seq=1,
+            ts=1.0,
+            kind="round_sync",
+            payload={
+                "money": 5,
+                "strategy_id": "band_gain",
+                "command": {
+                    "id": "aceffect_band_97",
+                    "strategy_id": "band_gain",
+                    "cost": 0,
+                    "used": 0,
+                    "limit": 1,
+                    "left": 1,
+                },
+            },
+        )
+    )
+    assert st_pm.round_num is None
+    assert st_pm.strategy_skill_ready is True
+    assert st_pm.to_live_screen_state().strategy_skill_ready is None
+
+    st_pm.apply_event(
+        PacketEvent(
+            seq=2,
+            ts=2.0,
+            kind="round_sync",
+            payload={"round_num": 1, "money": 5},
+        )
+    )
+    assert st_pm.round_num == 1
+    assert st_pm.strategy_command_id == ""
+    assert st_pm.strategy_command_round is None
+    assert st_pm.strategy_skill_ready is None
+    assert st_pm.to_live_screen_state().strategy_skill_ready is None
+
+
+def test_out_of_order_r3_then_r4_delta_preserves_r4_until_r5() -> None:
+    """R4 有效指令遇迟到 R3 时不暴露给 R3，恢复 R4 增量不误清，进入 R5 才清空。"""
+    st_pm = PacketMatchState()
+    st_pm.apply_event(
+        PacketEvent(
+            seq=1,
+            ts=10.0,
+            kind="round_sync",
+            payload={
+                "round_num": 4,
+                "money": 6,
+                "strategy_id": "band_gain",
+                "command": {
+                    "id": "aceffect_band_97",
+                    "strategy_id": "band_gain",
+                    "cost": 0,
+                    "used": 0,
+                    "limit": 1,
+                    "left": 1,
+                },
+            },
+        )
+    )
+    assert st_pm.to_live_screen_state().strategy_skill_ready is True
+
+    # 迟到的 R3 round_sync 回退 round_num，此时画面状态不得错误暴露 R4 的 True
+    st_pm.apply_event(
+        PacketEvent(
+            seq=2,
+            ts=10.2,
+            kind="round_sync",
+            payload={"round_num": 3, "money": 4},
+        )
+    )
+    assert st_pm.round_num == 3
+    assert st_pm.strategy_command_round == 4
+    assert st_pm.strategy_skill_ready is True
+    assert st_pm.to_live_screen_state().strategy_skill_ready is None
+
+    # 再收到正常的 R4 增量包（不带 command），必须保留 R4 就绪态
+    st_pm.apply_event(
+        PacketEvent(
+            seq=3,
+            ts=10.5,
+            kind="round_sync",
+            payload={"round_num": 4, "money": 6},
+        )
+    )
+    assert st_pm.round_num == 4
+    assert st_pm.strategy_command_round == 4
+    assert st_pm.strategy_skill_ready is True
+    assert st_pm.to_live_screen_state().strategy_skill_ready is True
+
+    # 真正进入 R5（不带 command）才清空
+    st_pm.apply_event(
+        PacketEvent(
+            seq=4,
+            ts=20.0,
+            kind="round_sync",
+            payload={"round_num": 5, "money": 8},
+        )
+    )
+    assert st_pm.round_num == 5
+    assert st_pm.strategy_command_id == ""
+    assert st_pm.strategy_command_round is None
+    assert st_pm.strategy_skill_ready is None
+    assert st_pm.to_live_screen_state().strategy_skill_ready is None
+
+
+def test_preview_does_not_mutate_brain_strategy_skill_blocked_round(demo, monkeypatch) -> None:
+    """preview=True 只读预览即使本回合已冷却，也不得修改 brain._strategy_skill_blocked_round。"""
+    o, b, runner, st, device = demo
+    b.set_strategy("band_gain")
+    b._strategy_skill_blocked_round = None
+    st_ready = copy.deepcopy(st)
+    st_ready.round_num = 2
+    st_ready.strategy_skill_ready = True
+    board_uid = b.observe(o, st_ready, (), map_id="m10").state["board"][0]["uid"]
+    runner.rows = [
+        {"kind": "strategy_skill", "target_uid": board_uid, "logit": 9.0},
+        {"kind": "end", "logit": 1.0},
+    ]
+    drag_board = Mock()
+    monkeypatch.setattr(NativeMaaActions, "drag_active_strategy_to_board_cell", drag_board)
+    monkeypatch.setattr(AlphaArkTurn, "_reposition", lambda self, _seat: None)
+    monkeypatch.setattr(b, "layout", lambda _seat: None)
+    actor = NativeMaaActions(device, o.geo, 1280, 720, dry_run=False, ui_scale=1.0)
+    turn = AlphaArkTurn(o, b, None, device, 1.0, [])
+    turn._strategy_skill_spent_round = o._state_round_token(st_ready)
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+
+    turn.step(actor, st_ready, frame, set(), set(), "m10", lambda _s: True, preview=True)
+    assert b._strategy_skill_blocked_round is None
+    drag_board.assert_not_called()
+
+
+def test_strategy_skill_bridge_snapshot_uses_lock_and_degrades_on_runtime_error(demo, monkeypatch) -> None:
+    """读取抓包桥接状态必须获取锁；无锁桩触发并发 RuntimeError 时重试或保守返回未确认。"""
+    import threading
+
+    class _TrackingLock:
+        def __init__(self) -> None:
+            self._inner = threading.RLock()
+            self.entries = 0
+
+        def __enter__(self):
+            self.entries += 1
+            self._inner.acquire()
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            self._inner.release()
+            return False
+
+    class _FlakyMapping:
+        """模拟并发修改触发 RuntimeError 的容器（不继承 dict 以免绕过 Python 迭代协议）。"""
+
+        def __init__(self, data: dict, fail_times: int = 0) -> None:
+            self._data = dict(data)
+            self._fail_left = fail_times
+
+        def __bool__(self) -> bool:
+            return bool(self._data)
+
+        def keys(self):
+            if self._fail_left > 0:
+                self._fail_left -= 1
+                raise RuntimeError("dictionary changed size during iteration")
+            return self._data.keys()
+
+        def __getitem__(self, key):
+            return self._data[key]
+
+        def __iter__(self):
+            if self._fail_left > 0:
+                self._fail_left -= 1
+                raise RuntimeError("dictionary changed size during iteration")
+            return iter(self._data)
+
+    o, b, runner, st, device = demo
+    o.info_source = "packet"
+    b.set_strategy("band_gain")
+    lock = _TrackingLock()
+    pk_state = PacketMatchState(
+        round_num=4,
+        money=5,
+        strategy_id="band_gain",
+        strategy_command_id="aceffect_band_97",
+        strategy_command_limit=1,
+        strategy_command_used=0,
+        strategy_command_left=1,
+        strategy_command_round=4,
+        strategy_skill_ready=True,
+    )
+    pk_state.bench_units = _FlakyMapping({0: {"name": "锡人"}}, fail_times=1)
+    pk_state.equip_bag = {}
+    o._packet_bridge = SimpleNamespace(state=pk_state, _lock=lock)
+
+    board_uid = b.observe(o, st, (), map_id="m10").state["board"][0]["uid"]
+    runner.rows = [{"kind": "strategy_skill", "target_uid": board_uid, "logit": 9.0}]
+
+    def _consume_skill(*_a, **_kw):
+        with lock:
+            pk_state.strategy_command_used = 1
+            pk_state.strategy_command_left = 0
+            pk_state.strategy_skill_ready = False
+
+    drag_board = Mock(side_effect=_consume_skill)
+    monkeypatch.setattr(NativeMaaActions, "drag_active_strategy_to_board_cell", drag_board)
+    actor = NativeMaaActions(device, o.geo, 1280, 720, dry_run=False, ui_scale=1.0)
+    turn = AlphaArkTurn(o, b, None, device, 1.0, [])
+    st_r4 = copy.deepcopy(st)
+    st_r4.round_num = 4
+    st_r4.strategy_skill_ready = True
+    turn.actor = actor
+    turn.controller = None
+    turn.st = st_r4
+
+    ok = turn._use_strategy_skill({"name": "拉普兰德", "cell": [2, 1]}, st_r4)
+    assert ok is True
+    assert lock.entries >= 3
+
+    # 无锁测试桩持续触发 RuntimeError 时，必须保守返回 False 而不抛异常中断回合
+    broken_state = PacketMatchState(
+        round_num=4,
+        money=5,
+        strategy_id="band_gain",
+        strategy_command_id="aceffect_band_97",
+        strategy_command_limit=1,
+        strategy_command_used=0,
+        strategy_command_left=1,
+        strategy_command_round=4,
+        strategy_skill_ready=True,
+    )
+    broken_state.bench_units = _FlakyMapping({0: {"name": "锡人"}}, fail_times=99)
+    o._packet_bridge = SimpleNamespace(state=broken_state)
+    o.vision.detect_active_strategy_ready = Mock(return_value=None)
+    turn_broken = AlphaArkTurn(o, b, None, device, 1.0, [])
+    turn_broken.controller = None
+    assert turn_broken._read_strategy_skill_receipt(st_r4, (5, {}, {}, 1)) is False

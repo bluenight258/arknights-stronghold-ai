@@ -24,16 +24,6 @@ import zipfile
 
 MAA = Path(__file__).resolve().parents[1]
 
-DEFAULT_WORK = Path(r"E:\sh-model-library-20261227\runner-build")
-DEFAULT_TOOLCHAIN = Path(
-    r"E:\sh-834-20261225\coop-real-1225\metav3-badges-1226\stand-in-999\build\toolchain"
-)
-DEFAULT_VENDOR = Path(
-    r"E:\sh-834-20261225\coop-real-1225\metav3-badges-1226\stand-in-999\build\vendor"
-)
-DEFAULT_GCC = Path(r"E:\GCC\bin\gcc.exe")
-DEFAULT_PROXY = "http://127.0.0.1:7897"
-
 UPSTREAMS = {
     "cond": {
         "repo": "https://github.com/jiyideshenke/alpha-ark-cond.git",
@@ -42,6 +32,7 @@ UPSTREAMS = {
         "adapter": "alphaark_cpu_cond.rs",
         "runtime_zip": "runtime-community-cond.zip",
         "source_zip": "AlphaArk-cond-source.zip",
+        "upstream_env": "STRONGHOLD_UPSTREAM_ALPHAARK_DIR",
     },
     "siracusa": {
         "repo": "https://github.com/JayziLi/siracusa-ai.git",
@@ -50,18 +41,41 @@ UPSTREAMS = {
         "adapter": "siracusa_cpu.rs",
         "runtime_zip": "runtime-community-siracusa.zip",
         "source_zip": "Siracusa-AI-source.zip",
+        "upstream_env": "STRONGHOLD_UPSTREAM_SIRACUSA_DIR",
     },
 }
 
 FORBIDDEN_BINARY_TOKENS = (
     "runner-build",
-    "sh-model-library-20261227",
-    "community-bridge",
-    "bluenight",
-    "蓝夜",
+    "c:\\users\\",
+    "c:/users/",
+    "\\appdata\\",
+    "/appdata/",
+    "\\.cargo\\",
+    "/.cargo/",
+    "\\.gemini\\",
+    "/.gemini/",
+    "brain\\",
+    "brain/",
     "nvcuda.dll",
     "nvrtc64_120_0.dll",
 )
+
+
+def _require_path(cli_val: Path | None, env_name: str, label: str) -> Path:
+    if cli_val is not None:
+        return cli_val.resolve()
+    raw = os.environ.get(env_name, "").strip()
+    if raw:
+        return Path(raw).resolve()
+    raise SystemExit(f"缺少必填路径：{label}（请通过命令行参数或环境变量 {env_name} 指定）")
+
+
+def _optional_path(cli_val: Path | None, env_name: str) -> Path | None:
+    if cli_val is not None:
+        return cli_val.resolve()
+    raw = os.environ.get(env_name, "").strip()
+    return Path(raw).resolve() if raw else None
 
 SIRACUSA_GPU_MOD_STUB = """//! Windows 离线 CPU 构建存根：彻底禁用 CUDA 加载与 GPU 调度。
 use crate::econ::{cands::Cand, nnk, tokens::{Toks, TI}};
@@ -243,32 +257,43 @@ def put_file(dst: Path, data: bytes) -> None:
     tmp.replace(dst)
 
 
-def ensure_upstream(target_key: str, src_root: Path, proxy: str) -> Path:
+def ensure_upstream(
+    target_key: str,
+    src_root: Path,
+    proxy: str,
+    *,
+    local_dir: Path | None = None,
+) -> Path:
     cfg = UPSTREAMS[target_key]
-    repo_dir = src_root / cfg["dir_name"]
     expected = cfg["commit"]
-    if not (repo_dir / ".git").is_dir():
-        repo_dir.mkdir(parents=True, exist_ok=True)
-        env = os.environ.copy()
-        if proxy:
-            env["HTTP_PROXY"] = proxy
-            env["HTTPS_PROXY"] = proxy
-        subprocess.run(["git", "init", str(repo_dir)], check=True, env=env)
-        subprocess.run(
-            ["git", "-C", str(repo_dir), "remote", "add", "origin", cfg["repo"]],
-            check=True,
-            env=env,
-        )
-        subprocess.run(
-            ["git", "-C", str(repo_dir), "fetch", "--depth", "1", "origin", expected],
-            check=True,
-            env=env,
-        )
-        subprocess.run(
-            ["git", "-C", str(repo_dir), "checkout", "FETCH_HEAD"],
-            check=True,
-            env=env,
-        )
+    if local_dir is not None:
+        if not local_dir.is_dir():
+            raise FileNotFoundError(f"指定的 {target_key} 上游源码目录不存在：{local_dir}")
+        repo_dir = local_dir
+    else:
+        repo_dir = src_root / cfg["dir_name"]
+        if not (repo_dir / ".git").is_dir():
+            repo_dir.mkdir(parents=True, exist_ok=True)
+            env = os.environ.copy()
+            if proxy:
+                env["HTTP_PROXY"] = proxy
+                env["HTTPS_PROXY"] = proxy
+            subprocess.run(["git", "init", str(repo_dir)], check=True, env=env)
+            subprocess.run(
+                ["git", "-C", str(repo_dir), "remote", "add", "origin", cfg["repo"]],
+                check=True,
+                env=env,
+            )
+            subprocess.run(
+                ["git", "-C", str(repo_dir), "fetch", "--depth", "1", "origin", expected],
+                check=True,
+                env=env,
+            )
+            subprocess.run(
+                ["git", "-C", str(repo_dir), "checkout", "FETCH_HEAD"],
+                check=True,
+                env=env,
+            )
     actual = (
         subprocess.check_output(["git", "-C", str(repo_dir), "rev-parse", "HEAD"])
         .decode("utf-8")
@@ -555,10 +580,14 @@ def build_binary(work: Path, build_dir: Path, gcc: Path) -> Path:
 def verify_binary_sanitized(exe: Path, work: Path, extra_paths: tuple[Path, ...]) -> None:
     raw = exe.read_bytes().lower()
     checks: list[str] = list(FORBIDDEN_BINARY_TOKENS)
+    for candidate in (os.environ.get("USERNAME", ""), Path.home().name):
+        name = candidate.strip().lower()
+        if len(name) >= 2 and name not in {"root", "user", "admin"}:
+            checks.append(name)
     for p in (work, *extra_paths):
         checks.append(str(p))
         checks.append(p.as_posix())
-    for needle in checks:
+    for needle in dict.fromkeys(checks):
         low = needle.lower()
         for codec in ("utf-8", "utf-16-le"):
             if low.encode(codec) in raw:
@@ -627,30 +656,77 @@ def write_zip_source(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="编译并打包受信任社区原生 Rust CPU 运行器")
-    parser.add_argument("--out", required=True, type=Path, help="输出产物目录")
-    parser.add_argument("--work", type=Path, default=DEFAULT_WORK, help="纯 ASCII 构建工作目录")
-    parser.add_argument("--toolchain", type=Path, default=DEFAULT_TOOLCHAIN, help="便携 Rust 工具链目录")
-    parser.add_argument("--vendor", type=Path, default=DEFAULT_VENDOR, help="vendored crates 目录")
-    parser.add_argument("--gcc", type=Path, default=DEFAULT_GCC, help="MinGW-w64 gcc.exe 路径")
-    parser.add_argument("--proxy", default=DEFAULT_PROXY, help="拉取上游源码的 HTTP 代理")
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default=None,
+        help="输出产物目录（也可通过环境变量 STRONGHOLD_RUNNERS_OUT 指定）",
+    )
+    parser.add_argument(
+        "--work",
+        type=Path,
+        default=None,
+        help="纯 ASCII 构建工作目录（也可通过环境变量 STRONGHOLD_RUNNERS_WORK 指定）",
+    )
+    parser.add_argument(
+        "--toolchain",
+        type=Path,
+        default=None,
+        help="便携 Rust 工具链目录（也可通过环境变量 STRONGHOLD_RUST_TOOLCHAIN 指定）",
+    )
+    parser.add_argument(
+        "--vendor",
+        type=Path,
+        default=None,
+        help="vendored crates 目录（也可通过环境变量 STRONGHOLD_RUST_VENDOR 指定）",
+    )
+    parser.add_argument(
+        "--gcc",
+        type=Path,
+        default=None,
+        help="MinGW-w64 gcc.exe 路径（也可通过环境变量 STRONGHOLD_GCC_BIN 或 PATH 查找）",
+    )
+    parser.add_argument(
+        "--upstream-alphaark-dir",
+        type=Path,
+        default=None,
+        help="本地 alpha-ark-cond 源码目录（也可通过环境变量 STRONGHOLD_UPSTREAM_ALPHAARK_DIR 指定）",
+    )
+    parser.add_argument(
+        "--upstream-siracusa-dir",
+        type=Path,
+        default=None,
+        help="本地 siracusa-ai 源码目录（也可通过环境变量 STRONGHOLD_UPSTREAM_SIRACUSA_DIR 指定）",
+    )
+    parser.add_argument(
+        "--proxy",
+        default=os.environ.get("STRONGHOLD_BUILD_PROXY", ""),
+        help="拉取上游源码的可选 HTTP 代理（也可通过 STRONGHOLD_BUILD_PROXY 指定）",
+    )
     parser.add_argument("--only", choices=("cond", "siracusa"), help="仅构建指定运行器")
     args = parser.parse_args()
 
-    work = args.work.resolve()
-    out = args.out.resolve()
+    out = _require_path(args.out, "STRONGHOLD_RUNNERS_OUT", "输出产物目录 --out")
+    work = _require_path(args.work, "STRONGHOLD_RUNNERS_WORK", "构建工作目录 --work")
+    toolchain = _require_path(args.toolchain, "STRONGHOLD_RUST_TOOLCHAIN", "Rust 工具链目录 --toolchain")
+    vendor = _require_path(args.vendor, "STRONGHOLD_RUST_VENDOR", "vendored crates 目录 --vendor")
     if not str(work).isascii():
         raise ValueError(f"构建工作目录必须是纯 ASCII 路径：{work}")
     work.mkdir(parents=True, exist_ok=True)
     out.mkdir(parents=True, exist_ok=True)
 
-    gcc = args.gcc.resolve()
-    if not gcc.is_file():
+    gcc_opt = _optional_path(args.gcc, "STRONGHOLD_GCC_BIN")
+    if gcc_opt is not None and gcc_opt.is_file():
+        gcc = gcc_opt
+    else:
         found = shutil.which("gcc.exe")
         if not found:
-            raise RuntimeError("未找到 MinGW-w64 gcc.exe")
+            raise SystemExit(
+                "未找到 MinGW-w64 gcc.exe（请通过 --gcc、环境变量 STRONGHOLD_GCC_BIN 或 PATH 指定）"
+            )
         gcc = Path(found).resolve()
 
-    prepare_shared_deps(work, args.toolchain.resolve(), args.vendor.resolve())
+    prepare_shared_deps(work, toolchain, vendor)
 
     manifest_path = out / "build_manifest.json"
     if manifest_path.is_file() and args.only:
@@ -658,6 +734,10 @@ def main() -> None:
     else:
         manifest = {"api": 1, "runners": {}, "artifacts": {}}
 
+    upstream_overrides = {
+        "cond": _optional_path(args.upstream_alphaark_dir, "STRONGHOLD_UPSTREAM_ALPHAARK_DIR"),
+        "siracusa": _optional_path(args.upstream_siracusa_dir, "STRONGHOLD_UPSTREAM_SIRACUSA_DIR"),
+    }
     targets = [args.only] if args.only else ["cond", "siracusa"]
     src_root = work / "src"
     src_root.mkdir(parents=True, exist_ok=True)
@@ -665,12 +745,12 @@ def main() -> None:
     for key in targets:
         cfg = UPSTREAMS[key]
         print(f"[{key}] 核验上游源码 {cfg['commit'][:12]} ...")
-        upstream = ensure_upstream(key, src_root, args.proxy)
+        upstream = ensure_upstream(key, src_root, args.proxy, local_dir=upstream_overrides[key])
         print(f"[{key}] 准备离线源码与 Windows CPU 补丁 ...")
         build_dir = prepare_cond(upstream, work) if key == "cond" else prepare_siracusa(upstream, work)
         print(f"[{key}] 开始 release 编译 (LTO=fat, codegen-units=1, debug=1) ...")
         exe = build_binary(work, build_dir, gcc)
-        verify_binary_sanitized(exe, work, (args.toolchain.resolve(), args.vendor.resolve(), gcc))
+        verify_binary_sanitized(exe, work, (toolchain, vendor, gcc))
         exe_sha = sha256_file(exe)
         exe_bytes = exe.stat().st_size
 
