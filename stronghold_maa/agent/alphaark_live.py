@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import time
+from copy import copy
 from dataclasses import dataclass
 from typing import Any
 
@@ -107,6 +108,9 @@ class AlphaArkTurn:
         self._unverified = {}
         self._unsupported_bench_patches = {}
         self._review_round = None
+        self._strategy_skill_round: Any = None
+        self._strategy_skill_attempts: int = 0
+        self._strategy_skill_spent_round: Any = None
         self.local_review = True
 
     def result(self):
@@ -848,6 +852,42 @@ class AlphaArkTurn:
         self._unverified.clear()
         self._unsupported_bench_patches.clear()
 
+    def _sync_strategy_skill_round(self, round_token: Any) -> None:
+        if self._strategy_skill_round != round_token:
+            self._strategy_skill_round = round_token
+            self._strategy_skill_attempts = 0
+            if self._strategy_skill_spent_round != round_token:
+                self._strategy_skill_spent_round = None
+
+    def _is_band_gain_active(self) -> bool:
+        o, brain = self.owner, self.brain
+        if str(getattr(getattr(brain, "env", None), "strategy_id", "") or "") == "band_gain":
+            return True
+        if str(getattr(o, "match_strategy_id", "") or "") == "band_gain":
+            return True
+        bridge = getattr(o, "_packet_bridge", None)
+        bstate = getattr(bridge, "state", None)
+        if bstate is not None:
+            if str(getattr(bstate, "strategy_id", "") or "") == "band_gain":
+                return True
+            if str(getattr(bstate, "strategy_command_strategy_id", "") or "") == "band_gain":
+                return True
+            if str(getattr(bstate, "strategy_command_id", "") or "") == "aceffect_band_97":
+                return True
+        return False
+
+    def _packet_has_command_for_round(self, st) -> bool:
+        o = self.owner
+        bridge = getattr(o, "_packet_bridge", None)
+        if bridge is None or getattr(o, "info_source", "vision") == "vision":
+            return False
+        bstate = getattr(bridge, "state", None)
+        if bstate is None:
+            return False
+        limit = getattr(bstate, "strategy_command_limit", None)
+        cmd_round = getattr(bstate, "strategy_command_round", None)
+        return bool(limit is not None and limit > 0 and cmd_round == getattr(st, "round_num", None))
+
     @staticmethod
     def _identity_signature(piece):
         return piece.get("name"), bool(piece.get("elite"))
@@ -1177,7 +1217,30 @@ class AlphaArkTurn:
             if visible != set(range(10)):
                 raise AlphaArkError("免费晋升满员与整备区识别不一致，重新核对")
             o._last_detected_bench_occ = sorted(visible)
-        seat = brain.observe(o, st, locked, map_id=map_id)
+        round_token = o._state_round_token(st)
+        self._sync_strategy_skill_round(round_token)
+        seat_round = 15 if st.is_question_round else st.round_num
+        skill_blocked = (
+            self._strategy_skill_spent_round == round_token
+            or self._strategy_skill_attempts >= 2
+        )
+        st_for_observe = st
+        if (
+            not preview
+            and not skill_blocked
+            and getattr(st, "strategy_skill_ready", None) is None
+            and self._is_band_gain_active()
+            and img is not None
+            and not self._packet_has_command_for_round(st)
+            and hasattr(o.vision, "detect_active_strategy_ready")
+        ):
+            detected = o.vision.detect_active_strategy_ready(img, ui_scale=self.k)
+            if detected is True:
+                st_for_observe = copy(st)
+                st_for_observe.strategy_skill_ready = True
+        if skill_blocked and seat_round is not None:
+            brain._strategy_skill_blocked_round = seat_round
+        seat = brain.observe(o, st_for_observe, locked, map_id=map_id)
         if not preview and self._resolve_unread(seat, img=img):
             return Step()
         if not preview and not st.in_promo_pick and "money" in locked:
@@ -1225,6 +1288,8 @@ class AlphaArkTurn:
         held_round = getattr(o, "_alpha_skip_refresh_round", None)
         skip_refresh = held_round is not None and o._state_round_token(st) in (None, held_round)
         decision_blocked = set(blocked) | {ACT_REFRESH} if skip_refresh else blocked
+        if skill_blocked or getattr(st_for_observe, "strategy_skill_ready", None) is not True:
+            decision_blocked = set(decision_blocked) | {"strategy_skill"}
         if self._unverified:
             for uid, sig in list(self._unverified.items()):
                 if uid not in seat.pieces or self._identity_signature(seat.pieces[uid]) != sig:
@@ -1334,6 +1399,12 @@ class AlphaArkTurn:
             step.recruited = eq_res
         elif choice.kind == "link":
             brain.record("link", uid=choice.raw["source"], dest=choice.raw["target"])
+        elif choice.kind == "strategy_skill":
+            ok = self._use_strategy_skill(seat.identity(choice.raw["target_uid"]), st)
+            self._verified_details.clear()
+            self._reviewed_slots.clear()
+            if not ok:
+                return Step()
         else:
             raise AlphaArkError(f"未识别的操作 {choice.kind}")
         if choice.kind in ("equip", "field", "sell", "bench"):
@@ -1749,6 +1820,121 @@ class AlphaArkTurn:
         o = self.owner
         o._alpha_uncertain_items.add((o._state_round_token(self.st), slot, name))
         raise AlphaArkError(f"未能确认「{name}」是否消耗，不转移目标或重复使用")
+
+    def _read_strategy_skill_receipt(self, before_st, before_bstate_snap) -> bool:
+        """核验御守之力是否已确认生效；仅确信生效时返回 True，不确定一律返回 False。"""
+        o = self.owner
+        packet_mode = getattr(o, "info_source", "vision") != "vision"
+        bridge = getattr(o, "_packet_bridge", None)
+        if packet_mode and bridge is not None:
+            bstate = getattr(bridge, "state", None)
+            if bstate is not None:
+                if getattr(bstate, "strategy_skill_ready", None) is False:
+                    return True
+                used = getattr(bstate, "strategy_command_used", None)
+                left = getattr(bstate, "strategy_command_left", None)
+                if used is not None and left is not None and used > 0 and left == 0:
+                    return True
+                if before_bstate_snap is not None:
+                    b_money, b_bench, b_bag, b_left = before_bstate_snap
+                    if b_money is not None and getattr(bstate, "money", None) is not None and bstate.money != b_money:
+                        return True
+                    if dict(getattr(bstate, "bench_units", {}) or {}) != b_bench:
+                        return True
+                    if dict(getattr(bstate, "equip_bag", {}) or {}) != b_bag:
+                        return True
+                    if b_left is not None and left is not None and left < b_left:
+                        return True
+            if hasattr(o, "read_live_state") and self.controller is not None:
+                try:
+                    img_after = self.controller.post_screencap().wait().get()
+                except Exception:
+                    img_after = None
+                if img_after is not None and getattr(img_after, "size", 0):
+                    try:
+                        after_st = o.read_live_state(
+                            self.context, img_after, read_shop=True, controls_only=True, k=self.k
+                        )
+                    except Exception:
+                        after_st = None
+                    if after_st is not None:
+                        if getattr(after_st, "strategy_skill_ready", None) is False:
+                            return True
+                        if (
+                            before_st.money is not None
+                            and after_st.money is not None
+                            and after_st.money != before_st.money
+                        ):
+                            return True
+            return False
+        img2 = None
+        if callable(getattr(o, "capture", None)):
+            self.check()
+            try:
+                img2 = o.capture()
+            except Exception:
+                img2 = None
+        if img2 is None:
+            try:
+                img2 = self.frame()
+            except Exception:
+                img2 = None
+        if img2 is None or not getattr(img2, "size", 0):
+            return False
+        if hasattr(o.vision, "detect_active_strategy_ready"):
+            return o.vision.detect_active_strategy_ready(img2, ui_scale=self.k) is False
+        return False
+
+    def _use_strategy_skill(self, tgt: dict, st) -> bool:
+        """执行御守之力定向拖拽，带回执校验及单回合最多 2 次重试冷却降级。"""
+        o = self.owner
+        round_token = o._state_round_token(st)
+        seat_round = 15 if st.is_question_round else st.round_num
+        self._sync_strategy_skill_round(round_token)
+        self.check()
+        packet_mode = getattr(o, "info_source", "vision") != "vision"
+        bridge = getattr(o, "_packet_bridge", None)
+        bstate = getattr(bridge, "state", None) if (packet_mode and bridge is not None) else None
+        before_bstate_snap = (
+            (
+                getattr(bstate, "money", None),
+                dict(getattr(bstate, "bench_units", {}) or {}),
+                dict(getattr(bstate, "equip_bag", {}) or {}),
+                getattr(bstate, "strategy_command_left", None),
+            )
+            if bstate is not None
+            else None
+        )
+        if "cell" in tgt:
+            col, row = int(tgt["cell"][0]), int(tgt["cell"][1])
+            self.actor.drag_active_strategy_to_board_cell(
+                col, row, shop_expanded=bool(st.shop_expanded), label="御守之力"
+            )
+        elif "slot" in tgt:
+            self.actor.drag_active_strategy_to_bench_slot(
+                int(tgt["slot"]), shop_expanded=bool(st.shop_expanded), label="御守之力"
+            )
+        else:
+            raise AlphaArkError("主动技目标位置无效")
+        confirmed = self._read_strategy_skill_receipt(st, before_bstate_snap)
+        if not confirmed and packet_mode and hasattr(self.actor, "_sleep"):
+            self.actor._sleep(180)
+            confirmed = self._read_strategy_skill_receipt(st, before_bstate_snap)
+        if confirmed:
+            self._strategy_skill_spent_round = round_token
+            if seat_round is not None:
+                self.brain._strategy_skill_blocked_round = seat_round
+            _safe_print(f"  [御守之力] 已确认对「{tgt['name']}」生效，本回合转入冷却")
+            return True
+        self._strategy_skill_attempts += 1
+        if self._strategy_skill_attempts >= 2:
+            self._strategy_skill_spent_round = round_token
+            if seat_round is not None:
+                self.brain._strategy_skill_blocked_round = seat_round
+            _safe_print("  [御守之力] 御守之力连续 2 次未确认生效，本回合转入冷却并回退常规决策")
+        else:
+            _safe_print(f"  [御守之力] 第 {self._strategy_skill_attempts}/2 次未确认生效，待下次决策复核")
+        return False
 
     def _equip(self, eq, tgt):
         o, slot, name = self.owner, eq["slot"], eq["name"]

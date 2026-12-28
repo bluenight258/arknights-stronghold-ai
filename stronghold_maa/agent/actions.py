@@ -882,6 +882,53 @@ class NativeMaaActions:
             self._sleep(420)
         return pt
 
+    @_board_drag
+    def drag_active_strategy_to_board_cell(
+        self,
+        to_col: int,
+        to_row: int,
+        *,
+        shop_expanded: bool,
+        label: str = "御守之力",
+    ) -> None:
+        """将右上角主动策略技能图标拖放至指定棋盘格（自动收起商店防遮挡并使用收起态镜头坐标）。"""
+        self.ensure_shop_closed(shop_expanded)
+        origin = self.geo.active_strategy_btn(self.w, self.h, self.k)
+        dst = self.geo.board_cell_point(to_col, to_row, self.w, self.h, shop_expanded=False)
+        self.drag_with_hold(
+            origin,
+            dst,
+            hold_start_ms=110,
+            move_ms=340,
+            hold_end_ms=110,
+            steps=12,
+            label=f"{label}->({to_col},{to_row})",
+        )
+        self._sleep(260)
+
+    @_board_drag
+    def drag_active_strategy_to_bench_slot(
+        self,
+        slot_idx: int,
+        *,
+        shop_expanded: bool,
+        label: str = "御守之力",
+    ) -> None:
+        """将右上角主动策略技能图标拖放至指定整备区槽位（自动收起商店防遮挡并使用收起态镜头坐标）。"""
+        self.ensure_shop_closed(shop_expanded)
+        origin = self.geo.active_strategy_btn(self.w, self.h, self.k)
+        dst = self.geo.bench_slot_point(slot_idx, self.w, self.h, shop_expanded=False, k=self.k)
+        self.drag_with_hold(
+            origin,
+            dst,
+            hold_start_ms=110,
+            move_ms=340,
+            hold_end_ms=110,
+            steps=12,
+            label=f"{label}->整备#{slot_idx}",
+        )
+        self._sleep(260)
+
     def dismiss_detail(self) -> None:
         self.click(self.geo.blank_dismiss_point(self.w, self.h), "点击空白关闭详情")
         self._sleep(200)

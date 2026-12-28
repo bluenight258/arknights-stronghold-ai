@@ -922,6 +922,8 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         self.last_seat: Seat | None = None
         self.advice_limits = None
         self.last_layout: dict = {}
+        if getattr(self, "_strategy_skill_blocked_round", None) != rnd:
+            self._strategy_skill_blocked_round = None
 
     def reset_for_new_match(self):
         super().reset_for_new_match()
@@ -1947,6 +1949,13 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         )
         self._read_roster(seat, owner, locked)
         self._read_shop(seat, st)
+        skill_blocked = (
+            getattr(self, "_strategy_skill_blocked_round", None) == rnd
+            or getattr(owner, "_strategy_skill_blocked_round", None) == rnd
+        )
+        q["strategy_skill_ready"] = bool(
+            not skill_blocked and getattr(st, "strategy_skill_ready", None) is True
+        )
         q.update(froze=self.froze, fielded=sorted(self.fielded), benched=sorted(self.benched),
                  linked=sorted(self.links), links=[list(v) for v in sorted(self.links.items())])
         self.last_seat = seat
@@ -3076,6 +3085,26 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             if self.links.get(row["source"]) == row["target"]:
                 return "该摆位关联已建立"
             return Choice(kind, f"摆位关联「{src['name']}」→「{dst['name']}」", row)
+        if kind == "strategy_skill":
+            if "strategy_skill" in blocked or not q.get("strategy_skill_ready"):
+                return "本回合御守之力未就绪或已冷却"
+            target_uid = row.get("target_uid")
+            if not isinstance(target_uid, int) or isinstance(target_uid, bool):
+                return "主动技目标编号无效"
+            if ("unverified", target_uid) in blocked or ("strategy_skill", target_uid) in blocked:
+                return "主动技目标未核实或已屏蔽"
+            tgt = seat.identity(target_uid)
+            if "cell" in tgt:
+                if "board" in locked:
+                    return "棋盘已锁定"
+                loc = f"场上 {tuple(tgt['cell'])}"
+            elif "slot" in tgt:
+                if "bench" in locked:
+                    return "整备区已锁定"
+                loc = f"整备 #{tgt['slot']}"
+            else:
+                return "主动技目标位置无效"
+            return Choice(kind, f"对「{tgt['name']}」释放御守之力({loc})", row, slot=tgt.get("slot"))
         if kind == "end":
             return Choice(kind, "结束采购，规划站位", row)
         return f"当前客户端无法执行 {kind}"

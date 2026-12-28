@@ -240,6 +240,7 @@ class LiveScreenState:
     stand_in_map: dict[str, str] | None = None
     stand_in_variants: dict[str, tuple[str, ...]] | None = None
     free_equipment_slots: frozenset[int] = frozenset()  # 促销券可选槽位，独立于被确认按钮遮住的卡名
+    strategy_skill_ready: bool | None = None  # 主动策略技（如铃兰「御守之力」）就绪态：None 表示未确认/模糊
 
 
 LiveRestState = LiveScreenState
@@ -2997,6 +2998,43 @@ class StrongholdVision:
                 if max_run > min_width:
                     return True
         return False
+
+    def detect_active_strategy_ready(self, image: np.ndarray, *, ui_scale: float = 1.0) -> bool | None:
+        """
+        检测休整期右上角主动策略圆形图标是否高亮可拖拽就绪（保守原则：不确定/越界/极暗一律返回 None）：
+          - 以 active_strategy_btn(w, h, ui_scale) 为圆心、半径 max(8, round(36 * base_scale)) 采样圆内像素转 HSV；
+          - mean_v < 25 返回 None；mean_s >= 58 且 mean_v >= 95 返回 True；
+          - mean_s <= 32 且 35 <= mean_v <= 145 返回 False；其余过渡或遮挡态返回 None。
+        """
+        img = _normalize_bgr_uint8(image)
+        if img is None:
+            return None
+        h, w = img.shape[:2]
+        if w < 16 or h < 16:
+            return None
+        _, _, vw, vh = self.geo.resolve_viewport(w, h)
+        base_scale = self.geo.base_scale(vw, vh)
+        radius = max(8, int(round(36.0 * base_scale)))
+        pt = self.geo.active_strategy_btn(w, h, ui_scale)
+        x0, y0 = pt.x - radius, pt.y - radius
+        x1, y1 = pt.x + radius + 1, pt.y + radius + 1
+        if x0 < 0 or y0 < 0 or x1 > w or y1 > h:
+            return None
+        patch = img[y0:y1, x0:x1]
+        yy, xx = np.ogrid[: patch.shape[0], : patch.shape[1]]
+        mask = (yy - (pt.y - y0)) ** 2 + (xx - (pt.x - x0)) ** 2 <= radius ** 2
+        if not np.any(mask):
+            return None
+        hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+        mean_s = float(hsv[:, :, 1][mask].mean())
+        mean_v = float(hsv[:, :, 2][mask].mean())
+        if mean_v < 25.0:
+            return None
+        if mean_s >= 58.0 and mean_v >= 95.0:
+            return True
+        if mean_s <= 32.0 and 35.0 <= mean_v <= 145.0:
+            return False
+        return None
 
     def find_facing_cancel_button_fast(self, image: np.ndarray) -> tuple[int, int] | None:
         """
