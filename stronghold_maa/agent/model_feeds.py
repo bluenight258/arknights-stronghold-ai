@@ -10,14 +10,29 @@ import re
 import tempfile
 import threading
 import time
+from urllib.parse import urlsplit
 
 from . import model_catalog as catalog
 from .model_catalog import ModelError, require
 
 COMMUNITY_URL = f"https://raw.githubusercontent.com/{catalog.REPOSITORY}/main/community/weights_manifest.json"
+RUNNERS_URL = f"https://raw.githubusercontent.com/{catalog.REPOSITORY}/main/community/runners_manifest.json"
+COMMUNITY_DOWNLOAD_HOSTS = frozenset({
+    "github.com",
+    "raw.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+    "objects.githubusercontent.com",
+    "www.modelscope.cn",
+})
 INTERVAL = 30 * 60
 RETRY = 5 * 60
 _SOURCES = ("official", "community")
+_SHA256_RE = re.compile(r"[0-9a-fA-F]{64}")
+_MD5_RE = re.compile(r"[0-9a-fA-F]{32}")
+_ALLOWED_OVERLAY_FIELDS = frozenset({
+    "auto_download", "installable", "status", "status_label", "installed",
+    "reusable_bytes", "download_bytes", "selectable_profile_id", "play_mode", "matches",
+})
 
 
 def apply_catalog(library, db, raw: bytes, *, offline: bool):
@@ -48,11 +63,93 @@ def _signature(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def parse_community(raw: bytes):
-    """Community data is descriptive only. Never forward upstream file URLs, commands or local paths."""
+def _hex_hash(value, length=64):
+    """校验固定长度十六进制摘要并转为小写。"""
+    require(isinstance(value, str) and bool(re.fullmatch(rf"[0-9a-fA-F]{{{length}}}", value)))
+    return value.lower()
+
+
+def _allowed_download_url(url: str) -> bool:
+    """仅放行白名单 HTTPS 域名且不带嵌入式凭据的下载地址。"""
+    if not url:
+        return False
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").lower()
+    return (parsed.scheme == "https" and host in COMMUNITY_DOWNLOAD_HOSTS
+            and not parsed.username and not parsed.password)
+
+
+def _is_sanitized_value(value) -> bool:
+    """防止脱敏快照中混入 file:// 或本机路径。"""
+    if not isinstance(value, str):
+        return True
+    low = value.lower()
+    return "file://" not in low and ":\\" not in value and not value.startswith(("/", "\\\\"))
+
+
+def _community_play_mode(pack_id: str, mode: str) -> str:
+    """根据包标识与接入模式推导默认适用玩法。"""
+    if pack_id in ("jayzili_siracusa_v23", "jayzili_victoria_v1"):
+        return "solo"
+    if pack_id in ("archettto_alphaark_v032", "jiyideshenke_alphaark_cond_v031"):
+        return "both"
+    if mode == "onnx_maa_classify":
+        return "aux"
+    return "aux"
+
+
+def _default_community_status(pack_id: str, meta: dict, matches: str) -> dict:
+    """计算社区条目在无额外状态叠加时的默认脱敏状态。"""
+    auto_download = bool(meta["auto_download"])
+    installable = bool(meta["installable"])
+    size = int(meta["size"])
+    play_mode = _community_play_mode(pack_id, meta["mode"])
+    if matches and auto_download:
+        return dict(
+            auto_download=auto_download,
+            installable=installable,
+            status="ready_selectable",
+            status_label="已安装 · 可选用",
+            installed=True,
+            reusable_bytes=size,
+            download_bytes=0,
+            selectable_profile_id=matches,
+            play_mode=play_mode,
+        )
+    if not auto_download:
+        return dict(
+            auto_download=False,
+            installable=False,
+            status="unlicensed_blocked",
+            status_label="未声明许可 · 禁止安装",
+            installed=False,
+            reusable_bytes=0,
+            download_bytes=0,
+            selectable_profile_id="",
+            play_mode=play_mode,
+        )
+    return dict(
+        auto_download=True,
+        installable=installable,
+        status="not_installed",
+        status_label="未安装 · 可在线获取" if installable else "未安装 · 暂不支持在线获取",
+        installed=False,
+        reusable_bytes=0,
+        download_bytes=size if installable else 0,
+        selectable_profile_id="",
+        play_mode=play_mode,
+    )
+
+
+def _parse_community_raw(raw: bytes, *, installable_mode: bool):
+    """共享社区清单基础校验，按需返回脱敏摘要结构或服务端可安装结构。"""
     try:
         require(len(raw) <= catalog.MAX_CATALOG)
         obj = json.loads(raw)
+        require(isinstance(obj, dict))
         require(type(obj["schema"]) is int and obj["schema"] == 1)
         items = obj["packs"]
         require(isinstance(items, list) and type(obj["pack_count"]) is int
@@ -61,38 +158,189 @@ def parse_community(raw: bytes):
         require(stamp.tzinfo is not None)
         result = {}
         for item in items:
+            require(isinstance(item, dict))
             key = item["pack_id"]
-            require(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,119}", key) and key not in result)
+            require(isinstance(key, str)
+                    and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,119}", key)
+                    and key not in result)
             repo = item["source_repo"]
-            require(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9-]{0,38}/[a-zA-Z0-9_.-]{1,100}", repo)
+            require(isinstance(repo, str)
+                    and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9-]{0,38}/[a-zA-Z0-9_.-]{1,100}", repo)
                     and repo.split("/")[1] not in (".", ".."))
             mode = _text(item["integration_mode"], 80)
             tag = _text(item["release_tag"], 128)
             files = item["files"]
             require(isinstance(files, list) and 0 < len(files) <= 256)
             fingerprints = []
+            parsed_files = []
             for part in files:
+                require(isinstance(part, dict))
                 sha = part.get("sha256")
                 if sha is None:
                     sha = ""
-                require(isinstance(sha, str) and (not sha or re.fullmatch("[0-9a-fA-F]{64}", sha)))
+                require(isinstance(sha, str) and (not sha or bool(_SHA256_RE.fullmatch(sha))))
+                sha_low = sha.lower()
                 size = part["size_bytes"]
                 require(type(size) is int and 0 <= size <= 2**46)
-                fingerprints.append((_text(part["local_relpath"], 512), size, sha.lower()))
+                rel = _text(part["local_relpath"], 512)
+                fingerprints.append((rel, size, sha_low))
+                if installable_mode:
+                    require(catalog._safe_path(rel))
+                    md5 = part.get("md5")
+                    if md5 is None:
+                        md5 = ""
+                    require(isinstance(md5, str) and (not md5 or bool(_MD5_RE.fullmatch(md5))))
+                    url = part.get("url")
+                    if url is None:
+                        url = ""
+                    require(isinstance(url, str) and len(url) <= 2048)
+                    url.encode("utf-8")
+                    url_clean = url.strip()
+                    parsed_files.append(dict(
+                        local_relpath=rel,
+                        size_bytes=size,
+                        sha256=sha_low,
+                        md5=md5.lower(),
+                        url=url_clean,
+                        url_allowed=_allowed_download_url(url_clean),
+                    ))
             name = _text(item["name"], 160)
             if "tiny" in key.lower() or "tiny" in name.lower():
                 continue
-            result[key] = dict(
-                id=key, name=name, repo=repo, mode=mode, version=tag,
-                license=_text(item.get("weights_license") or "许可未注明", 240),
-                notes=_text(item.get("runtime_notes") or mode, 1200),
-                size=sum(p[1] for p in fingerprints),
-                sha=[p[2] for p in fingerprints],
-                signature=_signature([repo, mode, tag, sorted(fingerprints)]),
-            )
+            license_text = _text(item.get("weights_license") or "许可未注明", 240)
+            notes_text = _text(item.get("runtime_notes") or mode, 1200)
+            if installable_mode:
+                raw_code_license = item.get("code_license")
+                code_license = ("" if raw_code_license is None or raw_code_license == ""
+                                else _text(raw_code_license, 120))
+                auto_download = (item.get("auto_download_default") is True
+                                 and code_license.strip().upper() != "NONE")
+                installable = auto_download and all(
+                    bool(f["sha256"]) and f["url_allowed"] for f in parsed_files
+                )
+                result[key] = dict(
+                    id=key, name=name, repo=repo, mode=mode, version=tag,
+                    license=license_text, code_license=code_license, notes=notes_text,
+                    size=sum(f["size_bytes"] for f in parsed_files),
+                    auto_download=auto_download, installable=installable,
+                    files=parsed_files,
+                )
+            else:
+                result[key] = dict(
+                    id=key, name=name, repo=repo, mode=mode, version=tag,
+                    license=license_text, notes=notes_text,
+                    size=sum(p[1] for p in fingerprints),
+                    sha=[p[2] for p in fingerprints],
+                    signature=_signature([repo, mode, tag, sorted(fingerprints)]),
+                )
         return stamp.astimezone(timezone.utc).isoformat(), result
     except (ValueError, TypeError, AttributeError, KeyError, OverflowError, RecursionError) as exc:
         raise ModelError("社区清单无效或不兼容，已保留原清单") from exc
+
+
+def parse_community(raw: bytes):
+    """Community data is descriptive only. Never forward upstream file URLs, commands or local paths."""
+    return _parse_community_raw(raw, installable_mode=False)
+
+
+def parse_community_installable(raw: bytes) -> tuple[str, dict[str, dict]]:
+    """供服务端安装流程解析社区权重包及白名单下载地址，禁止直接暴露给前端。"""
+    return _parse_community_raw(raw, installable_mode=True)
+
+
+def parse_runners_manifest(raw: bytes) -> tuple[str, dict[str, dict]]:
+    """解析并强校验运行器清单（schema == 1）。"""
+    try:
+        require(len(raw) <= catalog.MAX_CATALOG)
+        obj = json.loads(raw)
+        require(isinstance(obj, dict))
+        require(type(obj["schema"]) is int and obj["schema"] == 1)
+        stamp = datetime.fromisoformat(_text(obj["updated_at_utc"], 40))
+        require(stamp.tzinfo is not None)
+        runners = obj["runners"]
+        require(isinstance(runners, list) and len(runners) <= 128)
+        if "runner_count" in obj:
+            require(type(obj["runner_count"]) is int and obj["runner_count"] == len(runners))
+        result = {}
+        for item in runners:
+            require(isinstance(item, dict))
+            runner_id = item["runner_id"]
+            require(isinstance(runner_id, str)
+                    and bool(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,119}", runner_id))
+                    and runner_id not in result)
+            tag = _text(item["tag"], 128)
+            asset = _text(item["asset"], 256)
+            require(catalog._safe_path(asset))
+            sha256 = _hex_hash(item["sha256"])
+            size = item["size"]
+            require(type(size) is int and 0 < size <= catalog.MAX_MODEL)
+            runner_exe_sha256 = _hex_hash(item["runner_exe_sha256"])
+            source_asset = _text(item["source_asset"], 256)
+            require(catalog._safe_path(source_asset))
+            source_sha256 = _hex_hash(item["source_sha256"])
+            profiles = item["profiles"]
+            require(isinstance(profiles, (list, dict)) and 0 < len(profiles) <= 64)
+            if isinstance(profiles, list):
+                for entry in profiles:
+                    if isinstance(entry, str):
+                        _text(entry, 120)
+                    else:
+                        require(isinstance(entry, dict) and bool(entry))
+            result[runner_id] = dict(
+                runner_id=runner_id,
+                tag=tag,
+                asset=asset,
+                sha256=sha256,
+                size=size,
+                runner_exe_sha256=runner_exe_sha256,
+                source_asset=source_asset,
+                source_sha256=source_sha256,
+                profiles=profiles,
+            )
+        return stamp.astimezone(timezone.utc).isoformat(), result
+    except (ValueError, TypeError, AttributeError, KeyError, OverflowError, RecursionError) as exc:
+        raise ModelError("运行器清单无效或不兼容，已保留原清单") from exc
+
+
+def fetch_runners_manifest(library, *, allow_network: bool = True) -> dict[str, dict]:
+    """按需读取或刷新运行器清单缓存，单源失败不污染 official/community 状态。"""
+    if library.db.exists():
+        with library.connect() as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='model_feeds'").fetchone():
+                row = db.execute("SELECT checked, body FROM model_feeds WHERE source='runners'").fetchone()
+                if row and type(row[0]) is int and isinstance(row[1], bytes):
+                    try:
+                        _, cached = parse_runners_manifest(row[1])
+                        if not allow_network or int(time.time()) - row[0] < INTERVAL:
+                            return cached
+                    except ModelError:
+                        pass
+    if not allow_network:
+        raise ModelError("本机尚未缓存有效的运行器清单，请先联网更新")
+    with tempfile.TemporaryDirectory() as tmp:
+        p = Path(tmp) / "runners.json"
+        try:
+            catalog.download(RUNNERS_URL, p, catalog.MAX_CATALOG, lambda n: None)
+        except ModelError:
+            raise
+        except Exception as exc:
+            raise ModelError(f"运行器清单获取失败（{type(exc).__name__}），请检查网络和目录权限") from exc
+        raw = p.read_bytes()
+    stamp, runners = parse_runners_manifest(raw)
+    with library.connect() as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("CREATE TABLE IF NOT EXISTS model_feeds (source TEXT PRIMARY KEY, "
+                   "checked INTEGER, body BLOB, seen TEXT)")
+        prev = db.execute("SELECT body FROM model_feeds WHERE source='runners'").fetchone()
+        if prev and isinstance(prev[0], bytes):
+            try:
+                old_stamp, _ = parse_runners_manifest(prev[0])
+            except ModelError:
+                old_stamp = ""
+            require(stamp >= old_stamp, "运行器清单时间回退，已保留原清单")
+        db.execute("INSERT OR REPLACE INTO model_feeds VALUES(?,?,?,?)",
+                   ("runners", int(time.time()), raw, "{}"))
+    return runners
 
 
 def _cache(db):
@@ -233,6 +481,7 @@ class ModelFeeds:
                 _, raw, seen = cache["community"]
                 try:
                     stamp, packs, signatures = _community_state(raw)
+                    _, installable_packs = parse_community_installable(raw)
                 except ModelError:
                     result["errors"].setdefault("community", "缓存读取失败，请重新检查更新")
                     result["checked"].pop("community", None)
@@ -241,11 +490,23 @@ class ModelFeeds:
                 result["tokens"]["community"] = _signature(signatures)
                 installed = {k: set(v["files"].values()) for k, v in lib.active(db).items()
                              if not lib.protected(k) and lib.exists(k, v)}
+                overlay_fn = getattr(lib, "community_status_overlay", None)
+                overlay_map = overlay_fn(db, raw) if callable(overlay_fn) else None
+                if not isinstance(overlay_map, dict):
+                    overlay_map = {}
                 for key, item in packs.items():
                     hashes = set(item.pop("sha"))
-                    item["matches"] = next((k for k, known in installed.items()
-                                            if "" not in hashes and hashes <= known), "")
+                    matches = next((k for k, known in installed.items()
+                                    if "" not in hashes and hashes <= known), "")
+                    item["matches"] = matches
                     changed = seen.get(key) != item.pop("signature")
                     item["change"] = ("changed" if key in seen else "new") if changed else ""
+                    status_fields = _default_community_status(key, installable_packs[key], matches)
+                    extra = overlay_map.get(key)
+                    if isinstance(extra, dict):
+                        for field, val in extra.items():
+                            if field in _ALLOWED_OVERLAY_FIELDS and _is_sanitized_value(val):
+                                status_fields[field] = val
+                    item.update(status_fields)
                     result["community"].append(item)
         return result

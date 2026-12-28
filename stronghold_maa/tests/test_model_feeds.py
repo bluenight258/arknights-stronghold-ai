@@ -10,7 +10,10 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from agent import model_catalog as catalog
-from agent.model_feeds import COMMUNITY_URL, INTERVAL, RETRY, ModelFeeds, parse_community
+from agent.model_feeds import (
+    COMMUNITY_DOWNLOAD_HOSTS, COMMUNITY_URL, INTERVAL, RETRY, RUNNERS_URL, ModelFeeds,
+    fetch_runners_manifest, parse_community, parse_community_installable, parse_runners_manifest,
+)
 from agent.model_library import ModelLibrary
 from model_feed_fixture import community, install_demo, official
 
@@ -195,3 +198,112 @@ def test_invalid_community_data(raw):
 def test_community_respects_retirements():
     assert not parse_community(community(name="Tiny 3"))[1]
     assert not parse_community(community(pack_id="tiny_v3"))[1]
+
+
+def test_parse_community_installable_marks_non_https_and_unlicensed():
+    _, packs = parse_community_installable(community(sha="a" * 64))
+    assert packs["sample"]["installable"] is False
+    assert packs["sample"]["auto_download"] is True
+    assert packs["sample"]["files"][0]["url_allowed"] is False
+
+    https_url = "https://github.com/org/repo/releases/download/v1/weights.bin"
+    assert "github.com" in COMMUNITY_DOWNLOAD_HOSTS
+    _, upacks = parse_community_installable(community(
+        pack_id="gfarm",
+        auto_download_default=False,
+        code_license="NONE",
+        files=[dict(local_relpath="data/model.bin", size_bytes=12, sha256="a" * 64, url=https_url)],
+    ))
+    assert upacks["gfarm"]["auto_download"] is False
+    assert upacks["gfarm"]["installable"] is False
+    assert upacks["gfarm"]["files"][0]["url_allowed"] is True
+
+    _, no_hash = parse_community_installable(community(
+        pack_id="nohash",
+        auto_download_default=True,
+        code_license="MIT",
+        files=[dict(local_relpath="data/model.bin", size_bytes=12, sha256="", url=https_url)],
+    ))
+    assert no_hash["nohash"]["auto_download"] is True
+    assert no_hash["nohash"]["installable"] is False
+
+
+def test_parse_runners_manifest_validates_schema_and_rejects_bad_hash():
+    valid = {
+        "schema": 1,
+        "updated_at_utc": "2026-12-28T00:00:00Z",
+        "runners": [
+            {
+                "runner_id": "community_cond",
+                "tag": "runner-v0.3.1",
+                "asset": "community_cond.zip",
+                "sha256": "a" * 64,
+                "size": 1024,
+                "runner_exe_sha256": "B" * 64,
+                "source_asset": "community_cond_src.tar.gz",
+                "source_sha256": "c" * 64,
+                "profiles": ["community_cond"],
+            }
+        ],
+    }
+    stamp, runners = parse_runners_manifest(json.dumps(valid).encode())
+    assert stamp == "2026-12-28T00:00:00+00:00"
+    assert set(runners) == {"community_cond"}
+    assert runners["community_cond"]["runner_exe_sha256"] == "b" * 64
+
+    bad_hash = json.loads(json.dumps(valid))
+    bad_hash["runners"][0]["sha256"] = "bad"
+    with pytest.raises(catalog.ModelError):
+        parse_runners_manifest(json.dumps(bad_hash).encode())
+
+    bad_asset = json.loads(json.dumps(valid))
+    bad_asset["runners"][0]["asset"] = "../x.zip"
+    with pytest.raises(catalog.ModelError):
+        parse_runners_manifest(json.dumps(bad_asset).encode())
+
+    bad_size = json.loads(json.dumps(valid))
+    bad_size["runners"][0]["size"] = 0
+    with pytest.raises(catalog.ModelError):
+        parse_runners_manifest(json.dumps(bad_size).encode())
+
+    missing_key = json.loads(json.dumps(valid))
+    del missing_key["runners"][0]["runner_exe_sha256"]
+    with pytest.raises(catalog.ModelError):
+        parse_runners_manifest(json.dumps(missing_key).encode())
+
+
+def test_snapshot_exposes_sanitized_community_status_and_runners_failure_is_nonfatal(cloud):
+    feeds, sources, _ = cloud
+    sources[COMMUNITY_URL] = community(
+        pack_id="jiyideshenke_alphaark_cond_v031",
+        auto_download_default=True,
+        code_license="GPL-3.0-or-later",
+        files=[dict(
+            local_relpath="data/model",
+            size_bytes=5,
+            sha256="a" * 64,
+            url="https://github.com/jiyideshenke/alpha-ark-cond/releases/download/econ-v0.3.1-cond/cur",
+        )],
+    )
+    assert feeds.request(automatic=True)
+    view = completed(feeds)
+    assert not view["errors"]
+    entry = view["community"][0]
+    assert entry["status"] == "not_installed"
+    assert entry["installable"] is True
+    assert entry["auto_download"] is True
+    assert entry["download_bytes"] == 5
+    assert entry["reusable_bytes"] == 0
+    assert entry["installed"] is False
+    assert entry["play_mode"] in ("both", "solo", "coop", "aux")
+    assert "url" not in entry
+    assert "files" not in entry
+    assert "file://" not in json.dumps(view)
+
+    sources[RUNNERS_URL] = OSError("runners unavailable")
+    with pytest.raises(catalog.ModelError):
+        fetch_runners_manifest(feeds.library)
+    after = feeds.snapshot()
+    assert not after["errors"]
+    assert after["community"] == view["community"]
+    assert after["checked"] == view["checked"]
