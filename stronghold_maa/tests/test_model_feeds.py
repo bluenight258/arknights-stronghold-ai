@@ -12,7 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from agent import model_catalog as catalog
 from agent.model_feeds import (
     COMMUNITY_DOWNLOAD_HOSTS, COMMUNITY_URL, INTERVAL, RETRY, RUNNERS_URL, ModelFeeds,
-    fetch_runners_manifest, parse_community, parse_community_installable, parse_runners_manifest,
+    _allowed_download_url, fetch_runners_manifest, parse_community, parse_community_installable,
+    parse_runners_manifest,
 )
 from agent.model_library import ModelLibrary
 from model_feed_fixture import community, install_demo, official
@@ -307,3 +308,246 @@ def test_snapshot_exposes_sanitized_community_status_and_runners_failure_is_nonf
     assert not after["errors"]
     assert after["community"] == view["community"]
     assert after["checked"] == view["checked"]
+
+
+@pytest.mark.parametrize("url,expected", [
+    ("https://github.com/org/repo/releases/download/v1/a.bin", True),
+    ("https://github.com:443/org/repo/a.bin", True),
+    ("https://www.modelscope.cn/models/a/b/resolve/master/a.onnx", True),
+    ("https://github.com:8443/org/repo/a.bin", False),
+    ("http://github.com/org/repo/a.bin", False),
+    ("https://@github.com/org/repo/a.bin", False),
+    ("https://user:pass@github.com/org/repo/a.bin", False),
+    ("https://github.com/org/repo/a\n.bin", False),
+    ("https://github.com/org/repo/a\t.bin", False),
+    ("https://raw.githubusercontent.com.evil.com/a.bin", False),
+    ("file:///private/a.bin", False),
+])
+def test_allowed_download_url_boundaries(url, expected):
+    assert _allowed_download_url(url) is expected
+
+
+def test_parse_community_installable_rejects_traversal_case_collision_and_bad_md5():
+    https_url = "https://github.com/org/repo/releases/download/v1/w.bin"
+    raw = json.dumps({
+        "schema": 1,
+        "updated_at_utc": "2026-12-28T00:00:00Z",
+        "pack_count": 5,
+        "packs": [
+            {
+                "pack_id": "traversal",
+                "name": "Traversal",
+                "source_repo": "author/project",
+                "release_tag": "v1",
+                "integration_mode": "onnx_maa_classify",
+                "auto_download_default": True,
+                "code_license": "MIT",
+                "files": [{"local_relpath": "../evil.bin", "size_bytes": 5, "sha256": "a" * 64, "url": https_url}],
+            },
+            {
+                "pack_id": "collision",
+                "name": "Collision",
+                "source_repo": "author/project",
+                "release_tag": "v1",
+                "integration_mode": "onnx_maa_classify",
+                "auto_download_default": True,
+                "code_license": "MIT",
+                "files": [
+                    {"local_relpath": "data/Model.bin", "size_bytes": 5, "sha256": "a" * 64, "url": https_url},
+                    {"local_relpath": "data/model.bin", "size_bytes": 5, "sha256": "b" * 64, "url": https_url},
+                ],
+            },
+            {
+                "pack_id": "bad_md5",
+                "name": "Bad MD5",
+                "source_repo": "author/project",
+                "release_tag": "v1",
+                "integration_mode": "onnx_maa_classify",
+                "auto_download_default": True,
+                "code_license": "MIT",
+                "files": [{"local_relpath": "data/ok.bin", "size_bytes": 5, "sha256": "a" * 64,
+                           "md5": "not-md5", "url": https_url}],
+            },
+            {
+                "pack_id": "blank_license",
+                "name": "Blank License",
+                "source_repo": "author/project",
+                "release_tag": "v1",
+                "integration_mode": "onnx_maa_classify",
+                "auto_download_default": True,
+                "code_license": "   ",
+                "files": [{"local_relpath": "data/ok.bin", "size_bytes": 5, "sha256": "a" * 64, "url": https_url}],
+            },
+            {
+                "pack_id": "tiny_bad",
+                "name": "Tiny Retired",
+                "source_repo": "author/project",
+                "release_tag": "v1",
+                "integration_mode": "onnx_maa_classify",
+                "auto_download_default": True,
+                "code_license": "   ",
+                "files": [{"local_relpath": "data/中文 空格.bin", "size_bytes": 5, "sha256": "a" * 64,
+                           "md5": "bad", "url": "x" * 3000}],
+            },
+        ],
+    }).encode()
+    _, packs = parse_community_installable(raw)
+    assert "tiny_bad" not in packs
+    for key in ("traversal", "collision", "bad_md5", "blank_license"):
+        assert packs[key]["installable"] is False
+        assert packs[key]["files"] == []
+
+
+def test_snapshot_states_degradation_and_overlay_sanitization(cloud, monkeypatch):
+    feeds, sources, _ = cloud
+    lib = feeds.library
+    install_demo(lib)
+    demo_sha = hashlib.sha256(b"demo1").hexdigest()
+    https_url = "https://github.com/org/repo/releases/download/v1/w.bin"
+    sources[COMMUNITY_URL] = json.dumps({
+        "schema": 1,
+        "updated_at_utc": "2026-12-28T00:00:00Z",
+        "pack_count": 4,
+        "packs": [
+            {
+                "pack_id": "ready_pack",
+                "name": "Ready",
+                "source_repo": "author/project",
+                "release_tag": "v1",
+                "integration_mode": "onnx_maa_classify",
+                "auto_download_default": True,
+                "code_license": "MIT",
+                "files": [{"local_relpath": "data/model", "size_bytes": 5, "sha256": demo_sha, "url": https_url}],
+            },
+            {
+                "pack_id": "unlicensed_pack",
+                "name": "Unlicensed",
+                "source_repo": "author/project",
+                "release_tag": "v1",
+                "integration_mode": "onnx_maa_classify",
+                "auto_download_default": False,
+                "code_license": "NONE",
+                "files": [{"local_relpath": "data/model", "size_bytes": 5, "sha256": "b" * 64, "url": https_url}],
+            },
+            {
+                "pack_id": "nonstandard_rel",
+                "name": "NonStandard",
+                "source_repo": "author/project",
+                "release_tag": "v1",
+                "integration_mode": "onnx_maa_classify",
+                "auto_download_default": True,
+                "code_license": "MIT",
+                "files": [{"local_relpath": "data/中文 路径.onnx", "size_bytes": 9, "sha256": "c" * 64, "url": https_url}],
+            },
+            {
+                "pack_id": "tiny_legacy",
+                "name": "Tiny Legacy",
+                "source_repo": "author/project",
+                "release_tag": "v1",
+                "integration_mode": "onnx_maa_classify",
+                "auto_download_default": True,
+                "files": [{"local_relpath": "data/tiny bad.onnx", "size_bytes": 5, "sha256": "d" * 64,
+                           "md5": "bad", "url": "x" * 2500}],
+            },
+        ],
+    }).encode()
+    assert feeds.request(automatic=True)
+    view = completed(feeds)
+    assert not view["errors"]
+    by_id = {entry["id"]: entry for entry in view["community"]}
+    assert set(by_id) == {"ready_pack", "unlicensed_pack", "nonstandard_rel"}
+    assert by_id["ready_pack"]["status"] == "ready_selectable"
+    assert by_id["ready_pack"]["installed"] is True
+    assert by_id["ready_pack"]["selectable_profile_id"] == "demo"
+    assert by_id["unlicensed_pack"]["status"] == "unlicensed_blocked"
+    assert by_id["unlicensed_pack"]["download_bytes"] == 0
+    assert by_id["nonstandard_rel"]["installable"] is False
+    assert by_id["nonstandard_rel"]["download_bytes"] == 0
+
+    def bad_overlay(db, raw):
+        return {
+            "ready_pack": {
+                "status": "cached_reusable",
+                "status_label": "已命中缓存 · 可选用",
+                "installed": True,
+                "reusable_bytes": 5,
+                "download_bytes": 0,
+                "selectable_profile_id": "models/demo.onnx",
+                "play_mode": "solo",
+                "url": "https://evil.com/leak",
+                "files": [{"url": "file:///secret"}],
+                "matches": "hijacked",
+            },
+            "unlicensed_pack": {
+                "status": "not_valid_status",
+                "status_label": "缓存于 /home/alice/weights",
+                "installed": "yes",
+                "reusable_bytes": True,
+                "download_bytes": -5,
+                "selectable_profile_id": "../evil",
+                "play_mode": "bad_mode",
+            },
+            "nonstandard_rel": {
+                "status_label": "C:/Users/alice/weights",
+                "selectable_profile_id": "https://evil.com/p",
+            },
+        }
+
+    monkeypatch.setattr(lib, "community_status_overlay", bad_overlay, raising=False)
+    overlaid = feeds.snapshot()
+    obby = {entry["id"]: entry for entry in overlaid["community"]}
+    assert obby["ready_pack"]["status"] == "cached_reusable"
+    assert obby["ready_pack"]["status_label"] == "已命中缓存 · 可选用"
+    assert obby["ready_pack"]["selectable_profile_id"] == "models/demo.onnx"
+    assert obby["ready_pack"]["play_mode"] == "solo"
+    assert obby["ready_pack"]["matches"] == "demo"
+    assert "url" not in obby["ready_pack"] and "files" not in obby["ready_pack"]
+    assert obby["unlicensed_pack"]["status"] == "unlicensed_blocked"
+    assert obby["unlicensed_pack"]["installed"] is False
+    assert obby["unlicensed_pack"]["reusable_bytes"] == 0
+    assert obby["unlicensed_pack"]["download_bytes"] == 0
+    assert obby["unlicensed_pack"]["play_mode"] == "aux"
+    assert "C:/Users" not in json.dumps(overlaid)
+    assert "/home/alice" not in json.dumps(overlaid)
+    assert "evil.com" not in json.dumps(overlaid)
+    assert "file://" not in json.dumps(overlaid)
+
+
+def test_fetch_runners_manifest_cache_hit_offline_error_and_rollback(cloud):
+    feeds, sources, calls = cloud
+    lib = feeds.library
+    with pytest.raises(catalog.ModelError):
+        fetch_runners_manifest(lib, allow_network=False)
+
+    def make_runners(day="12"):
+        return json.dumps({
+            "schema": 1,
+            "updated_at_utc": f"2026-12-{day}T00:00:00Z",
+            "runners": [{
+                "runner_id": "community_cond",
+                "tag": "runner-v0.3.1",
+                "asset": "community_cond.zip",
+                "sha256": "a" * 64,
+                "size": 1024,
+                "runner_exe_sha256": "b" * 64,
+                "source_asset": "community_cond_src.tar.gz",
+                "source_sha256": "c" * 64,
+                "profiles": ["community_cond"],
+            }],
+        }).encode()
+
+    sources[RUNNERS_URL] = make_runners("12")
+    got = fetch_runners_manifest(lib)
+    assert "community_cond" in got and len(calls) == 1
+
+    sources[RUNNERS_URL] = OSError("should use cache")
+    cached = fetch_runners_manifest(lib)
+    assert cached == got and len(calls) == 1
+    assert fetch_runners_manifest(lib, allow_network=False) == got
+
+    with lib.connect() as db, db:
+        db.execute("UPDATE model_feeds SET checked=? WHERE source='runners'", (0,))
+    sources[RUNNERS_URL] = make_runners("10")
+    with pytest.raises(catalog.ModelError, match="回退"):
+        fetch_runners_manifest(lib)
+    assert fetch_runners_manifest(lib, allow_network=False) == got

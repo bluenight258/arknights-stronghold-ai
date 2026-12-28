@@ -29,10 +29,25 @@ RETRY = 5 * 60
 _SOURCES = ("official", "community")
 _SHA256_RE = re.compile(r"[0-9a-fA-F]{64}")
 _MD5_RE = re.compile(r"[0-9a-fA-F]{32}")
-_ALLOWED_OVERLAY_FIELDS = frozenset({
-    "auto_download", "installable", "status", "status_label", "installed",
-    "reusable_bytes", "download_bytes", "selectable_profile_id", "play_mode", "matches",
+_ALLOWED_STATUS_VALUES = frozenset({
+    "not_installed",
+    "ready_selectable",
+    "unlicensed_blocked",
+    "cached_reusable",
+    "needs_runner",
+    "runner_missing",
+    "partial",
+    "installing",
+    "installed",
+    "incompatible",
+    "unavailable",
 })
+_ALLOWED_PLAY_MODES = frozenset({"both", "solo", "coop", "aux"})
+_UNSAFE_TEXT_RE = re.compile(
+    r"(?:https?://|file://|[a-zA-Z]:[/\\]|\\\\|^\s*/|"
+    r"(?:^|[\s'\"(\[])/(?:home|Users|tmp|var|etc|opt|mnt|root|usr|bin|lib|proc|dev|srv|run)/)",
+    re.I,
+)
 
 
 def apply_catalog(library, db, raw: bytes, *, offline: bool):
@@ -70,24 +85,64 @@ def _hex_hash(value, length=64):
 
 
 def _allowed_download_url(url: str) -> bool:
-    """仅放行白名单 HTTPS 域名且不带嵌入式凭据的下载地址。"""
-    if not url:
+    """仅放行白名单 HTTPS 域名、标准 443 端口、无凭据且无空白/控制字符的下载地址。"""
+    if not isinstance(url, str) or not url or len(url) > 2048:
+        return False
+    if any(ord(c) <= 32 or ord(c) == 127 for c in url):
         return False
     try:
         parsed = urlsplit(url)
+        port = parsed.port
     except ValueError:
         return False
     host = (parsed.hostname or "").lower()
-    return (parsed.scheme == "https" and host in COMMUNITY_DOWNLOAD_HOSTS
-            and not parsed.username and not parsed.password)
+    return (parsed.scheme == "https"
+            and "@" not in parsed.netloc
+            and not parsed.username and not parsed.password
+            and port in (None, 443)
+            and host in COMMUNITY_DOWNLOAD_HOSTS)
 
 
-def _is_sanitized_value(value) -> bool:
-    """防止脱敏快照中混入 file:// 或本机路径。"""
-    if not isinstance(value, str):
-        return True
-    low = value.lower()
-    return "file://" not in low and ":\\" not in value and not value.startswith(("/", "\\\\"))
+def _is_sanitized_text(value: str) -> bool:
+    """拒收任何 URL、Windows 盘符路径、UNC 路径、控制字符或 POSIX 绝对路径。"""
+    if not isinstance(value, str) or len(value) > 240:
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    if any(ord(c) < 32 or ord(c) == 127 for c in value):
+        return False
+    return not _UNSAFE_TEXT_RE.search(value)
+
+
+def _sanitize_overlay_entry(extra: object) -> dict:
+    """对外部状态叠加字典逐字段做强类型与脱敏白名单校验。"""
+    if not isinstance(extra, dict):
+        return {}
+    clean = {}
+    for field, val in extra.items():
+        if field in ("auto_download", "installable", "installed"):
+            if type(val) is bool:
+                clean[field] = val
+        elif field in ("reusable_bytes", "download_bytes"):
+            if type(val) is int and val >= 0:
+                clean[field] = val
+        elif field == "status":
+            if type(val) is str and val in _ALLOWED_STATUS_VALUES:
+                clean[field] = val
+        elif field == "play_mode":
+            if type(val) is str and val in _ALLOWED_PLAY_MODES:
+                clean[field] = val
+        elif field == "status_label":
+            if type(val) is str and len(val) <= 120 and _is_sanitized_text(val):
+                clean[field] = val
+        elif field == "selectable_profile_id":
+            if type(val) is str and (val == "" or (
+                len(val) <= 120 and catalog._safe_path(val) and _is_sanitized_text(val)
+            )):
+                clean[field] = val
+    return clean
 
 
 def _community_play_mode(pack_id: str, mode: str) -> str:
@@ -172,7 +227,6 @@ def _parse_community_raw(raw: bytes, *, installable_mode: bool):
             files = item["files"]
             require(isinstance(files, list) and 0 < len(files) <= 256)
             fingerprints = []
-            parsed_files = []
             for part in files:
                 require(isinstance(part, dict))
                 sha = part.get("sha256")
@@ -184,48 +238,12 @@ def _parse_community_raw(raw: bytes, *, installable_mode: bool):
                 require(type(size) is int and 0 <= size <= 2**46)
                 rel = _text(part["local_relpath"], 512)
                 fingerprints.append((rel, size, sha_low))
-                if installable_mode:
-                    require(catalog._safe_path(rel))
-                    md5 = part.get("md5")
-                    if md5 is None:
-                        md5 = ""
-                    require(isinstance(md5, str) and (not md5 or bool(_MD5_RE.fullmatch(md5))))
-                    url = part.get("url")
-                    if url is None:
-                        url = ""
-                    require(isinstance(url, str) and len(url) <= 2048)
-                    url.encode("utf-8")
-                    url_clean = url.strip()
-                    parsed_files.append(dict(
-                        local_relpath=rel,
-                        size_bytes=size,
-                        sha256=sha_low,
-                        md5=md5.lower(),
-                        url=url_clean,
-                        url_allowed=_allowed_download_url(url_clean),
-                    ))
             name = _text(item["name"], 160)
             if "tiny" in key.lower() or "tiny" in name.lower():
                 continue
             license_text = _text(item.get("weights_license") or "许可未注明", 240)
             notes_text = _text(item.get("runtime_notes") or mode, 1200)
-            if installable_mode:
-                raw_code_license = item.get("code_license")
-                code_license = ("" if raw_code_license is None or raw_code_license == ""
-                                else _text(raw_code_license, 120))
-                auto_download = (item.get("auto_download_default") is True
-                                 and code_license.strip().upper() != "NONE")
-                installable = auto_download and all(
-                    bool(f["sha256"]) and f["url_allowed"] for f in parsed_files
-                )
-                result[key] = dict(
-                    id=key, name=name, repo=repo, mode=mode, version=tag,
-                    license=license_text, code_license=code_license, notes=notes_text,
-                    size=sum(f["size_bytes"] for f in parsed_files),
-                    auto_download=auto_download, installable=installable,
-                    files=parsed_files,
-                )
-            else:
+            if not installable_mode:
                 result[key] = dict(
                     id=key, name=name, repo=repo, mode=mode, version=tag,
                     license=license_text, notes=notes_text,
@@ -233,6 +251,78 @@ def _parse_community_raw(raw: bytes, *, installable_mode: bool):
                     sha=[p[2] for p in fingerprints],
                     signature=_signature([repo, mode, tag, sorted(fingerprints)]),
                 )
+                continue
+
+            # 以下为可安装严格校验：单包不满足时仅降级该包，不拖垮整个清单。
+            pack_valid = True
+            raw_code_license = item.get("code_license")
+            if raw_code_license is None or raw_code_license == "":
+                code_license = ""
+            elif isinstance(raw_code_license, str) and len(raw_code_license) <= 120 and raw_code_license.strip():
+                try:
+                    raw_code_license.encode("utf-8")
+                    code_license = " ".join(raw_code_license.split())
+                except UnicodeEncodeError:
+                    code_license = ""
+                    pack_valid = False
+            else:
+                code_license = ""
+                pack_valid = False
+
+            auto_download = (pack_valid
+                             and item.get("auto_download_default") is True
+                             and code_license.strip().upper() != "NONE")
+
+            parsed_files = []
+            relpaths = []
+            for part, (rel, size, sha_low) in zip(files, fingerprints):
+                relpaths.append(rel)
+                if not catalog._safe_path(rel):
+                    pack_valid = False
+                md5 = part.get("md5")
+                if md5 is None:
+                    md5 = ""
+                elif not isinstance(md5, str) or (md5 and not _MD5_RE.fullmatch(md5)):
+                    md5 = ""
+                    pack_valid = False
+                else:
+                    md5 = md5.lower()
+                url = part.get("url")
+                if url is None:
+                    url = ""
+                elif not isinstance(url, str) or len(url) > 2048:
+                    url = ""
+                    pack_valid = False
+                else:
+                    try:
+                        url.encode("utf-8")
+                    except UnicodeEncodeError:
+                        url = ""
+                        pack_valid = False
+                parsed_files.append(dict(
+                    local_relpath=rel,
+                    size_bytes=size,
+                    sha256=sha_low,
+                    md5=md5,
+                    url=url,
+                    url_allowed=pack_valid and _allowed_download_url(url),
+                ))
+
+            if len(set(map(str.lower, relpaths))) != len(relpaths):
+                pack_valid = False
+
+            if not pack_valid:
+                parsed_files = []
+
+            installable = (pack_valid and auto_download and bool(parsed_files)
+                           and all(bool(f["sha256"]) and f["url_allowed"] for f in parsed_files))
+            result[key] = dict(
+                id=key, name=name, repo=repo, mode=mode, version=tag,
+                license=license_text, code_license=code_license, notes=notes_text,
+                size=sum(p[1] for p in fingerprints),
+                auto_download=auto_download, installable=installable,
+                files=parsed_files,
+            )
         return stamp.astimezone(timezone.utc).isoformat(), result
     except (ValueError, TypeError, AttributeError, KeyError, OverflowError, RecursionError) as exc:
         raise ModelError("社区清单无效或不兼容，已保留原清单") from exc
@@ -502,11 +592,7 @@ class ModelFeeds:
                     changed = seen.get(key) != item.pop("signature")
                     item["change"] = ("changed" if key in seen else "new") if changed else ""
                     status_fields = _default_community_status(key, installable_packs[key], matches)
-                    extra = overlay_map.get(key)
-                    if isinstance(extra, dict):
-                        for field, val in extra.items():
-                            if field in _ALLOWED_OVERLAY_FIELDS and _is_sanitized_value(val):
-                                status_fields[field] = val
+                    status_fields.update(_sanitize_overlay_entry(overlay_map.get(key)))
                     item.update(status_fields)
                     result["community"].append(item)
         return result
