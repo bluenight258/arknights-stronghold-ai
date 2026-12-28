@@ -221,6 +221,39 @@ def _create_dir_junction_or_copy(src: Path, dst: Path) -> None:
     shutil.copytree(src, dst, ignore=ignore)
 
 
+def link_installed_runners(root: Path) -> None:
+    """Keep existing native engines at their verified path, never link the writable store."""
+    ensure_maa_import_paths()
+    from agent.model_catalog import RUNNERS
+
+    for key in RUNNERS:
+        source = MODELS_DIR / key
+        if not (source / "manifest.json").is_file():
+            continue
+        target = root / "models" / key
+        if os.name == "nt":
+            import _winapi
+
+            _winapi.CreateJunction(str(source), str(target))
+        else:
+            target.symlink_to(source, target_is_directory=True)
+
+
+def register_test_policy(root: Path, slug: str = "e2e") -> Path:
+    """Use a real V8-compatible graph without requiring a distributed checkpoint."""
+    from tempfile import TemporaryDirectory
+
+    ensure_maa_import_paths()
+    from agent.model_library import ModelLibrary
+    from policy_fixture import policy_bytes
+
+    with TemporaryDirectory(dir=root) as tmp:
+        path = Path(tmp) / "policy.onnx"
+        path.write_bytes(policy_bytes())
+        ModelLibrary(root).import_onnx(path, slug, "1")
+    return root / "models" / f"local_{slug}.onnx"
+
+
 def create_isolated_root(
     tmp_path: Path,
     *,
@@ -245,7 +278,7 @@ def create_isolated_root(
         shutil.copytree(MAA_ROOT / "ui", root / "ui", dirs_exist_ok=True)
 
     # 拷贝根目录入口文件
-    for fname in ("web_ui.py", "run_live.py", "desktop_app.py", "interface.json", "README.md", "requirements.txt"):
+    for fname in ("VERSION", "web_ui.py", "run_live.py", "desktop_app.py", "interface.json", "README.md", "requirements.txt"):
         src_f = MAA_ROOT / fname
         if src_f.is_file():
             shutil.copy2(src_f, root / fname)

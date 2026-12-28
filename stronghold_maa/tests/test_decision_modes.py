@@ -235,12 +235,13 @@ def test_preview_uses_model_posture_and_preserves_current_state(game):
     assert ctrl._model_posture(ACT_END_BALANCED) == "balanced"
 
 
-def test_cache_separates_modes_and_real_logits_match_exactly(game):
-    ctrl, _, _ = game
-    model = Path(__file__).resolve().parents[1] / "models" / "solo20_tiny3_ppo.onnx"
-    if not model.exists():
-        pytest.skip("optional local ONNX checkpoint")
+def test_cache_separates_modes_and_real_logits_match_exactly(game, tmp_path):
     pytest.importorskip("onnxruntime")
+    from policy_fixture import policy_bytes
+
+    ctrl, _, _ = game
+    model = tmp_path / "policy.onnx"
+    model.write_bytes(policy_bytes(V8_OBS_DIM, V8_NUM_ACTIONS))
     assisted = ctrl._get_brain("onnx", str(model), decision_mode=ASSISTED)
     brain = ctrl._get_brain("onnx", str(model))
     assert assisted is not brain and not assisted.model_only and brain.model_only

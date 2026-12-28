@@ -282,6 +282,7 @@ function switchDockTab(tabKey, focusTab = false) {
   if (focusTab) byId(detailPages.find(([k]) => k === next)[1]).focus({ preventScroll: true });
   if (next === "shadow" && latestAiMemory) renderMatchDetails(latestAiMemory);
   if (next === "shot") openScreenshot();
+  if (next === "model") refreshModelLibrary();
 }
 
 function initTabKeys(pages, change) {

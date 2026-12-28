@@ -232,7 +232,7 @@ def _read_onnx_input_dims_fast(model_path: Path) -> tuple[int, int]:
         if (len(real_inputs) >= 2 and len(real_inputs[1][1]) >= 2 and isinstance(real_inputs[1][1][1], int))
         else 0
     )
-    return obs_dim, num_actions
+    return ordered_dims(obs_dim, num_actions)
 
 
 def _live_output_lines(proc: subprocess.Popen[bytes]) -> Iterator[str]:
@@ -394,6 +394,20 @@ from agent.runtime import (
 from agent.roi_preview import RoiPreview  # noqa: E402
 from agent.main import StrongholdAgentController, cleanup_debug_cache  # noqa: E402
 from agent.decision import DECISION_LABELS, MODEL, DecisionUnavailable  # noqa: E402
+from agent.model_catalog import ModelError  # noqa: E402
+from agent.onnx_adapter import ordered_dims  # noqa: E402
+from agent.model_library import ModelLibrary  # noqa: E402
+from agent.model_feeds import ModelFeeds  # noqa: E402
+from agent.program_updates import ProgramUpdates  # noqa: E402
+from agent import model_upload  # noqa: E402
+from agent.model_registry import (  # noqa: E402
+    ALPHAARK_MODEL_ID, ALPHAARK_STABLE_ID, ALPHAARK_BLOODWOLF_ID, ALPHAARK_DAMAZTIC_ID,
+    ALPHAARK_CARRY_V2_ID, ALPHAARK_CARRY_V23_ID, RAIN_ID, UNIFIED_METAV3_ID, UNIFIED_CARRY_ID,
+    ALPHAARK_COND_V031_ID, SIRACUSA_V23_ID, VICTORIA_V1_ID,
+    COMMUNITY_NATIVE_IDS, COMMUNITY_SOLO_NATIVE_IDS, COMMUNITY_NATIVE_PREFERRED,
+    SELECTABLE_SOLO_NATIVE_IDS, UNIVERSAL_ALPHAARK_IDS, NATIVE_IDS, NATIVE_PROFILES, native_intent,
+    ALPHAARK_CARRY_V4_AMIYA_ID, CARRY_V4_PREFERRED, NATIVE_CARRY_IDS,
+)
 from agent.onnx_brain import (  # noqa: E402
     route_decision_mode,
     ASTRA_LABEL,
@@ -409,11 +423,10 @@ from agent.coop_support import (
     BLOODWOLF_SUPPORTED_SET,
     COOP_ALPHAARK_DEFAULT_FALLBACKS,
     CARRY_V23_PREFERRED,
-    COOP_CARRY_V23_FALLBACKS,
     COOP_BLOODWOLF_DEFAULT_FALLBACKS,
     COOP_ONNX_DEFAULT_FALLBACKS,
     PLAY_MODE_COOP,
-    UNIVERSAL_ONNX_FILENAMES,
+    default_coop_fallbacks_for_model,
     normalize_play_mode,
     parse_strategy_fallbacks,
 )
@@ -430,24 +443,16 @@ from agent.strategy_preferences import (
 )
 
 
-ALPHAARK_MODEL_ID = "alphaark"
-ALPHAARK_STABLE_ID = "alphaark_stable"
-ALPHAARK_BLOODWOLF_ID = "alphaark_bloodwolf"
-ALPHAARK_DAMAZTIC_ID = "alphaark_damaztic"
-UNIFIED_METAV3_ID = "unified_metav3"
-UNIFIED_CARRY_ID = "unified_metav3_carry"
-ALPHAARK_CARRY_V2_ID = "alphaark_carry_v2"
-ALPHAARK_CARRY_V23_ID = "alphaark_carry_v23"
-RAIN_ID = "alphaark_rain_hs5"
-RAIN_DISPLAY_NAME = "AlphaArk · 幻雨之秋 · 高叠层 999（hs-iter5）"
-ALPHAARK_DISPLAY_NAME = "AlphaArk · 原版（单人/联机通用）"
-ALPHAARK_STABLE_DISPLAY_NAME = "AlphaArk · 原版低换位（单人/联机通用）"
-ALPHAARK_BLOODWOLF_DISPLAY_NAME = "AlphaArk · 血狼电表倒转版（单人/联机通用）"
-ALPHAARK_DAMAZTIC_DISPLAY_NAME = "AlphaArk · 血狼变形者集群专精版（单人 20）"
-UNIFIED_METAV3_DISPLAY_NAME = "MetaV3 · 血狼版（上限）"
-UNIFIED_CARRY_DISPLAY_NAME = "MetaV3 · 兜底版（V6.1）"
-ALPHAARK_CARRY_V23_DISPLAY_NAME = "AlphaArk · 四策略兜底 V2.3 IT64（999 层）"
-ALPHAARK_CARRY_V2_DISPLAY_NAME = "AlphaArk · 原版999层兜底V2（终极模拟3倍波）"
+# Preserve the display constants imported by existing desktop clients.
+ALPHAARK_DISPLAY_NAME = NATIVE_PROFILES[ALPHAARK_MODEL_ID].display_name
+ALPHAARK_STABLE_DISPLAY_NAME = NATIVE_PROFILES[ALPHAARK_STABLE_ID].display_name
+ALPHAARK_BLOODWOLF_DISPLAY_NAME = NATIVE_PROFILES[ALPHAARK_BLOODWOLF_ID].display_name
+ALPHAARK_DAMAZTIC_DISPLAY_NAME = NATIVE_PROFILES[ALPHAARK_DAMAZTIC_ID].display_name
+UNIFIED_METAV3_DISPLAY_NAME = NATIVE_PROFILES[UNIFIED_METAV3_ID].display_name
+UNIFIED_CARRY_DISPLAY_NAME = NATIVE_PROFILES[UNIFIED_CARRY_ID].display_name
+ALPHAARK_CARRY_V2_DISPLAY_NAME = NATIVE_PROFILES[ALPHAARK_CARRY_V2_ID].display_name
+ALPHAARK_CARRY_V23_DISPLAY_NAME = NATIVE_PROFILES[ALPHAARK_CARRY_V23_ID].display_name
+RAIN_DISPLAY_NAME = NATIVE_PROFILES[RAIN_ID].display_name
 ALPHAARK_ARCH_LABEL = "AlphaArk 原版引擎 · 经济 {econ} / 摆位 {placement} / 评分 v0.1.0"
 ALPHAARK_STABLE_ARCH_LABEL = "AlphaArk 原版低换位 · 原版经济 {econ} / 极小换位惩罚 + 防互换摆位 {placement}"
 ALPHAARK_BLOODWOLF_ARCH_LABEL = "AlphaArk 血狼电表倒转版 · P2 速杀超叠 (net_007) / 原版摆位 + 评分 v0.1.0"
@@ -528,7 +533,8 @@ VALID_STRATEGY_IDS: frozenset[str] = frozenset(
 )
 
 
-# 单人/联机通用最新 ONNX 模型目录（旧十阵营联机策略、旧 generalist_v7 与单人阵营专精已移出展示表，磁盘权重保留）
+# Historical names are still useful in saved logs and file inspection. Only
+# registered, available ONNX models can enter either workbench selector.
 MODEL_DISPLAY_CATALOG: dict[str, tuple[str, str, int, tuple[str, ...]]] = {
     "solo20_junge_tiny3.onnx": (
         "通用 3M · 血狼军哥特化版（自主朝向）",
@@ -642,6 +648,10 @@ class StrongholdWebController:
 
     def __init__(self, root_dir: Path | None = None, *, reset_memory_on_init: bool = False):
         self.root_dir = root_dir or _ROOT
+        self.library = ModelLibrary(self.root_dir)
+        self.model_feeds = ModelFeeds(self.library)
+        self.program_updates = ProgramUpdates(self.root_dir)
+        self._model_job = {"busy": False, "message": "", "failed": False}
         self.data_dir = resolve_data_dir()
         self.ui_dir = self.root_dir / "ui"
         self.debug_dir = runtime_debug_dir(self.root_dir)
@@ -1395,6 +1405,7 @@ class StrongholdWebController:
                     msh = sess.get_inputs()[1].shape
                     if len(msh) >= 2 and isinstance(msh[1], int):
                         num_actions = int(msh[1])
+                obs_dim, num_actions = ordered_dims(obs_dim, num_actions)
             except Exception:
                 pass
             finally:
@@ -1470,47 +1481,39 @@ class StrongholdWebController:
         "pivot_solo": "动态转型接力（先规则等核 → 单人V7 AI）",
     }
 
-    @staticmethod
-    def _is_alphaark_model_intent(raw: Any) -> bool:
-        """判断模型标识是否指向 AlphaArk（含原版与血狼衍生版，及非法前缀/后缀/大小写/联机变体）。"""
-        txt = str(raw or "").strip().replace("\\", "/")
-        if not txt:
-            return False
-        parts = [p.lower() for p in txt.split("/") if p]
-        for seg in parts:
-            if (
-                seg in (
-                    ALPHAARK_MODEL_ID,
-                    f"{ALPHAARK_MODEL_ID}.onnx",
-                    ALPHAARK_STABLE_ID,
-                    f"{ALPHAARK_STABLE_ID}.onnx",
-                    ALPHAARK_BLOODWOLF_ID,
-                    f"{ALPHAARK_BLOODWOLF_ID}.onnx",
-                    ALPHAARK_DAMAZTIC_ID,
-                    f"{ALPHAARK_DAMAZTIC_ID}.onnx",
-                    UNIFIED_METAV3_ID,
-                    UNIFIED_CARRY_ID,
-                    ALPHAARK_CARRY_V2_ID,
-                    ALPHAARK_CARRY_V23_ID,
-                    RAIN_ID,
-                    f"{UNIFIED_METAV3_ID}.onnx",
-                    f"{RAIN_ID}.onnx",
-                    f"{UNIFIED_CARRY_ID}.onnx",
-                    f"{ALPHAARK_CARRY_V2_ID}.onnx",
-                    f"{ALPHAARK_CARRY_V23_ID}.onnx",
-                )
-                or seg.startswith(f"{ALPHAARK_MODEL_ID}:")
-                or seg.startswith(f"{ALPHAARK_STABLE_ID}:")
-                or seg.startswith(f"{ALPHAARK_BLOODWOLF_ID}:")
-                or seg.startswith(f"{ALPHAARK_DAMAZTIC_ID}:")
-                or seg.startswith(f"{UNIFIED_METAV3_ID}:")
-                or seg.startswith(f"{RAIN_ID}:")
-                or seg.startswith(f"{UNIFIED_CARRY_ID}:")
-                or seg.startswith(f"{ALPHAARK_CARRY_V2_ID}:")
-                or seg.startswith(f"{ALPHAARK_CARRY_V23_ID}:")
-            ):
-                return True
-        return False
+    _is_alphaark_model_intent = staticmethod(native_intent)
+
+    def _native_status(self, key: str) -> dict[str, Any]:
+        if key in COMMUNITY_NATIVE_IDS:
+            return self._community_native_status(key)
+        if key in CARRY_V4_PREFERRED:
+            return self._native_carry_status(key)
+        return {
+            ALPHAARK_MODEL_ID: self.get_alphaark_status,
+            ALPHAARK_STABLE_ID: self.get_alphaark_stable_status,
+            ALPHAARK_BLOODWOLF_ID: self.get_alphaark_bloodwolf_status,
+            ALPHAARK_DAMAZTIC_ID: self.get_alphaark_damaztic_status,
+            ALPHAARK_CARRY_V2_ID: self.get_alphaark_carry_v2_status,
+            ALPHAARK_CARRY_V23_ID: self.get_alphaark_carry_v23_status,
+            UNIFIED_METAV3_ID: self.get_unified_metav3_status,
+            UNIFIED_CARRY_ID: lambda: self.get_unified_metav3_status(carry=True),
+            RAIN_ID: self._rain_status,
+        }[key]()
+
+    def _native_entry(self, key: str, status: dict[str, Any]) -> dict[str, Any]:
+        if key in COMMUNITY_NATIVE_IDS:
+            return self._build_community_native_entry(key, status)
+        if key in NATIVE_CARRY_IDS:
+            return self._build_native_carry_model_entry(key)
+        return {
+            ALPHAARK_MODEL_ID: lambda: self._build_alphaark_model_entry(status),
+            ALPHAARK_STABLE_ID: lambda: self._build_alphaark_stable_model_entry(status),
+            ALPHAARK_BLOODWOLF_ID: self._build_alphaark_bloodwolf_model_entry,
+            ALPHAARK_DAMAZTIC_ID: self._build_alphaark_damaztic_model_entry,
+            UNIFIED_METAV3_ID: self._build_unified_metav3_model_entry,
+            UNIFIED_CARRY_ID: lambda: self._build_unified_metav3_model_entry(carry=True),
+            RAIN_ID: lambda: self._build_rain_entry(status),
+        }[key]()
 
     def _is_alphaark_portable_default(self) -> bool:
         """仅当分发包内置标记文件 models/alphaark/portable.default 存在时返回 True。"""
@@ -1668,6 +1671,66 @@ class StrongholdWebController:
         except Exception as exc:
             return {"available": False, "error": f"幻雨之秋模型检查失败 {exc}"}
 
+    def _community_native_status(self, key: str) -> dict[str, Any]:
+        """按工作台 root_dir 查询社区原生模型状态，支持临时测试目录隔离。"""
+        target_dir = self.root_dir / "models" / key
+        if not (target_dir / "manifest.json").is_file():
+            return {"available": False, "error": f"未安装 models/{key}"}
+        try:
+            from agent.alphaark_community import community_native_status
+            return community_native_status(key, root=target_dir)
+        except Exception as exc:
+            return {"available": False, "error": f"{key} 状态检查异常：{exc}"}
+
+    def _build_community_native_entry(self, key: str, status: dict[str, Any]) -> dict[str, Any]:
+        """构建社区原生模型的前端展示条目，严格标注单人/通用边界与模拟器评测提示。"""
+        is_solo_only = key in COMMUNITY_SOLO_NATIVE_IDS
+        preferred = COMMUNITY_NATIVE_PREFERRED.get(key, ("band_bonus",))
+        labels = [LABELS.get(b, b) for b in preferred]
+        if key == ALPHAARK_COND_V031_ID:
+            desc = "社区通用条件经济模型（3000 条件单网络，econ-v0.3.1-cond）+ 原版摆位 v0.2.0 与评分 v0.1.0，支持单人与联机。"
+            econ, placement, size_mb = "0.3.1-cond", "0.2.0", 16.0
+        elif key == SIRACUSA_V23_ID:
+            desc = "社区叙拉古 V23 双网（ops15_env，含铃兰主动技头），仅支持单人规程 20。"
+            econ, placement, size_mb = "siracusa-v23", "gen3", 13.5
+        else:
+            desc = "社区维多利亚 V1 双网（变形者集群 + 单自选莫菲丝），仅支持单人规程 20。原作者仅完成模拟器评测，实机运行请留意观察。"
+            econ, placement, size_mb = "victoria-v1", "vic1", 13.5
+        econ = str(status.get("econ") or econ)
+        placement = str(status.get("placement") or placement)
+        return {
+            "exists": True,
+            "virtual": True,
+            "kind": ALPHAARK_MODEL_ID,
+            "category": "solo" if is_solo_only else "universal",
+            "supports_solo": True,
+            "supports_coop": not is_solo_only,
+            "model_facing": False,
+            "model_items": False,
+            "id": key,
+            "display_name": NATIVE_PROFILES[key].display_name,
+            "desc": desc,
+            "preferred_strategies": labels,
+            "coop_fallback_ids": [] if is_solo_only else list(default_coop_fallbacks_for_model(key)),
+            "first_choice": labels[0],
+            "name": key,
+            "size_mb": size_mb,
+            "obs_dim": 0,
+            "num_actions": 0,
+            "arch_label": f"社区原生 CPU · 经济 {econ} / 摆位 {placement} / 评分 v0.1.0",
+            "updated_at": "-",
+            "alphaark": {
+                "available": True,
+                "error": "",
+                "variant": key,
+                "economy_version": econ,
+                "placement_version": placement,
+                "preferred_strategy_id": preferred[0],
+                "preferred_strategy_label": labels[0],
+                "portable_default": False,
+            },
+        }
+
     def _build_rain_entry(self, status):
         entry = self._build_alphaark_model_entry(status)
         entry.update(
@@ -1752,7 +1815,9 @@ class StrongholdWebController:
         try:
             from agent import alphaark_runtime as engine
 
-            if variant == ALPHAARK_CARRY_V23_ID:
+            if variant in CARRY_V4_PREFERRED:
+                root, check = engine.CARRY_V4_ROOTS[variant], lambda: engine.carry_v4_status(variant)
+            elif variant == ALPHAARK_CARRY_V23_ID:
                 root, check = engine.CARRY_V23_ROOT, engine.carry_v23_status
             else:
                 root, check = engine.CARRY_V2_ROOT, engine.carry_v2_status
@@ -1767,9 +1832,18 @@ class StrongholdWebController:
         error = str(raw.get("error") or "").strip()
         return {"available": available, "error": "" if available else (error or f"{variant} 未就绪")}
 
-    def _build_native_carry_model_entry(self, *, v23: bool) -> dict[str, Any]:
-        variant = ALPHAARK_CARRY_V23_ID if v23 else ALPHAARK_CARRY_V2_ID
-        preferred = CARRY_V23_PREFERRED if v23 else ("band_bonus", "band_amiya")
+    def _build_native_carry_model_entry(self, variant: str) -> dict[str, Any]:
+        if variant in CARRY_V4_PREFERRED:
+            preferred = CARRY_V4_PREFERRED[variant]
+            version = "v4-S62-IT64" if variant == ALPHAARK_CARRY_V4_AMIYA_ID else "v4-S54-IT24"
+            desc = "独立经济与摆位权重。推荐" + "、".join(LABELS.get(b, b) for b in preferred) + "。切换策略时保留已选模型。"
+            econ, placement = "v0.3.2-carry-" + version, "v0.2.0-carry-" + version
+        elif variant == ALPHAARK_CARRY_V23_ID:
+            preferred, desc = CARRY_V23_PREFERRED, ALPHAARK_CARRY_V23_DESC
+            econ, placement = "v0.3.2-carry-v2.3-IT64", "v0.2.0-carry-v2.3-IT64"
+        else:
+            preferred, desc = ("band_bonus", "band_amiya"), ALPHAARK_CARRY_V2_DESC
+            econ, placement = "v0.3.2-carry-v2-999L", "v0.2.0-carry-v2-stable"
         labels = [LABELS.get(band, band) for band in preferred]
         return {
             "exists": True,
@@ -1781,10 +1855,10 @@ class StrongholdWebController:
             "model_facing": False,
             "model_items": False,
             "id": variant,
-            "display_name": ALPHAARK_CARRY_V23_DISPLAY_NAME if v23 else ALPHAARK_CARRY_V2_DISPLAY_NAME,
-            "desc": ALPHAARK_CARRY_V23_DESC if v23 else ALPHAARK_CARRY_V2_DESC,
+            "display_name": NATIVE_PROFILES[variant].display_name,
+            "desc": desc,
             "preferred_strategies": labels,
-            "coop_fallback_ids": list(COOP_CARRY_V23_FALLBACKS if v23 else COOP_ALPHAARK_DEFAULT_FALLBACKS),
+            "coop_fallback_ids": list(default_coop_fallbacks_for_model(variant)),
             "first_choice": labels[0],
             "name": variant,
             "size_mb": 13.3,
@@ -1796,9 +1870,9 @@ class StrongholdWebController:
                 "available": True,
                 "error": "",
                 "variant": variant,
-                "economy_version": "v0.3.2-carry-v2.3-IT64" if v23 else "v0.3.2-carry-v2-999L",
-                "placement_version": "v0.2.0-carry-v2.3-IT64" if v23 else "v0.2.0-carry-v2-stable",
-                "preferred_strategy_id": "band_bonus",
+                "economy_version": econ,
+                "placement_version": placement,
+                "preferred_strategy_id": preferred[0],
                 "preferred_strategy_label": labels[0],
                 "portable_default": False,
             },
@@ -1925,23 +1999,18 @@ class StrongholdWebController:
         if raw_brain and raw_brain.lower() != "onnx":
             return f"AlphaArk 仅支持 onnx 路由，禁止与阵营或规则脚本（{raw_brain}）混用。"
         norm_parts = [p.lower() for p in raw_model.replace("\\", "/").split("/") if p]
-        if "coop" in norm_parts or len(norm_parts) > 1 or raw_model not in (
-            ALPHAARK_MODEL_ID,
-            ALPHAARK_STABLE_ID,
-            ALPHAARK_BLOODWOLF_ID,
-            ALPHAARK_DAMAZTIC_ID,
-            UNIFIED_METAV3_ID,
-            UNIFIED_CARRY_ID,
-            ALPHAARK_CARRY_V2_ID,
-            ALPHAARK_CARRY_V23_ID,
-            RAIN_ID,
-        ):
+        if "coop" in norm_parts or len(norm_parts) > 1 or raw_model not in NATIVE_IDS:
             if "coop" in norm_parts:
-                return "AlphaArk 禁止拼接 models/coop/ 前缀，联机请使用 --play-mode coop --model alphaark、alphaark_stable、alphaark_bloodwolf、unified_metav3、unified_metav3_carry、alphaark_carry_v2、alphaark_carry_v23 或 alphaark_rain_hs5。"
-            return "AlphaArk 模型标识必须为精确小写 alphaark、alphaark_stable、alphaark_bloodwolf、unified_metav3、unified_metav3_carry、alphaark_carry_v2、alphaark_carry_v23 或 alphaark_rain_hs5，禁止拼接 models/ 前缀、.onnx 后缀或修改大小写。"
+                coop_ids = "、".join(UNIVERSAL_ALPHAARK_IDS[:-1]) + " 或 " + UNIVERSAL_ALPHAARK_IDS[-1]
+                return f"AlphaArk 禁止拼接 models/coop/ 前缀，联机请使用 --play-mode coop --model {coop_ids}。"
+            all_ids = "、".join(NATIVE_IDS[:-1]) + " 或 " + NATIVE_IDS[-1]
+            return f"AlphaArk 模型标识必须为精确小写 {all_ids}，禁止拼接 models/ 前缀、.onnx 后缀或修改大小写。"
         eff_play_mode = normalize_play_mode(play_mode, zone=zone, coop_flag=coop_flag, game_mode=game_mode)
         if raw_model == ALPHAARK_DAMAZTIC_ID and eff_play_mode == PLAY_MODE_COOP:
             return "变形者集群专精版仅支持单人专精，联机请选用原版 AlphaArk 或血狼多策略版。"
+        if raw_model in COMMUNITY_SOLO_NATIVE_IDS and eff_play_mode == PLAY_MODE_COOP:
+            label = NATIVE_PROFILES[raw_model].display_name
+            return f"{label} 仅支持单人模式，联机请选用原版 AlphaArk 或 alphaark_cond_v031。"
         valid_game_modes = {
             "",
             "mode_single_20",
@@ -1959,24 +2028,7 @@ class StrongholdWebController:
         if preset_state.get("enabled") and active_preset:
             pname = str(active_preset.get("name") or "当前预设").strip()
             return f"AlphaArk 不支持与自定义预设阵容混用，请先关闭预设「{pname}」后再启动。"
-        if raw_model == ALPHAARK_DAMAZTIC_ID:
-            aa_st = self.get_alphaark_damaztic_status()
-        elif raw_model == ALPHAARK_BLOODWOLF_ID:
-            aa_st = self.get_alphaark_bloodwolf_status()
-        elif raw_model == ALPHAARK_STABLE_ID:
-            aa_st = self.get_alphaark_stable_status()
-        elif raw_model == ALPHAARK_CARRY_V23_ID:
-            aa_st = self.get_alphaark_carry_v23_status()
-        elif raw_model == ALPHAARK_CARRY_V2_ID:
-            aa_st = self.get_alphaark_carry_v2_status()
-        elif raw_model == RAIN_ID:
-            aa_st = self._rain_status()
-        elif raw_model == UNIFIED_CARRY_ID:
-            aa_st = self.get_unified_metav3_status(carry=True)
-        elif raw_model == UNIFIED_METAV3_ID:
-            aa_st = self.get_unified_metav3_status()
-        else:
-            aa_st = self.get_alphaark_status()
+        aa_st = self._native_status(raw_model)
         if not aa_st.get("available"):
             err = str(aa_st.get("error") or "模型或运行时未就绪").strip()
             return f"AlphaArk 引擎不可用，已拒绝启动：{err}"
@@ -1994,24 +2046,8 @@ class StrongholdWebController:
         txt = str(raw or "").strip().replace("\\", "/")
         if not txt or "\x00" in txt or ":" in txt or txt.startswith("/"):
             return None
-        if txt == ALPHAARK_MODEL_ID:
-            return ALPHAARK_MODEL_ID if self.get_alphaark_status().get("available") else None
-        if txt == ALPHAARK_STABLE_ID:
-            return ALPHAARK_STABLE_ID if self.get_alphaark_stable_status().get("available") else None
-        if txt == ALPHAARK_BLOODWOLF_ID:
-            return ALPHAARK_BLOODWOLF_ID if self.get_alphaark_bloodwolf_status().get("available") else None
-        if txt == ALPHAARK_DAMAZTIC_ID:
-            return ALPHAARK_DAMAZTIC_ID if self.get_alphaark_damaztic_status().get("available") else None
-        if txt == ALPHAARK_CARRY_V23_ID:
-            return ALPHAARK_CARRY_V23_ID if self.get_alphaark_carry_v23_status().get("available") else None
-        if txt == ALPHAARK_CARRY_V2_ID:
-            return ALPHAARK_CARRY_V2_ID if self.get_alphaark_carry_v2_status().get("available") else None
-        if txt == RAIN_ID:
-            return RAIN_ID if self._rain_status().get("available") else None
-        if txt == UNIFIED_CARRY_ID:
-            return UNIFIED_CARRY_ID if self.get_unified_metav3_status(carry=True).get("available") else None
-        if txt == UNIFIED_METAV3_ID:
-            return UNIFIED_METAV3_ID if self.get_unified_metav3_status().get("available") else None
+        if txt in NATIVE_IDS:
+            return txt if self._native_status(txt).get("available") else None
         if self._is_alphaark_model_intent(txt):
             return None
         while txt.startswith("./"):
@@ -2052,24 +2088,9 @@ class StrongholdWebController:
     def _model_display_label(self, model_rel: str) -> str:
         if model_rel == "auto":
             return "自动按Ban选绝活"
-        if str(model_rel or "").strip() == ALPHAARK_MODEL_ID:
-            return ALPHAARK_DISPLAY_NAME
-        if str(model_rel or "").strip() == ALPHAARK_STABLE_ID:
-            return ALPHAARK_STABLE_DISPLAY_NAME
-        if str(model_rel or "").strip() == ALPHAARK_BLOODWOLF_ID:
-            return ALPHAARK_BLOODWOLF_DISPLAY_NAME
-        if str(model_rel or "").strip() == ALPHAARK_DAMAZTIC_ID:
-            return ALPHAARK_DAMAZTIC_DISPLAY_NAME
-        if str(model_rel or "").strip() == ALPHAARK_CARRY_V23_ID:
-            return ALPHAARK_CARRY_V23_DISPLAY_NAME
-        if str(model_rel or "").strip() == ALPHAARK_CARRY_V2_ID:
-            return ALPHAARK_CARRY_V2_DISPLAY_NAME
-        if str(model_rel or "").strip() == RAIN_ID:
-            return RAIN_DISPLAY_NAME
-        if str(model_rel or "").strip() == UNIFIED_CARRY_ID:
-            return UNIFIED_CARRY_DISPLAY_NAME
-        if str(model_rel or "").strip() == UNIFIED_METAV3_ID:
-            return UNIFIED_METAV3_DISPLAY_NAME
+        profile = NATIVE_PROFILES.get(str(model_rel or "").strip())
+        if profile is not None:
+            return profile.display_name
         low_key = str(model_rel or "").strip().lower()
         if low_key in self._VIRTUAL_PIVOT_LABELS:
             return self._VIRTUAL_PIVOT_LABELS[low_key]
@@ -2082,39 +2103,154 @@ class StrongholdWebController:
             return str(COOP_MODEL_DISPLAY_CATALOG[fname]["display_name"])
         return Path(model_rel).stem
 
+    def request_program_update(self, payload: dict[str, Any]) -> tuple[bool, str]:
+        with self._lock:
+            if payload.get("action") == "install" and (
+                self._model_job["busy"] or self._attached_controller is not None
+                or self._proc is not None and self._proc.poll() is None
+                or live_task_running(self.debug_dir)
+            ):
+                return False, "请先停止实机任务并等待模型库操作完成"
+            return self.program_updates.submit(payload)
+
+    def model_library_state(self) -> dict[str, Any]:
+        with self._lock:
+            job = self._model_job.copy()
+        if job["busy"]:
+            return job
+        # Snapshot first. A check finishing during list() will still trigger another poll.
+        try:
+            feeds = self.model_feeds.snapshot()
+        except Exception:
+            feeds = {"errors": {"community": "缓存读取失败，请重新检查更新"}}
+        try:
+            return {**job, **self.library.list(), "feeds": feeds,
+                    "allow_import": not self.library.protected("local_")}
+        except Exception:
+            return {"busy": False, "message": "无法读取模型库，请检查目录权限或数据库。", "failed": True}
+
+    def start_model_job(self, payload: dict[str, Any], *, upload=None) -> tuple[bool, str]:
+        action = payload.get("action")
+        key, version = payload.get("id", ""), payload.get("version", "")
+        if upload is None and action == "check":
+            if set(payload) != {"action", "automatic"} or type(payload["automatic"]) is not bool:
+                return False, "模型库请求无效"
+            started = self.model_feeds.request(automatic=payload["automatic"])
+            return True, "正在检查模型目录" if started else "沿用现有检查结果"
+        if upload is None and action == "seen":
+            if (set(payload) != {"action", "source", "token"}
+                    or not isinstance(payload["source"], str) or not isinstance(payload["token"], str)):
+                return False, "模型库请求无效"
+            if self.model_feeds.acknowledge(payload["source"], payload["token"]):
+                return True, "已标记为已读"
+            return False, "目录已有新变化，请刷新后重试"
+        if upload is not None:
+            # Only the bounded file endpoint supplies this server-owned snapshot.
+            action = "import"
+        elif action in ("community_install", "community_verify"):
+            if (set(payload) - {"action", "id", "version"}
+                    or not isinstance(key, str) or not (0 < len(key) <= 120)
+                    or not isinstance(version, str) or len(version) > 64):
+                return False, "模型库请求无效"
+        elif (action not in ("sync", "install", "use", "verify")
+                or set(payload) - {"action", "id", "version"}
+                or not all(isinstance(v, str) and len(v) <= 64 for v in (key, version))
+                or (action != "sync" and not key) or (action == "use" and not version)):
+            return False, "模型库请求无效"
+        with self._lock:
+            if self._model_job["busy"]:
+                return False, "上一个模型库任务还在进行中"
+            if action != "sync" and (self._attached_controller is not None
+                                     or (self._proc is not None and self._proc.poll() is None)
+                                     or live_task_running(self.debug_dir)):
+                return False, "请先停止实机任务"
+            if action in ("install", "use", "import", "community_install") and self._shadow_controller is not None:
+                # Manual recalculation caches sessions by path, not weight version.
+                # Release idle native executables before renaming their directories.
+                for brain in self._shadow_controller._brains.values():
+                    if getattr(brain, "is_alphaark", False):
+                        brain.runner.close()
+                self._shadow_controller._brains.clear()
+                self._shadow_controller._active_brain = None
+            self._model_job = {"busy": True, "message": "正在处理模型库请求…", "failed": False}
+
+        def progress(message):
+            with self._lock:
+                self._model_job["message"] = message
+
+        def worker():
+            failed = False
+            try:
+                if upload is not None:
+                    path, meta = upload
+                    if meta["kind"] == "package":
+                        message = self.library.import_package(path, meta["sha256"])
+                    else:
+                        message = self.library.import_onnx(
+                            path, meta["id"], meta["version"], meta["name"], meta.get("play_mode", "both"))
+                elif action == "sync":
+                    message = self.library.sync()
+                elif action == "install":
+                    message = self.library.install(key, report=progress, expected_version=version)
+                elif action == "use":
+                    message = self.library.use(key, version)
+                elif action == "community_install":
+                    message = self.library.community_install(key, report=progress)
+                elif action == "community_verify":
+                    message = self.library.community_verify(key)
+                else:
+                    message = self.library.verify(key)
+            except ModelError as exc:
+                failed, message = True, str(exc)
+            except Exception as exc:
+                failed, message = True, f"模型库操作失败（{type(exc).__name__}），请检查文件和磁盘空间"
+            with self._lock:
+                self._model_inspect_cache.clear()
+                self._model_job = {"busy": False, "message": message, "failed": failed}
+            return not failed, message
+
+        if upload is not None:
+            # Stay on this HTTP worker until the temporary snapshot can be removed.
+            return worker()
+        threading.Thread(target=worker, name="model-library", daemon=True).start()
+        return True, "已开始模型库任务"
+
     def list_available_models(self) -> list[dict[str, Any]]:
-        """返回单人/联机通用的最新 AI 模型表（原版 AlphaArk、血狼多策略、三款最新通用 tiny3；旧专精与旧通才不展示但保留磁盘权重）。"""
+        return self._models_for_mode("solo")
+
+    def _models_for_mode(self, mode: str) -> list[dict[str, Any]]:
+        """Offer installed native profiles and registered ONNX policies for this mode."""
         only_aa = (self.root_dir / "alphaark.only").is_file()
         models_dir = self.root_dir / "models"
         items: list[tuple[int, dict[str, Any]]] = []
-        aa_st = self.get_alphaark_status()
-        if aa_st.get("available"):
-            items.append((0, self._build_alphaark_model_entry(aa_st)))
-        stable = self.get_alphaark_stable_status() if not only_aa else {}
-        if stable.get("available"):
-            items.append((1, self._build_alphaark_stable_model_entry(stable)))
-        if (not only_aa) and self.get_alphaark_bloodwolf_status().get("available"):
-            items.append((2, self._build_alphaark_bloodwolf_model_entry()))
-        if (not only_aa) and self.get_unified_metav3_status().get("available"):
-            items.append((3, self._build_unified_metav3_model_entry()))
-        if (not only_aa) and self.get_unified_metav3_status(carry=True).get("available"):
-            items.append((3, self._build_unified_metav3_model_entry(carry=True)))
-        if (not only_aa) and self.get_alphaark_carry_v2_status().get("available"):
-            items.append((4, self._build_native_carry_model_entry(v23=False)))
-        if (not only_aa) and self.get_alphaark_carry_v23_status().get("available"):
-            items.append((4, self._build_native_carry_model_entry(v23=True)))
-        rain = self._rain_status() if not only_aa else {}
-        if rain.get("available"):
-            items.append((5, self._build_rain_entry(rain)))
+        if only_aa:
+            native_keys = (ALPHAARK_MODEL_ID,)
+        elif mode == PLAY_MODE_COOP:
+            native_keys = UNIVERSAL_ALPHAARK_IDS
+        else:
+            native_keys = SELECTABLE_SOLO_NATIVE_IDS
+        for key in native_keys:
+            status = self._native_status(key)
+            if status.get("available"):
+                items.append((NATIVE_PROFILES[key].order, self._native_entry(key, status)))
         if (not only_aa) and models_dir.is_dir():
-            for fname in UNIVERSAL_ONNX_FILENAMES:
+            try:
+                registered = self.library.onnx_entries()
+            except Exception:
+                # Keep the bundled list available even on a damaged library database.
+                registered = {}
+            for fname, entry in registered.items():
+                scope = entry.get("play_mode", "both")
+                if scope not in (mode, "both"):
+                    continue
                 fp = models_dir / fname
                 if not fp.is_file():
                     continue
                 info = self.inspect_model(fp)
-                info["category"] = "universal"
-                info["supports_solo"] = True
-                info["supports_coop"] = True
+                info.update(display_name=entry["name"], desc=entry["description"])
+                info["category"] = "universal" if scope == "both" else scope
+                info["supports_solo"] = scope != "coop"
+                info["supports_coop"] = scope != "solo"
                 info["coop_fallback_ids"] = list(COOP_ONNX_DEFAULT_FALLBACKS)
                 order = MODEL_DISPLAY_CATALOG.get(fname, (fp.stem, "", 50, ()))[2]
                 items.append((order, info))
@@ -2122,8 +2258,7 @@ class StrongholdWebController:
         return [info for _, info in items]
 
     def list_coop_models(self) -> list[dict[str, Any]]:
-        """联机模式共享最新通用 AI 模型表（旧 models/coop/*_v7_sb.onnx 不再展示，磁盘权重保留）。"""
-        return [dict(item) for item in self.list_available_models()]
+        return self._models_for_mode("coop")
 
     def discover_devices(self, *, generic: bool = False, ldplayer9: bool = False) -> dict[str, Any]:
         try:
@@ -2234,6 +2369,8 @@ class StrongholdWebController:
         carry_st = self.get_unified_metav3_status(carry=True)
         carry_v2_st = self.get_alphaark_carry_v2_status()
         carry_v23_st = self.get_alphaark_carry_v23_status()
+        carry_v4 = {key: self._native_carry_status(key) for key in CARRY_V4_PREFERRED}
+        community_st = {key: self._community_native_status(key) for key in COMMUNITY_NATIVE_IDS}
         portable_default = bool(aa_st.get("available") and self._is_alphaark_portable_default())
         models = self.list_available_models()
         coop_models = self.list_coop_models()
@@ -2245,16 +2382,10 @@ class StrongholdWebController:
             "model": default_model,
             "models": models,
             "coop_models": coop_models,
-            "universal_models": True,
+            "universal_models": [m["id"] for m in models] == [m["id"] for m in coop_models],
+            "models_on_demand": (self.root_dir / "models.on-demand").is_file(),
             "default_coop_fallbacks": {
-                ALPHAARK_MODEL_ID: list(COOP_ALPHAARK_DEFAULT_FALLBACKS),
-                ALPHAARK_STABLE_ID: list(COOP_ALPHAARK_DEFAULT_FALLBACKS),
-                ALPHAARK_BLOODWOLF_ID: list(COOP_BLOODWOLF_DEFAULT_FALLBACKS),
-                UNIFIED_METAV3_ID: list(COOP_ALPHAARK_DEFAULT_FALLBACKS),
-                RAIN_ID: list(COOP_ALPHAARK_DEFAULT_FALLBACKS),
-                UNIFIED_CARRY_ID: list(COOP_ALPHAARK_DEFAULT_FALLBACKS),
-                ALPHAARK_CARRY_V2_ID: list(COOP_ALPHAARK_DEFAULT_FALLBACKS),
-                ALPHAARK_CARRY_V23_ID: list(COOP_CARRY_V23_FALLBACKS),
+                **{key: list(default_coop_fallbacks_for_model(key)) for key in UNIVERSAL_ALPHAARK_IDS},
                 "onnx": list(COOP_ONNX_DEFAULT_FALLBACKS),
             },
             "presets_state": presets_state,
@@ -2280,6 +2411,10 @@ class StrongholdWebController:
                 "alphaark_carry_v2_error": str(carry_v2_st.get("error") or ""),
                 "alphaark_carry_v23_available": bool(carry_v23_st.get("available")),
                 "alphaark_carry_v23_error": str(carry_v23_st.get("error") or ""),
+                **{key + "_available": bool(info.get("available")) for key, info in carry_v4.items()},
+                **{key + "_error": str(info.get("error") or "") for key, info in carry_v4.items()},
+                **{key + "_available": bool(info.get("available")) for key, info in community_st.items()},
+                **{key + "_error": str(info.get("error") or "") for key, info in community_st.items()},
                 "portable_default": portable_default,
                 "economy_version": "v" + str(aa_st.get("econ") or "0.3.2"),
                 "placement_version": "v" + str(aa_st.get("placement") or "0.2.0"),
@@ -2573,6 +2708,7 @@ class StrongholdWebController:
             metrics = dict(self._live_metrics)
             cfg = dict(self._current_cfg)
             status = self._status
+            task_started_at = self._task_started_at if alive else None
             live_packet_status = self._live_packet_status(snap)
             last_seq = self._log_seq
         shot_ts = 0
@@ -2588,6 +2724,7 @@ class StrongholdWebController:
         preset_state = self._ensure_preset_store().load_state()
         return {
             "status": status,
+            "task_started_at": task_started_at,
             "syncing": syncing,
             "config": cfg,
             "metrics": metrics,
@@ -2696,6 +2833,10 @@ class StrongholdWebController:
 
     def start_task(self, payload: dict[str, Any]) -> tuple[bool, str]:
         with self._lock:
+            if self._model_job["busy"]:
+                return False, "请等待模型库任务完成后再启动"
+            if self.program_updates.snapshot()["action"] in ("install", "unpack"):
+                return False, "请等待程序更新操作完成后再启动"
             if self._proc is not None and self._proc.poll() is None:
                 return False, "已有实机任务正在运行，请先点击「紧急停止」再启动新任务。"
 
@@ -2785,17 +2926,7 @@ class StrongholdWebController:
                 if err_msg:
                     return False, err_msg
                 brain = "onnx"
-                if model_sel not in (
-                    ALPHAARK_MODEL_ID,
-                    ALPHAARK_STABLE_ID,
-                    ALPHAARK_BLOODWOLF_ID,
-                    ALPHAARK_DAMAZTIC_ID,
-                    UNIFIED_METAV3_ID,
-                    UNIFIED_CARRY_ID,
-                    ALPHAARK_CARRY_V2_ID,
-                    ALPHAARK_CARRY_V23_ID,
-                    RAIN_ID,
-                ):
+                if model_sel not in NATIVE_IDS:
                     model_sel = ALPHAARK_MODEL_ID
             try:
                 selected_mode = route_decision_mode(brain, model_sel, payload.get("decision_mode"))
@@ -2805,7 +2936,7 @@ class StrongholdWebController:
                 if not model_sel:
                     avail = [
                         m
-                        for m in self.list_available_models()
+                        for m in (self.list_coop_models() if play_mode == PLAY_MODE_COOP else self.list_available_models())
                         if m.get("exists") and int(m.get("obs_dim") or 0) > 0
                     ]
                     v7_avail = [m for m in avail if int(m.get("obs_dim") or 0) in (2119, 1227)]
@@ -2818,22 +2949,18 @@ class StrongholdWebController:
                 # 安全校验：仅允许 auto、pivot_coop、pivot_solo、models/<name>.onnx 或 models/coop/<name>.onnx
                 if model_sel != "auto":
                     resolved_rel = self._resolve_allowed_model_rel(model_sel)
+                    if not resolved_rel and mode != "check" and (self.root_dir / "models.on-demand").is_file():
+                        return False, "请先在模型库安装并选用模型，或在单人模式下选择规则脚本"
                     if not resolved_rel and mode != "check" and payload.get("model_path") and selected_mode == MODEL:
                         return False, "未找到选定的 ONNX 模型，请重新扫描。AI 原始决策不会改用其他模型"
                     model_sel = resolved_rel or "models/best.onnx"
+                    try:
+                        self.library.check_play_mode(model_sel, play_mode)
+                    except ModelError as exc:
+                        return False, str(exc)
             elif brain != "onnx":
                 model_sel = f"{brain}:{focus_faction or 'auto'}"
-            selectable = brain == "onnx" and model_sel not in (
-                ALPHAARK_MODEL_ID,
-                ALPHAARK_STABLE_ID,
-                ALPHAARK_BLOODWOLF_ID,
-                ALPHAARK_DAMAZTIC_ID,
-                UNIFIED_METAV3_ID,
-                UNIFIED_CARRY_ID,
-                ALPHAARK_CARRY_V2_ID,
-                ALPHAARK_CARRY_V23_ID,
-                RAIN_ID,
-            )
+            selectable = brain == "onnx" and model_sel not in NATIVE_IDS
             prefer_hotkeys = bool(payload.get("prefer_hotkeys", True))
             auto_next = bool(payload.get("auto_next", True))
             farm_badges = mode == "auto" and payload.get("farm_badges") is True
@@ -4524,18 +4651,7 @@ class StrongholdWebController:
                 raise ValueError(err_msg)
             target_aa = (
                 cfg_mp
-                if cfg_mp
-                in (
-                    ALPHAARK_MODEL_ID,
-                    ALPHAARK_STABLE_ID,
-                    ALPHAARK_BLOODWOLF_ID,
-                    ALPHAARK_DAMAZTIC_ID,
-                    UNIFIED_METAV3_ID,
-                    UNIFIED_CARRY_ID,
-                    ALPHAARK_CARRY_V2_ID,
-                    ALPHAARK_CARRY_V23_ID,
-                    RAIN_ID,
-                )
+                if cfg_mp in NATIVE_IDS
                 else ALPHAARK_MODEL_ID
             )
             if eff_diff:
@@ -4576,7 +4692,8 @@ class StrongholdWebController:
         if selected is None and self.model_path.is_file() and self.model_path.name != "best.onnx":
             selected = self.model_path
         if selected is None:
-            avail = [m for m in self.list_available_models() if m.get("exists") and int(m.get("obs_dim") or 0) > 0]
+            entries = self.list_coop_models() if eff_play_mode == PLAY_MODE_COOP else self.list_available_models()
+            avail = [m for m in entries if m.get("exists") and int(m.get("obs_dim") or 0) > 0]
             v7_avail = [m for m in avail if int(m.get("obs_dim") or 0) in (2119, 1227)]
             if v7_avail:
                 selected = self.root_dir / str(v7_avail[0]["id"])
@@ -4586,6 +4703,7 @@ class StrongholdWebController:
                 selected = self.model_path
 
         if selected is not None and selected.is_file():
+            self.library.check_play_mode(selected, eff_play_mode)
             if eff_diff:
                 brain = ctrl._get_brain("onnx", str(selected), decision_mode=selected_mode, difficulty_mode=eff_diff)
             else:
@@ -4607,6 +4725,8 @@ class StrongholdWebController:
             return False, int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": err or "参数校验失败"}
 
         with self._lock:
+            if trigger_predict and self._model_job["busy"]:
+                return False, int(HTTPStatus.CONFLICT), {"ok": False, "error": "请等待模型库任务完成后再重算"}
             self._canonicalize_unlock_patch(patch)
             ctrl = self._get_or_create_shadow_controller()
             effective_locked = self._compute_effective_locked(ctrl, patch)
@@ -5170,6 +5290,7 @@ class _StrongholdHTTPServer(ThreadingHTTPServer):
 def create_server(host: str = "127.0.0.1", port: int = 8765, controller: StrongholdWebController | None = None) -> ThreadingHTTPServer:
     ctrl = controller or StrongholdWebController()
     _MAX_BODY_BYTES = 16 * 1024 * 1024
+    upload_lock = threading.Lock()
 
     class _BadHttpRequest(ValueError):
         pass
@@ -5200,7 +5321,7 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                 # 切页或退出时，客户端可能已取消状态轮询。只结束本连接，不重放请求。
                 self.close_connection = True
 
-        def _parse_content_length(self) -> int:
+        def _parse_content_length(self, limit: int = _MAX_BODY_BYTES) -> int:
             raw_cl = self.headers.get("Content-Length")
             if raw_cl is None or not str(raw_cl).strip():
                 return 0
@@ -5210,7 +5331,7 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                 raise _BadHttpRequest("请求头 Content-Length 非法") from exc
             if length < 0:
                 raise _BadHttpRequest("请求头 Content-Length 不能为负数")
-            if length > _MAX_BODY_BYTES:
+            if length > limit:
                 raise _BadHttpRequest("请求体超过允许上限")
             return length
 
@@ -5334,6 +5455,14 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                 mime = "text/css" if name.endswith(".css") else "text/javascript"
                 self._send_bytes(asset.read_bytes(), mime + "; charset=utf-8")
                 return
+            if path in ("/api/model-library", "/api/program-updates"):
+                valid, message = self._check_local_origin()
+                if not valid:
+                    self._send_json({"error": message}, HTTPStatus.FORBIDDEN)
+                    return
+                self._send_json(ctrl.model_library_state() if path == "/api/model-library"
+                                else ctrl.program_updates.snapshot())
+                return
             if path == "/api/meta":
                 self._send_json(ctrl.get_meta())
                 return
@@ -5433,9 +5562,69 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                 return
             self._send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
 
+        def _model_upload(self, *, preview: bool) -> None:
+            valid, message = self._check_local_origin()
+            origin = self.headers.get("Origin") or ""
+            same_origin = origin == "http://" + (self.headers.get("Host") or "")
+            if (not valid or not same_origin or self.headers.get_content_type() != model_upload.MEDIA_TYPE
+                    or self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length", [])) != 1):
+                self._send_json({"error": message or "仅支持本机工作台的文件选择"}, HTTPStatus.FORBIDDEN)
+                return
+            if ctrl.library.protected("local_"):
+                self._send_json({"error": "精简版不支持本地导入"}, HTTPStatus.FORBIDDEN)
+                return
+            length = self._parse_content_length(model_upload.MAX_UPLOAD)
+            if not upload_lock.acquire(blocking=False):
+                self._send_json({"error": "请等待上一次模型传输完成"}, HTTPStatus.CONFLICT)
+                return
+            try:
+                self.connection.settimeout(30)
+                with model_upload.receive(self.rfile, length, preview=preview) as upload:
+                    if preview:
+                        self._send_json(model_upload.preview_package(upload[0]))
+                    else:
+                        ok, msg = ctrl.start_model_job({}, upload=upload)
+                        self._send_json({"ok": ok, "message": msg}, HTTPStatus.OK if ok else HTTPStatus.CONFLICT)
+            except ModelError as exc:
+                self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+            except OSError:
+                self._send_json({"error": "无法接收文件，请检查磁盘空间并重试"}, HTTPStatus.BAD_REQUEST)
+            finally:
+                upload_lock.release()
+
         def do_POST(self) -> None:
             path = urlparse(self.path).path
             try:
+                if path in ("/api/model-library/preview", "/api/model-library/import"):
+                    self._model_upload(preview=path.endswith("/preview"))
+                    return
+                if path == "/api/program-updates":
+                    valid, message = self._check_local_origin()
+                    if (not valid or self.headers.get_content_type() != "application/json"
+                            or self.headers.get("Origin") != "http://" + (self.headers.get("Host") or "")
+                            or self.headers.get("X-Stronghold-Update") != "1"):
+                        self._send_json({"error": message or "请使用本机工作台更新"}, HTTPStatus.FORBIDDEN)
+                        return
+                    self._parse_content_length(limit=2048)
+                    body, err = self._read_json_strict()
+                    if err or body is None:
+                        self._send_json({"error": err}, HTTPStatus.BAD_REQUEST)
+                        return
+                    ok, msg = ctrl.request_program_update(body)
+                    self._send_json({"ok": ok, "message": msg}, HTTPStatus.ACCEPTED if ok else HTTPStatus.CONFLICT)
+                    return
+                if path == "/api/model-library":
+                    valid, message = self._check_local_origin()
+                    if not valid or self.headers.get_content_type() != "application/json":
+                        self._send_json({"error": message or "需要 JSON 请求"}, HTTPStatus.FORBIDDEN)
+                        return
+                    body, err = self._read_json_strict()
+                    if err:
+                        self._send_json({"error": err}, HTTPStatus.BAD_REQUEST)
+                        return
+                    ok, msg = ctrl.start_model_job(body)
+                    self._send_json({"ok": ok, "message": msg}, HTTPStatus.ACCEPTED if ok else HTTPStatus.CONFLICT)
+                    return
                 if path == "/api/start":
                     ok, msg = ctrl.start_task(self._read_json())
                     self._send_json({"ok": ok, "message": msg}, HTTPStatus.OK if ok else HTTPStatus.CONFLICT)

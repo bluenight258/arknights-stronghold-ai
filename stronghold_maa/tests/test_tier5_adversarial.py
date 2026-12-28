@@ -480,7 +480,7 @@ class TestTier5Adversarial(unittest.TestCase):
     # ── T5-C2: 完整真实 12+ 模型仓库环境下冷启动 desktop_app --headless 与 inspect_model / 5 通用展示契约精度 ──
     def test_t5c_desktop_headless_cold_start_with_all_real_models(self) -> None:
         import time
-        from agent.coop_support import UNIVERSAL_ONNX_FILENAMES
+        from agent.model_registry import RETIRED_PACKAGE_IDS
         from web_ui import StrongholdWebController
 
         real_models = sorted((MAA_ROOT / "models").glob("*.onnx"))
@@ -488,7 +488,7 @@ class TestTier5Adversarial(unittest.TestCase):
 
         tmp_root = Path(tempfile.mkdtemp(prefix="t5c2_"))
         try:
-            # 1) 验证冷态 get_meta 的 5 通用模型展示契约（原版 AlphaArk / 血狼多策略 + 3 款最新通用 tiny3）
+            # 1) 冷启动应显示可用的原生引擎与已登记模型，并排除已下架的历史配置。
             with preserve_stronghold_debug_dir(MAA_ROOT / "debug"):
                 wctrl = StrongholdWebController(root_dir=MAA_ROOT)
                 t0 = time.perf_counter()
@@ -516,22 +516,26 @@ class TestTier5Adversarial(unittest.TestCase):
                 expected_virtual.append("alphaark_carry_v2")
             if (not only_aa) and wctrl.get_alphaark_carry_v23_status().get("available"):
                 expected_virtual.append("alphaark_carry_v23")
+            for key in ("alphaark_carry_v4_amiya", "alphaark_carry_v4_bonus"):
+                if not only_aa and meta["alphaark"].get(key + "_available"):
+                    expected_virtual.append(key)
             if not only_aa and meta.get("alphaark", {}).get("alphaark_rain_hs5_available"):
                 expected_virtual.append("alphaark_rain_hs5")
             self.assertEqual(virtual, expected_virtual)
             self.assertNotIn("alphaark_damaztic", virtual)
 
-            shown_onnx = {m["name"]: m for m in meta["models"] if not m.get("virtual")}
-            expected_universal = (
-                [] if only_aa else [fn for fn in UNIVERSAL_ONNX_FILENAMES if (MAA_ROOT / "models" / fn).is_file()]
-            )
-            self.assertEqual(set(shown_onnx.keys()), set(expected_universal))
-            self.assertEqual([m["id"] for m in meta["coop_models"]], [m["id"] for m in meta["models"]])
-            for fn in expected_universal:
-                item = shown_onnx[fn]
-                self.assertTrue(item["exists"])
-                self.assertIn(item["obs_dim"], (1227, 2119), f"{fn} obs_dim 异常: {item}")
-                self.assertEqual(item["num_actions"], 56, f"{fn} num_actions 异常: {item}")
+            registered = wctrl.library.onnx_entries()
+            for mode, rows in (("solo", meta["models"]), ("coop", meta["coop_models"])):
+                expected = {name for name, entry in registered.items()
+                            if not only_aa and entry.get("play_mode", "both") in ("both", mode)
+                            and (MAA_ROOT / "models" / name).is_file()}
+                shown = {r["name"]: r for r in rows if not r.get("virtual")}
+                self.assertEqual(set(shown), expected)
+                self.assertFalse(set(shown) & {key + ".onnx" for key in RETIRED_PACKAGE_IDS})
+                self.assertEqual([r["id"] for r in rows if r.get("virtual")], expected_virtual)
+                for item in shown.values():
+                    self.assertTrue(item["exists"])
+                    self.assertIn((item["obs_dim"], item["num_actions"]), ((879, 28), (1227, 56), (2119, 56)))
 
             # 2) 验证轻量 SessionOptions / 快速 Protobuf 头解析下 inspect_model 对盘上全部真实模型的维度识别 100% 准确
             self.assertEqual(len(inspected_by_name), len(real_models))

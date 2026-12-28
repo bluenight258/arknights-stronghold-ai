@@ -8,20 +8,21 @@ import os
 from pathlib import Path
 import platform
 
+from .model_registry import NATIVE_PROFILES, RAIN_ID
 from .alphaark_runtime import (AlphaArkError, AlphaArkRuntime, COMMIT, VERSION, WEIGHTS,
                                _REQUIRED, _verified, _verify_lock)
 
-RAIN_ID = "alphaark_rain_hs5"
 RAIN_ROOT = Path(__file__).resolve().parents[1] / "models" / RAIN_ID
-RAIN_LABEL = "AlphaArk · 幻雨之秋 · 高叠层 999（hs-iter5）"
+RAIN_LABEL = NATIVE_PROFILES[RAIN_ID].display_name
 MANIFEST_DIGEST = "5dd641cd083a725482cc3aa704f612308ab511a0f9218f446bdf497ddde2e592"
 RAIN_WEIGHTS = {**WEIGHTS, "econ-v0.3.2": "06d6e955df3e7c7aaab4d0cd2e5d1b1de67924865d4a78183d6f3d5dfaa77f1e", "alphaark_cpu.exe": "82c20d2e9af4ad5cc337a237b2dbbef917b1adeb79d16d782efa33ebe20b1658"}
 
 
-def check_rain(*, force: bool = False):
+def check_rain(*, force: bool = False, root: Path | None = None):
+    root = RAIN_ROOT if root is None else root
     if os.name != "nt" or platform.machine().lower() not in {"amd64", "x86_64"}:
         raise AlphaArkError("幻雨之秋需要 Windows x64")
-    body = (RAIN_ROOT / "manifest.json").read_bytes()
+    body = (root / "manifest.json").read_bytes()
     if hashlib.sha256(body).hexdigest() != MANIFEST_DIGEST:
         raise AlphaArkError("幻雨之秋 hs-iter5 清单校验失败，请重新安装 999 层增量包")
     meta = json.loads(body)
@@ -32,8 +33,8 @@ def check_rain(*, force: bool = False):
         raise AlphaArkError("幻雨之秋 999 层组件版本不一致")
     with _verify_lock:
         for name, digest in hashes.items():
-            path = RAIN_ROOT / name
-            if not path.resolve().is_relative_to(RAIN_ROOT.resolve()) or path.is_symlink():
+            path = root / name
+            if not path.resolve().is_relative_to(root.resolve()) or path.is_symlink():
                 raise AlphaArkError(f"幻雨之秋组件路径无效 {name}")
             try:
                 st = path.stat()

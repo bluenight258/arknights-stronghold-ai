@@ -789,13 +789,13 @@ class StrongholdMaaTests(unittest.TestCase):
         self.assertNotIn("~", (ROOT / "web_ui.py").read_text(encoding="utf-8"))
         for cur_fn, cur_disp in expected_curated_models.items():
             self.assertEqual(MODEL_DISPLAY_CATALOG[cur_fn][0], cur_disp)
-            if (ROOT / "models" / cur_fn).is_file():
-                self.assertEqual(model_names.get(cur_fn), cur_disp)
+            self.assertNotIn(cur_fn, model_names)
 
-        # 通用目录仅展示原版 AlphaArk、血狼多策略及三款最新 tiny3，旧权重保留在磁盘但不进入展示表
+        # 保留旧日志名称解析。选择器只列出已安装的原生配置和登记的通用模型。
         real_models_dir = ROOT / "models"
         expected_names = {
-            fn: disp for fn, disp in expected_curated_models.items() if (real_models_dir / fn).is_file()
+            fn: entry["name"] for fn, entry in ctrl.library.onnx_entries().items()
+            if (real_models_dir / fn).is_file() and entry.get("play_mode") != "coop"
         }
         if meta.get("alphaark", {}).get("available"):
             expected_names["alphaark"] = ALPHAARK_DISPLAY_NAME
@@ -811,6 +811,10 @@ class StrongholdMaaTests(unittest.TestCase):
             expected_names["alphaark_carry_v2"] = ALPHAARK_CARRY_V2_DISPLAY_NAME
         if ctrl.get_alphaark_carry_v23_status().get("available"):
             expected_names["alphaark_carry_v23"] = ALPHAARK_CARRY_V23_DISPLAY_NAME
+        if ctrl._native_carry_status("alphaark_carry_v4_amiya").get("available"):
+            expected_names["alphaark_carry_v4_amiya"] = "AlphaArk V4 · 阿米娅特化 S62 IT64"
+        if ctrl._native_carry_status("alphaark_carry_v4_bonus").get("available"):
+            expected_names["alphaark_carry_v4_bonus"] = "AlphaArk V4 · 复奏特化 S54 IT24"
         if meta.get("alphaark", {}).get("alphaark_rain_hs5_available"):
             expected_names["alphaark_rain_hs5"] = RAIN_DISPLAY_NAME
         self.assertEqual(model_names, expected_names)
@@ -5510,10 +5514,10 @@ class StrongholdMaaTests(unittest.TestCase):
             wctrl = StrongholdWebController(root_dir=root_p)
             meta = wctrl.get_meta()
 
-            # 单人 models 与联机 coop_models 共享最新通用模型列表（旧 best.onnx 与 models/coop/*_v7_sb.onnx 不再展示）
-            self.assertEqual([m["id"] for m in meta["models"]], ["models/solo20_junge_tiny3.onnx"])
-            self.assertEqual([m["id"] for m in meta["coop_models"]], ["models/solo20_junge_tiny3.onnx"])
-            self.assertEqual(meta["coop_models"][0]["category"], "universal")
+            # 旧模型仅保留在磁盘，不能进入任一选择器。
+            self.assertEqual(meta["models"], [])
+            self.assertEqual(meta["coop_models"], [])
+            self.assertEqual((root_p / "models" / "solo20_junge_tiny3.onnx").read_bytes(), b"stub")
 
             # 严格白名单与目录穿越防护仍保留对显式磁盘权重的兼容校验
             self.assertEqual(wctrl._resolve_allowed_model_rel("best.onnx"), "models/best.onnx")

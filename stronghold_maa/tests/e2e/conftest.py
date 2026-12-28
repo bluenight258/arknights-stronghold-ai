@@ -17,6 +17,8 @@ from .harness import (
     WORKSPACE_ROOT,
     HttpApiClient,
     create_isolated_root,
+    link_installed_runners,
+    register_test_policy,
     diff_tree_snapshots,
     ensure_maa_import_paths,
     snapshot_tree_hashes,
@@ -56,25 +58,17 @@ def data_2801() -> dict[str, Any]:
 
 
 @pytest.fixture
-def isolated_root(tmp_path: Path, tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
-    """每个用例拥有独立的隔离根目录（含独立 debug/ 与 ui/），并在结束时安全卸载 Junction。"""
-    # 禁止 Junction 的环境中，一份只读模型副本超过 1 GB。仅在本工作进程的
-    # pytest 临时目录内复用这份副本，控制文件和日志仍按用例独立创建。
-    base = tmp_path_factory.getbasetemp().resolve()
-    cached = base / "readonly_models"
-    root = create_isolated_root(tmp_path, models_mode="empty" if cached.is_dir() else "junction")
-    models = root / "models"
-    if cached.is_dir():
-        if not cached.resolve().is_relative_to(base) or not models.resolve().is_relative_to(base):
-            raise ValueError("测试模型目录超出 pytest 临时目录")
-        models.rmdir()
-        cached.rename(models)
+def isolated_root(tmp_path: Path) -> Iterator[Path]:
+    """Keep the registry and its writable models folder private to each test."""
+    # Do not copy legacy checkpoints for every UI test. Hard links fall back to
+    # full copies when the temp directory is on a different volume.
+    root = create_isolated_root(tmp_path, models_mode="empty")
     try:
+        register_test_policy(root)
+        link_installed_runners(root)
         yield root
     finally:
         unlink_junctions_in_root(root)
-        if models.is_dir() and models.resolve().is_relative_to(base) and not cached.exists():
-            models.rename(cached)
 
 
 @pytest.fixture

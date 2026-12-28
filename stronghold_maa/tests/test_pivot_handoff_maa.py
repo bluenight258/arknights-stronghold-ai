@@ -396,8 +396,8 @@ class TestPivotHandoffMaa(unittest.TestCase):
 
             # get_meta 的 models / coop_models 仅展示最新通用模型，不被旧 best.onnx 或虚拟键污染
             meta = wctrl.get_meta()
-            self.assertEqual([m["id"] for m in meta["models"]], ["models/solo20_junge_tiny3.onnx"])
-            self.assertEqual([m["id"] for m in meta["coop_models"]], ["models/solo20_junge_tiny3.onnx"])
+            self.assertEqual(meta["models"], [])
+            self.assertEqual(meta["coop_models"], [])
 
             # start_task 透传 --model pivot_coop 与 --model pivot_solo
             captured_cmds: list[list[str]] = []

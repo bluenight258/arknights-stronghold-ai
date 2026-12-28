@@ -41,6 +41,14 @@ from agent.runtime import (
 )
 from agent.geometry import StrongholdGeometry
 from agent.decision import MODEL, DecisionUnavailable
+from agent.model_registry import (
+    ALPHAARK_BLOODWOLF_ID,
+    ALPHAARK_DAMAZTIC_ID,
+    CARRY_V4_PREFERRED,
+    COMMUNITY_NATIVE_PREFERRED,
+    NATIVE_IDS,
+    reserved_onnx_name,
+)
 from agent.onnx_brain import (
     route_decision_mode,
     ACT_BUY_START,
@@ -2193,6 +2201,7 @@ class StrongholdAgentController:
         self._next_opening_strategy: tuple[str, str] | None = None
         self._flow_last_step: str = ""
         self._flow_repeat: int = 0
+        self._coop_search_retry_after: dict[str, float] = {}
         self._strategy_attempts: int = 0
         self._badge_retry_after: float = 0.0
         self._boss_push_done_round: int | None = None
@@ -9214,17 +9223,7 @@ class StrongholdAgentController:
                             paused = self._pause_control()
                             _safe_print(f"[手动纠正 · 穿装] {'已暂停' if paused else '强制继续，跳过穿装'}：{exc}")
                             return {"paused": paused, "executed": executed, "clicked_ready": clicked_ready, "error": str(exc)}
-                    is_alpha_mc = eff_model_path in (
-                        "alphaark",
-                        "alphaark_stable",
-                        "alphaark_bloodwolf",
-                        "alphaark_damaztic",
-                        "unified_metav3",
-                        "unified_metav3_carry",
-                        "alphaark_carry_v2",
-                        "alphaark_carry_v23",
-                        "alphaark_rain_hs5",
-                    )
+                    is_alpha_mc = eff_model_path in NATIVE_IDS
                     can_reuse_active = False
                     if self._active_brain is not None:
                         if is_alpha_mc:
@@ -9593,17 +9592,7 @@ class StrongholdAgentController:
             avail_opts = [o for o in cur_reading.options if o.col_idx not in excluded_cols and getattr(o, "available", True)]
             if not avail_opts:
                 return None
-            if eff_model_path in (
-                "alphaark",
-                "alphaark_stable",
-                "alphaark_bloodwolf",
-                "alphaark_damaztic",
-                "unified_metav3",
-                "unified_metav3_carry",
-                "alphaark_carry_v2",
-                "alphaark_carry_v23",
-                "alphaark_rain_hs5",
-            ):
+            if eff_model_path in NATIVE_IDS:
                 from agent.alphaark_runtime import AlphaArkError
                 from dataclasses import replace
 
@@ -9850,13 +9839,11 @@ class StrongholdAgentController:
         cfg_strategy = str(cfg.get("strategy_id") or "").strip()
         lock_strategy = bool(cfg.get("lock_strategy", False)) and cfg_strategy.lower() not in ("", "auto", "default")
         farm_badges = cfg.get("farm_badges") is True
-        is_alphaark_orig = model_path in (
-            "alphaark", "alphaark_stable", "unified_metav3", "unified_metav3_carry",
-            "alphaark_rain_hs5", "alphaark_carry_v2", "alphaark_carry_v23",
-        )
-        is_alphaark_bw = model_path == "alphaark_bloodwolf"
-        is_alphaark_dm = model_path == "alphaark_damaztic"
-        is_alphaark = is_alphaark_orig or is_alphaark_bw or is_alphaark_dm
+        is_alphaark = model_path in NATIVE_IDS
+        is_alphaark_bw = model_path == ALPHAARK_BLOODWOLF_ID
+        is_alphaark_dm = model_path == ALPHAARK_DAMAZTIC_ID
+        is_alphaark_orig = is_alphaark and not (is_alphaark_bw or is_alphaark_dm)
+        native_opening = COMMUNITY_NATIVE_PREFERRED.get(model_path) or CARRY_V4_PREFERRED.get(model_path, ("band_bonus",))
         custom_fallbacks = parse_strategy_fallbacks(cfg.get("strategy_fallbacks")) if is_coop else ()
         coop_priority: tuple[str, ...] = (
             build_coop_strategy_priority(
@@ -10128,7 +10115,7 @@ class StrongholdAgentController:
                 try:
                     best_id, value = brain.predict_opening_strategy(
                         [c.strategy_id for c in pool],
-                        preferred_ids=coop_priority or ("band_bonus",),
+                        preferred_ids=coop_priority or native_opening,
                     )
                 except Exception as exc:
                     if not dry_run and self._is_force_continue() and pool:
@@ -10351,7 +10338,8 @@ class StrongholdAgentController:
                 min_fast_hits = 1
             elif is_coop and coop_priority:
                 rem_prio = [sid for sid in coop_priority if sid not in self._unavailable_strategies]
-                fast_targets = set(rem_prio[:1] if ((is_alphaark_orig or is_alphaark_bw) and rem_prio and rem_prio[0] == "band_bonus") else rem_prio[:3])
+                prefer_first = (is_alphaark_orig or is_alphaark_bw) and rem_prio and rem_prio[0] == native_opening[0]
+                fast_targets = set(rem_prio[:1] if prefer_first else rem_prio[:3])
                 min_fast_hits = 1
             elif scan_strategy:
                 fast_targets = {scan_strategy}
@@ -10360,7 +10348,7 @@ class StrongholdAgentController:
                 fast_targets = {"band_damaztic"}
                 min_fast_hits = 1
             elif is_alphaark_orig or is_alphaark_bw:
-                fast_targets = {"band_bonus"}
+                fast_targets = {native_opening[0]}
                 min_fast_hits = 1
             elif preferred_ids:
                 fast_targets = {preferred_ids[0]}
@@ -10650,14 +10638,8 @@ class StrongholdAgentController:
                                 or (not avail_pool and self._is_force_continue())
                             )
                         elif is_alphaark_orig or is_alphaark_bw:
-                            top_need = (
-                                "band_bonus"
-                                if (
-                                    "band_bonus" not in self._unavailable_strategies
-                                    and "band_bonus" not in tried_in_call
-                                )
-                                else ""
-                            )
+                            top_need = next((sid for sid in native_opening
+                                             if sid not in self._unavailable_strategies and sid not in tried_in_call), "")
                             need_more_scan = bool((top_need and top_need not in avail_ids_now) or not avail_pool)
                         elif preferred_ids:
                             rem_pref_now = [
@@ -11392,6 +11374,12 @@ class StrongholdAgentController:
         if self.read_manual_control()["paused"]:
             return {"step": step, "clicked": False, "reason": "paused"}
 
+        if step == "search_coop":
+            if (cfg.get("auto_next") is not True or cfg.get("play_mode") != PLAY_MODE_COOP
+                    or self._play_mode != PLAY_MODE_COOP
+                    or (self._locked_runtime_cfg or {}).get("play_mode", PLAY_MODE_COOP) != PLAY_MODE_COOP):
+                return {"step": step, "clicked": False, "reason": "coop_search_disabled"}
+
         image = controller.post_screencap().wait().get()
         if image is None or getattr(image, "size", 0) == 0:
             return {"step": step, "clicked": False, "reason": "empty_frame"}
@@ -11400,7 +11388,21 @@ class StrongholdAgentController:
         actor = NativeMaaActions(controller, self.geo, w, h, dry_run=dry_run, before_input=self._check_control_input)
 
         res_label = ""
+        tap: tuple[int, int] | None = None
         hold_report = step == "settlement" and not cfg.get("auto_next", True)
+        if step == "search_coop":
+            # 大厅和难度页共用右下角，不能复用上一次的按钮名或点击框。
+            target = self.vision.coop_search_target(context, image)
+            if target is None:
+                _safe_print("[联机连打] 未确认大厅、难度页或可用的搜寻按钮，等待下一帧复核")
+                return {"step": step, "clicked": False, "reason": "coop_lobby_unconfirmed"}
+            label, point = target
+            if time.monotonic() < self._coop_search_retry_after.get(label, 0.0):
+                return {"step": step, "clicked": False, "reason": "coop_search_pending"}
+            mc = self.read_manual_control()
+            if mc.get("paused") or mc.get("pending_commands") or mc.get("control_unavailable"):
+                return {"step": step, "clicked": False, "reason": "manual_control"}
+            tap = (point.x, point.y)
         if step == "settlement" and (cfg.get("personal_report") or cfg.get("team_report")) and not hold_report:
             # 联机个人战报的匹配框是标题，不能盲点标题。只在同一新帧同时确认
             # 胜负标题和右下角「下一步」时记账并翻页，后续队伍页继续沿用结算去重。
@@ -11432,10 +11434,11 @@ class StrongholdAgentController:
             b = labels[0][1]
             box = (b.x, b.y, b.w, b.h)
         # 过场期间的未确认读帧没有点击，不应计入卡住重试次数。
-        if step == self._flow_last_step:
+        flow_step = label if step == "search_coop" else step
+        if flow_step == self._flow_last_step:
             self._flow_repeat += 1
         else:
-            self._flow_last_step = step
+            self._flow_last_step = flow_step
             self._flow_repeat = 1
 
         if step == "settlement" and not self._match_settled:
@@ -11470,7 +11473,6 @@ class StrongholdAgentController:
         if hold_report:
             return {"step": step, "clicked": False, "result": res_label, "reason": "report_kept"}
 
-        tap: tuple[int, int] | None = None
         if step == "confirm_info":
             hit, _, _ = self.detect_and_store_bans(context, image, force=True)
             if not hit:
@@ -11563,7 +11565,7 @@ class StrongholdAgentController:
                         tap = (int(bx[0]) + int(bx[2]) // 2, int(bx[1]) + int(bx[3]) // 2)
                 except Exception:
                     tap = None
-        elif box is not None:
+        elif tap is None and box is not None:
             try:
                 bx = tuple(box)
                 if len(bx) >= 4 and int(bx[2]) > 0 and int(bx[3]) > 0:
@@ -11580,7 +11582,10 @@ class StrongholdAgentController:
         from agent.geometry import PixelPoint
 
         actor.click(PixelPoint(*tap), f"自动开局:{label}")
-        if step == "enter_solo" and not dry_run and self._last_turn_round > 0 and not self._match_settled:
+        if step == "search_coop" and not dry_run:
+            # 匹配请求可能有延迟。若点击丢失，冷却后仍须重新确认完整大厅。
+            self._coop_search_retry_after[label] = time.monotonic() + 15.0
+        if step in ("enter_solo", "search_coop") and not dry_run and self._last_turn_round > 0 and not self._match_settled:
             # 结算动画被跳过时也可能直接回到首页，避免旧地图、禁选和阵容带进下一局。
             self.reset_match_state()
 
@@ -12499,12 +12504,11 @@ class StrongholdAgentController:
         difficulty_mode: str | None = None,
     ) -> OnnxStrongholdBrain:
         norm_mode = self._normalize_brain_mode(mode)
-        low_mp = str(model_path).lower()
-        if ("alphaark" in low_mp or "unified_metav3" in low_mp) and (
-                model_path not in ("alphaark", "alphaark_stable", "alphaark_bloodwolf", "alphaark_damaztic", "unified_metav3", "unified_metav3_carry", "alphaark_rain_hs5", "alphaark_carry_v2", "alphaark_carry_v23")
+        if reserved_onnx_name(str(model_path)) and (
+                model_path not in NATIVE_IDS
                 or norm_mode != "onnx"
                 or focus_faction):
-            raise ValueError("AlphaArk 只能通过模型标识 alphaark / alphaark_stable / alphaark_bloodwolf / alphaark_damaztic / unified_metav3 / unified_metav3_carry / alphaark_rain_hs5 / alphaark_carry_v2 / alphaark_carry_v23 运行，不能搭配阵营脚本")
+            raise ValueError(f"AlphaArk 只能通过模型标识 {' / '.join(NATIVE_IDS)} 运行，不能搭配阵营脚本")
         is_rule = norm_mode in RULE_BRAIN_MODES
         model_path = self._effective_model_path(norm_mode, model_path, focus_faction)
         eff_focus = self._infer_model_focus_faction(model_path, focus_faction) if is_rule else None
@@ -12512,7 +12516,7 @@ class StrongholdAgentController:
         eff_diff = str(difficulty_mode or "").strip() if not is_rule else ""
         key = (norm_mode, "" if is_rule else model_path, eff_focus or "", selected_mode, eff_diff)
         if key not in self._brains:
-            if model_path in ("alphaark", "alphaark_stable", "alphaark_bloodwolf", "alphaark_damaztic", "unified_metav3", "unified_metav3_carry", "alphaark_rain_hs5", "alphaark_carry_v2", "alphaark_carry_v23"):
+            if model_path in NATIVE_IDS:
                 from agent.alphaark_policy import AlphaArkBrain
                 br = AlphaArkBrain(
                     data_dir=self.data_dir,
@@ -13742,6 +13746,19 @@ class StrongholdAgentController:
                 self._maybe_unlock_override_on_round(st.round_num, None)
             self._reconcile_live_state_with_locks(st, None)
         self._last_live_state = st
+        notice = self.vision.coop_wait_notice(context, image) if not hit and is_coop and context is not None else None
+        if notice in ("coop_reconnecting", "coop_restriction"):
+            if notice == "coop_restriction":
+                phase, message = "联机限制提示", "游戏提示将限制联合模拟，请查看游戏内通知"
+            else:
+                phase, message = "联机重连中", "游戏显示「等待重新连接中」，正在等待客户端恢复连接"
+            now = time.monotonic()
+            changed = self._last_phase_tag != phase
+            if changed or now - self._last_wait_log_ts >= 30.0:
+                self._last_wait_log_ts = now
+                _safe_print(f"[{phase}] {message}")
+            self._save_ai_memory_snapshot(phase=phase, min_interval=0.0 if changed else 0.8)
+            return False, {"round": st.round_num, "is_rest_phase": False, "is_ready": False, "source": notice}
         self._save_ai_memory_snapshot(phase="发现休整期" if hit else "等待休整期", min_interval=0.8 if is_coop else 1.5)
         if not hit and context is not None:
             now = time.monotonic()
@@ -14400,17 +14417,7 @@ class StrongholdAgentController:
             geo.ocr_boss_rest = previous
 
     def _ocr_rest_actions(self, context: Any, controller: Any, cfg: dict[str, Any]) -> dict[str, Any]:
-        alphaark = cfg.get("model_path") in (
-            "alphaark",
-            "alphaark_stable",
-            "alphaark_bloodwolf",
-            "alphaark_damaztic",
-            "unified_metav3",
-            "unified_metav3_carry",
-            "alphaark_carry_v2",
-            "alphaark_carry_v23",
-            "alphaark_rain_hs5",
-        )
+        alphaark = cfg.get("model_path") in NATIVE_IDS
         model_only = route_decision_mode(
             self._normalize_brain_mode(cfg.get("brain")), str(cfg.get("model_path") or ""), cfg.get("decision_mode"),
         ) == MODEL

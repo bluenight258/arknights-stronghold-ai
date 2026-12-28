@@ -22,6 +22,8 @@ import re
 import sys
 from typing import Any
 
+from .model_catalog import shared_data
+
 _AGENT_DIR = Path(__file__).resolve().parent
 _MAA_ROOT = _AGENT_DIR.parent
 _WORKSPACE = _MAA_ROOT.parent
@@ -238,9 +240,8 @@ def _resolve_sources(data_dir: str | Path | None) -> tuple[Path | None, Path | N
         found_strat = strat_path if strat_path.is_file() else None
         bands_candidates = (
             base / "bands.json",
-            base.parent / "models" / "alphaark" / "data" / "bands.json",
-            _MAA_ROOT / "models" / "alphaark" / "data" / "bands.json",
-            _MAA_ROOT / "models" / "alphaark_bloodwolf" / "data" / "bands.json",
+            shared_data(base.parent / "models", "bands.json") / "bands.json",
+            shared_data(_MAA_ROOT / "models", "bands.json") / "bands.json",
         )
         # 显式传入不含 strategies.json 的目录时，仅当该目录自带 bands.json 才使用之，
         # 否则返回 (None, None) 以触发可控的内置兜底逻辑
@@ -255,13 +256,9 @@ def _resolve_sources(data_dir: str | Path | None) -> tuple[Path | None, Path | N
         _RL_DIR / "data" / "strategies.json",
         _MAA_ROOT / "resource" / "data" / "strategies.json",
     )
-    bands_candidates = (
-        _MAA_ROOT / "models" / "alphaark" / "data" / "bands.json",
-        _MAA_ROOT / "models" / "alphaark_bloodwolf" / "data" / "bands.json",
-    )
+    bands = shared_data(_MAA_ROOT / "models", "bands.json") / "bands.json"
     found_strat = next((p for p in strat_candidates if p.is_file()), None)
-    found_bands = next((p for p in bands_candidates if p.is_file()), None)
-    return found_strat, found_bands
+    return found_strat, bands if bands.is_file() else None
 
 
 def _read_json_safe(path: Path | None) -> Any:

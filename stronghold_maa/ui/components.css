@@ -177,7 +177,7 @@ body {
   background: var(--ok);
   box-shadow: 0 0 0 4px rgba(70, 214, 166, 0.22);
 }
-.dot.stopping {
+.dot.stopping, .dot.warning {
   background: var(--amber);
   box-shadow: 0 0 0 4px rgba(245, 184, 100, 0.22);
 }

@@ -12,16 +12,26 @@ SetDateSave off
 !include "LogicLib.nsh"
 !include "x64.nsh"
 
-!define APP "卫戍协议助手 V${VERSION}"
+!ifdef ON_DEMAND
+    !define APP "卫戍协议助手 V${VERSION} 按需版"
+    !define INSTALL_ID "${VERSION}-OnDemand"
+    !define FEATURES "Python、桌面控制台和 OCR 资源，决策模型可在「模型库」按需安装"
+    !define COMPONENTS "包含单人和联机模式、悬浮窗、抓包组件、OCR 和模型库客户端。"
+!else
+    !define APP "卫戍协议助手 V${VERSION}"
+    !define INSTALL_ID "${VERSION}"
+    !define FEATURES "Python、桌面控制台、OCR 资源和模型"
+    !define COMPONENTS "包含单人和联机模式、悬浮窗、抓包组件、OCR 与本地模型。"
+!endif
 !define MENU "$SMPROGRAMS\${APP}"
 !define DESKTOP_LINK "$DESKTOP\${APP}.lnk"
-!define REGKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\StrongholdMAA-${VERSION}"
+!define REGKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\StrongholdMAA-${INSTALL_ID}"
 !define HOME "https://github.com/bluenight258/arknights-stronghold-ai"
 
 Name "${APP}"
 OutFile "StrongholdMAA.exe"
-InstallDir "$LOCALAPPDATA\Programs\StrongholdMAA\V${VERSION}"
-VIProductVersion "${VERSION}"
+InstallDir "$LOCALAPPDATA\Programs\StrongholdMAA\V${INSTALL_ID}"
+VIProductVersion "${WIN_VERSION}"
 VIAddVersionKey /LANG=2052 "ProductName" "StrongholdMAA"
 VIAddVersionKey /LANG=2052 "FileDescription" "${APP} 安装程序"
 VIAddVersionKey /LANG=2052 "FileVersion" "${VERSION}"
@@ -35,7 +45,7 @@ ShowUninstDetails nevershow
 !define MUI_UNICON "stronghold.ico"
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "安装 ${APP}"
-!define MUI_WELCOMEPAGE_TEXT "本工具免费提供，内置 Python、桌面控制台、OCR 资源和模型。$\r$\n$\r$\n程序仅为当前用户安装。请保留旧版和自己的预设，并选择一个新的空目录。$\r$\n$\r$\n启动抓包时可从开始菜单选择「管理员启动」。本安装程序不会安装抓包驱动。"
+!define MUI_WELCOMEPAGE_TEXT "本工具免费提供，内置 ${FEATURES}。$\r$\n$\r$\n程序仅为当前用户安装。请保留旧版和自己的预设，并选择一个新的空目录。$\r$\n$\r$\n启动抓包时可从开始菜单选择「管理员启动」。本安装程序不会安装抓包驱动。"
 !define MUI_FINISHPAGE_TITLE "安装完成"
 !define MUI_FINISHPAGE_TEXT "从开始菜单的「${APP}」文件夹启动。首次使用建议先运行「离线自检」。$\r$\n$\r$\n「遇障强制继续」和「识别不清时点详情栏查名」默认开启，可在控制台的「人工接管」中调整。"
 
@@ -132,7 +142,7 @@ Section "创建桌面快捷方式" Shortcut
 SectionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
-    !insertmacro MUI_DESCRIPTION_TEXT ${Main} "包含单人和联机模式、悬浮窗、抓包组件、OCR 与本地模型。"
+    !insertmacro MUI_DESCRIPTION_TEXT ${Main} "${COMPONENTS}"
     !insertmacro MUI_DESCRIPTION_TEXT ${Shortcut} "在当前用户的桌面创建普通启动快捷方式。管理员启动入口位于开始菜单中。"
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 

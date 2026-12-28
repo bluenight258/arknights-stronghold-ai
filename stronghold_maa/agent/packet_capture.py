@@ -104,7 +104,6 @@ FORBIDDEN_INJECTION_SYMBOLS: tuple[str, ...] = (
 _ROOT_MAA = Path(__file__).resolve().parent.parent
 _WORKSPACE = _ROOT_MAA.parent
 _DEFAULT_RL_DATA = _WORKSPACE / "stronghold_rl_ai" / "data"
-_DEFAULT_AA_DATA = _ROOT_MAA / "models" / "alphaark" / "data"
 
 _BUILTIN_OPERATOR_ALIASES: dict[str, str] = {
     "char_103_angel": "能天使",
@@ -203,7 +202,9 @@ class StrongholdCatalogMapper:
 
     def __init__(self, data_dir: Path | None = None, alphaark_data_dir: Path | None = None):
         self.data_dir = _resolve_rl_data_dir(data_dir)
-        self.aa_data_dir = Path(alphaark_data_dir) if alphaark_data_dir is not None else _DEFAULT_AA_DATA
+        from .model_catalog import shared_data
+        self.aa_data_dir = (Path(alphaark_data_dir) if alphaark_data_dir is not None
+                            else shared_data(_ROOT_MAA / "models", "chess.json", "items.json"))
         self.operator_names: set[str] = set()
         self.equipment_names: set[str] = set()
         self.strategy_ids: set[str] = set()

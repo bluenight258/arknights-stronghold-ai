@@ -67,6 +67,13 @@ def _single_instance(fn):
     @wraps(fn)
     def guarded(*args, **kwargs):
         lock = file_lock(debug_dir(_ROOT) / "run_live.lock", timeout=0)
+        if (_ROOT / "model_library" / "activation").exists():
+            from agent.model_store import ModelStore
+            try:
+                ModelStore(_ROOT).recover_before_start()
+            except Exception as exc:
+                print(f"模型库正在更新或恢复失败（{type(exc).__name__}），已取消启动。", flush=True)
+                return 5
         try:
             with lock:
                 return fn(*args, **kwargs)
@@ -559,6 +566,11 @@ def _auto_flow_override(
             }
     if normalize_play_mode(play_mode) == PLAY_MODE_COOP:
         if auto_next:
+            nodes["Stronghold_FlowCoopSearch"] = {
+                "enabled": True,
+                "custom_action_param": {"step": "search_coop", "play_mode": PLAY_MODE_COOP,
+                                        "auto_next": True},
+            }
             # 联机分两页。本人结果只在「下一步」出现前可读，返回主页页展示全队。
             # 通关后右下角还有「继续搜寻」，此时「返回主页」左移到 x≈915@1280。
             for name in ("Stronghold_FlowReturnHome", "Stronghold_FlowReturnHomeOcr"):
@@ -671,6 +683,14 @@ def run_task(
             "models/best.onnx",
             avoid_covenants=avoid_list,
         )
+    if brain_mode == "onnx" and str(preview_model_path).lower().endswith(".onnx") and mode != "check":
+        from agent.model_store import ModelStore
+        from agent.model_catalog import ModelError
+        try:
+            ModelStore(_ROOT).check_play_mode(preview_model_path, eff_play_mode, verify_files=True)
+        except ModelError as exc:
+            print(f"模型库检查未通过，未连接设备。{exc}", flush=True)
+            return 4
     brain = core._get_brain(
         brain_mode,
         preview_model_path,
@@ -678,6 +698,10 @@ def run_task(
         decision_mode=selected_mode,
         difficulty_mode="mode_multi_abyss" if eff_play_mode == PLAY_MODE_COOP else None,
     )
+    if (mode != "check" and brain_mode == "onnx" and (_ROOT / "models.on-demand").is_file()
+            and str(preview_model_path).lower().endswith(".onnx") and brain.session is None):
+        print("按需版未加载决策模型，未连接设备。请先在模型库安装，并用 --model 指定模型。", flush=True)
+        return 4
     if mode not in ("check", "advisor") and selected_mode == MODEL and brain.session is None:
         print(f"AI 原始决策无法加载 {preview_model_path}，未连接设备。请检查模型或切换规则辅助。", flush=True)
         return 4

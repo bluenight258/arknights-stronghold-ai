@@ -31,10 +31,10 @@ def test_late_status_cannot_erase_prediction_or_restore_reset_memory(
     assert qt_browser.open(live_server["base_url"] + "/")
     qt_browser.wait_for(
         "metadataReady && connected && "
-        """document.querySelector('#selModel option[value="models/solo20_junge_tiny3.onnx"]') !== null"""
+        """document.querySelector('#selModel option[value="models/local_e2e.onnx"]') !== null"""
     )
     assert qt_browser.set_value("#selBrain", "onnx")
-    assert qt_browser.set_value("#selModel", "models/solo20_junge_tiny3.onnx")
+    assert qt_browser.set_value("#selModel", "models/local_e2e.onnx")
     assert qt_browser.click("#dtabEditor")
     assert qt_browser.set_value("#edRound", 6)
     assert qt_browser.set_value("#edMoney", 15)

@@ -22,6 +22,150 @@ def workbench(tmp_path, live_server_factory, qt_browser, monkeypatch):
     assert not qt_browser.console_errors
 
 
+def test_model_endpoints_are_local_and_never_accept_paths(tmp_path, live_server_factory):
+    service = live_server_factory(tmp_path)
+    client = service["client"]
+    path = "/api/model-library"
+    external = {"Origin": "https://example.invalid"}
+    assert client.get(path, headers=external).status_code == 403
+    assert client.post(path, {"action": "sync"}, headers=external).status_code == 403
+    assert client.post_raw(path, b"{}", content_type="text/plain").status_code == 403
+    assert client.post_raw(path, b"{").status_code == 400
+    assert client.post(path, {"action": "install", "id": "alphaark", "url": "x"}).status_code == 409
+    assert client.post(path, {"action": "import-onnx", "path": "x"}).status_code == 409
+    assert client.post(path, {"action": "check", "automatic": "false"}).status_code == 409
+    assert client.post(path, {"action": "check", "automatic": True, "url": "x"}).status_code == 409
+    assert client.post(path, {"action": "check", "automatic": False}, headers=external).status_code == 403
+    assert client.post(path, {"action": "seen", "source": "community", "token": "old"}).status_code == 409
+    assert not (tmp_path / "model_library").exists()
+
+
+def test_model_library_offline_refresh_filter_and_error(workbench, monkeypatch):
+    page, ctrl = workbench
+    from agent.model_catalog import ModelError
+
+    items = []
+
+    def sync(*, automatic):
+        if automatic:
+            return False
+        items.extend([
+            dict(id="example", adapter="onnx", name="ONNX 试验", version="1",
+                 description="<img src=x onerror=alert(1)>", installed=None,
+                 present=False, published=True, versions=[], download_bytes=1024),
+            dict(id="alphaark", adapter="alphaark", name="原版", version="2",
+                 description="测试", installed="1", present=True, published=True,
+                 versions=["1"], download_bytes=4096),
+        ])
+        return True
+
+    def fail(key, report, *, expected_version):
+        assert key == "example" and expected_version == "1"
+        raise ModelError("文件校验失败")
+
+    monkeypatch.setattr(ctrl.library, "list", lambda: {"models": items})
+    monkeypatch.setattr(ctrl.model_feeds, "request", sync)
+    monkeypatch.setattr(ctrl.library, "install", fail)
+    assert page.click(".library-open")
+    page.wait_for("byId('libraryNotice').textContent.includes('检查更新')")
+    assert items == []
+    assert page.click("#librarySync")
+    page.wait_for("byId('libraryRows').children.length === 2")
+    assert not page.eval_js("!!byId('libraryRows').querySelector('img')")
+    assert page.click("#libraryFilters [data-filter='updates']")
+    assert page.eval_js("byId('libraryRows').children.length === 1")
+    assert page.click("#libraryFilters [data-filter='all']")
+    page.eval_js("byId('librarySearch').value='onnx', byId('librarySearch').dispatchEvent(new Event('input'))")
+    assert page.eval_js("byId('libraryRows').children.length === 1")
+    assert page.click("#libraryRows [data-model-id='example'] button")
+    page.wait_for("byId('libraryNotice').textContent === '文件校验失败'")
+    assert page.eval_js("!byId('librarySync').disabled")
+    assert not ctrl._proc
+
+
+def test_model_library_background_updates_before_open(tmp_path, live_server_factory, qt_browser, monkeypatch):
+    from model_feed_fixture import community, install_demo, official
+
+    shutil.copytree(MAA_ROOT / "ui", tmp_path / "ui")
+    server = live_server_factory(tmp_path)
+    ctrl, page = server["controller"], qt_browser
+    monkeypatch.setattr(ctrl, "discover_devices", lambda: {"adb": [], "win32": []})
+    install_demo(ctrl.library)
+    feeds, calls = ctrl.model_feeds, []
+    responses = {"official": official(2, "2", add=True), "community": community()}
+
+    def fetch(source):
+        calls.append(source)
+        return responses[source]
+
+    monkeypatch.setattr(feeds, "_fetch", fetch)
+    feeds.automatic = True
+    assert page.open(server["base_url"] + "/")
+    page.wait_for("connected && metadataReady && !byId('librarySync').disabled && "
+                  "document.querySelector('.library-open.library-unread') !== null")
+    assert not page.eval_js("byId('utilityDock').open")
+    assert sorted(calls) == ["community", "official"]
+    assert page.eval_js("document.querySelector('.library-open').title.includes('1 个模型可更新')")
+    assert page.click(".library-open")
+    page.wait_for("byId('utilityDock').open && byId('libraryRows').textContent.includes('新上架')")
+    assert page.click("#librarySeen")
+    page.wait_for("byId('librarySeen').hidden && !byId('libraryRows').textContent.includes('新上架')")
+    assert page.click("#libraryFilters [data-filter='updates']")
+    page.wait_for("byId('libraryRows').children.length === 1 && byId('libraryRows').textContent.includes('1 → 2')")
+    assert page.click("#libraryFilters [data-filter='community']")
+    page.wait_for("byId('libraryRows').textContent.includes('新收录')")
+    assert page.eval_js("byId('libraryRows').textContent.includes('<img src=x>') && "
+                        "!byId('libraryRows').querySelector('img, script, a') && "
+                        "!byId('libraryRows').textContent.includes('安装')")
+    assert page.click("#librarySeen")
+    page.wait_for("byId('librarySeen').hidden && !byId('libraryRows').textContent.includes('新收录')")
+    assert len(calls) == 2
+    assert page.eval_js("document.querySelector('.library-open').title === '1 个模型可更新'")
+    responses["community"] = community("b" * 64, day="13")
+    responses["official"] = b"bad"
+    assert page.click("#librarySync")
+    page.wait_for("!byId('librarySync').disabled && byId('libraryCloud').classList.contains('failed') && "
+                  "byId('libraryRows').textContent.includes('有变化')")
+    assert len(calls) == 4
+    assert page.click("#libraryFilters [data-filter='updates']")
+    assert page.eval_js("byId('libraryRows').textContent.includes('1 → 2')")
+    assert not ctrl._proc and not ctrl._model_job["busy"] and not page.console_errors
+    assert (ctrl.library.models / "demo.onnx").read_bytes() == b"demo1"
+
+
+def test_visible_workbench_retries_then_checks_again_without_clicks(tmp_path, live_server_factory,
+                                                                  qt_browser, monkeypatch):
+    from agent import model_feeds
+    from model_feed_fixture import community, official
+
+    shutil.copytree(MAA_ROOT / "ui", tmp_path / "ui")
+    server = live_server_factory(tmp_path)
+    ctrl, page = server["controller"], qt_browser
+    monkeypatch.setattr(ctrl, "discover_devices", lambda: {"adb": [], "win32": []})
+    monkeypatch.setattr(model_feeds, "RETRY", 0.5)
+    monkeypatch.setattr(model_feeds, "INTERVAL", 1)
+    ctrl.model_feeds.automatic = True
+    calls = {"official": 0, "community": 0}
+
+    def fetch(source):
+        calls[source] += 1
+        if source == "community":
+            if calls[source] == 1:
+                raise OSError("offline")
+            return community()
+        count = min(3, calls[source])
+        return official(count, str(count))
+
+    monkeypatch.setattr(ctrl.model_feeds, "_fetch", fetch)
+    assert page.open(server["base_url"] + "/")
+    page.wait_for("byId('libraryCloudStatus').textContent.includes('正式目录 R3') && "
+                  "byId('libraryCloudStatus').textContent.includes('社区 1 条新动态') && "
+                  "!byId('librarySync').disabled", timeout_sec=14)
+    assert min(calls.values()) >= 3
+    assert not page.eval_js("byId('utilityDock').open")
+    assert not ctrl._proc and not ctrl.model_feeds.snapshot()["errors"] and not page.console_errors
+
+
 def test_ready_review_threshold_survives_reload(workbench):
     page, controller = workbench
     assert page.click("#openSettings")
@@ -944,3 +1088,134 @@ def test_response_handles_disconnected_workbench_only(error):
         obj._send_bytes(b"abc", "image/png")
         assert obj.close_connection
         obj.wfile.write.assert_called_once()
+
+
+def test_community_ui_reuse_install_verify_and_hides_unlicensed(
+    tmp_path, live_server_factory, qt_browser, monkeypatch
+):
+    """验证社区页零下载复用、安装后校验、无许可与非 HTTPS 条目隐藏安装按钮且无敏感路径泄露。"""
+    import hashlib
+    from agent import model_catalog as catalog
+
+    shutil.copytree(MAA_ROOT / "ui", tmp_path / "ui")
+    cache_dir = tmp_path / "community_cache"
+    weights = b"cached-community-weights-payload"
+    sha = hashlib.sha256(weights).hexdigest()
+    local_file = cache_dir / "cached_demo" / "data" / "weights.bin"
+    local_file.parent.mkdir(parents=True)
+    local_file.write_bytes(weights)
+    monkeypatch.setenv("STRONGHOLD_COMMUNITY_CACHE_DIR", str(cache_dir))
+    monkeypatch.setattr(catalog, "download_community", lambda *args: pytest.fail("禁止触发网络下载"))
+    monkeypatch.setattr(catalog, "download", lambda *args: pytest.fail("禁止触发网络下载"))
+
+    manifest = json.dumps({
+        "schema": 1,
+        "updated_at_utc": "2026-12-28T00:00:00Z",
+        "pack_count": 3,
+        "packs": [
+            {
+                "pack_id": "cached_demo",
+                "name": "本地缓存示例",
+                "source_repo": "author/cached",
+                "release_tag": "v1.0.0",
+                "integration_mode": "pytorch_checkpoint",
+                "auto_download_default": True,
+                "code_license": "MIT",
+                "weights_license": "MIT",
+                "runtime_notes": "测试本地零下载复用",
+                "files": [{
+                    "local_relpath": "data/weights.bin",
+                    "size_bytes": len(weights),
+                    "sha256": sha,
+                    "url": "https://github.com/author/cached/releases/download/v1.0.0/weights.bin",
+                }],
+            },
+            {
+                "pack_id": "private_url_demo",
+                "name": "私有协议示例",
+                "source_repo": "author/private",
+                "release_tag": "v1.0.0",
+                "integration_mode": "onnx_maa_classify",
+                "auto_download_default": True,
+                "code_license": "MIT",
+                "weights_license": "MIT",
+                "runtime_notes": "测试非安全地址禁止获取",
+                "files": [{
+                    "local_relpath": "data/model.onnx",
+                    "size_bytes": 5,
+                    "sha256": "a" * 64,
+                    "url": "file:///private/secret.onnx",
+                }],
+            },
+            {
+                "pack_id": "unlicensed_demo",
+                "name": "无许可示例",
+                "source_repo": "author/unlicensed",
+                "release_tag": "v1.0.0",
+                "integration_mode": "pytorch_checkpoint",
+                "auto_download_default": False,
+                "code_license": "NONE",
+                "weights_license": "未声明",
+                "runtime_notes": "测试无许可禁止获取",
+                "files": [{
+                    "local_relpath": "data/no_license.bin",
+                    "size_bytes": 12,
+                    "sha256": "b" * 64,
+                    "url": "https://github.com/author/unlicensed/releases/download/v1.0.0/no_license.bin",
+                }],
+            },
+        ],
+    }).encode("utf-8")
+
+    server = live_server_factory(tmp_path)
+    ctrl, page = server["controller"], qt_browser
+    monkeypatch.setattr(ctrl, "discover_devices", lambda: {"adb": [], "win32": []})
+    ctrl.model_feeds.automatic = False
+    with ctrl.library.connect() as db, db:
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS model_feeds (source TEXT PRIMARY KEY, "
+            "checked INTEGER, body BLOB, seen TEXT)"
+        )
+        db.execute(
+            "INSERT OR REPLACE INTO model_feeds VALUES(?,?,?,?)",
+            ("community", 1735344000, manifest, "{}"),
+        )
+
+    assert page.open(server["base_url"] + "/")
+    page.wait_for("connected && metadataReady && !byId('btnStart').disabled")
+    assert page.click(".library-open")
+    page.wait_for("!byId('libraryFilters').querySelector('[data-filter=\"community\"]').hidden")
+    assert page.click("#libraryFilters [data-filter='community']")
+    page.wait_for("byId('libraryRows').querySelectorAll('[data-community-id]').length === 3")
+
+    # 1) 本地命中包出现「可零下载复用」与「复用并登记」按钮。
+    cached_text = page.eval_js("byId('libraryRows').querySelector('[data-community-id=\"cached_demo\"]').textContent")
+    assert "可零下载复用" in cached_text and "复用并登记" in cached_text
+
+    # 2) file:///private 合成包不出现「安装」或「复用并登记」按钮。
+    priv_text = page.eval_js("byId('libraryRows').querySelector('[data-community-id=\"private_url_demo\"]').textContent")
+    assert "安装" not in priv_text and "复用并登记" not in priv_text
+
+    # 3) 无许可包显示「未声明许可」且不出现「安装」或「复用并登记」按钮。
+    unlic_text = page.eval_js("byId('libraryRows').querySelector('[data-community-id=\"unlicensed_demo\"]').textContent")
+    assert "未声明许可" in unlic_text and "安装" not in unlic_text and "复用并登记" not in unlic_text
+
+    # 检查 API 与 DOM 绝无敏感路径或 file:// 泄露。
+    api_resp = server["client"].get("/api/model-library")
+    assert api_resp.status_code == 200
+    api_dump = json.dumps(api_resp.json(), ensure_ascii=False)
+    dom_dump = page.eval_js("document.body.innerText")
+    for leaked in ("file://", str(cache_dir), str(tmp_path), "private/secret.onnx"):
+        assert leaked not in api_dump
+        assert leaked not in dom_dump
+
+    # 点击「复用并登记」后零网络落盘，状态切换为「权重已落盘」并出现「校验」按钮。
+    assert page.click("[data-community-id='cached_demo'] button.btn-primary")
+    page.wait_for(
+        "byId('libraryRows').querySelector('[data-community-id=\"cached_demo\"]').textContent.includes('权重已落盘') && "
+        "byId('libraryRows').querySelector('[data-community-id=\"cached_demo\"]').textContent.includes('校验')",
+        timeout_sec=10,
+    )
+    assert page.click("[data-community-id='cached_demo'] button")
+    page.wait_for("byId('libraryNotice').textContent.includes('校验通过')", timeout_sec=10)
+    assert not ctrl._proc and not ctrl._model_job["busy"] and not page.console_errors

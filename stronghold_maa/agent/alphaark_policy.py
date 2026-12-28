@@ -16,12 +16,23 @@ import unicodedata
 from typing import Any, Sequence
 
 from .alphaark_ready import ranked_probabilities
+from .model_catalog import shared_data
+from .model_registry import (
+    ALPHAARK_MODEL_ID as ID, ALPHAARK_STABLE_ID as STABLE_ID,
+    ALPHAARK_BLOODWOLF_ID as BLOODWOLF_ID, ALPHAARK_DAMAZTIC_ID as DAMAZTIC_ID,
+    ALPHAARK_CARRY_V2_ID as CARRY_V2_ID, ALPHAARK_CARRY_V23_ID as CARRY_V23_ID,
+    UNIFIED_METAV3_ID, UNIFIED_CARRY_ID, NATIVE_CARRY_IDS, UNIFIED_IDS,
+    COMMUNITY_NATIVE_IDS, COMMUNITY_NATIVE_PREFERRED,
+    CARRY_V4_PREFERRED, NATIVE_PROFILES,
+)
+from .alphaark_community import COMMUNITY_ROOTS, community_runtimes
 from .alphaark_rain import RAIN_ID, RAIN_LABEL, RAIN_ROOT, rain_runtime
 from .alphaark_runtime import (
     AlphaArkError,
     BLOODWOLF_ROOT,
     CARRY_V2_ROOT,
     CARRY_V23_ROOT,
+    CARRY_V4_ROOTS,
     DAMAZTIC_ROOT,
     ROOT,
     STABLE_ROOT,
@@ -29,6 +40,7 @@ from .alphaark_runtime import (
     bloodwolf_runtime,
     carry_v2_runtime,
     carry_v23_runtime,
+    carry_v4_runtimes,
     damaztic_runtime,
     runtime,
     stable_runtime,
@@ -50,16 +62,6 @@ from .alphaark_sim_rerank import (
     prediction_score,
 )
 
-ID = "alphaark"
-STABLE_ID = "alphaark_stable"
-BLOODWOLF_ID = "alphaark_bloodwolf"
-DAMAZTIC_ID = "alphaark_damaztic"
-UNIFIED_METAV3_ID = "unified_metav3"
-UNIFIED_CARRY_ID = "unified_metav3_carry"
-CARRY_V2_ID = "alphaark_carry_v2"
-CARRY_V23_ID = "alphaark_carry_v23"
-NATIVE_CARRY_IDS = (CARRY_V2_ID, CARRY_V23_ID)
-UNIFIED_IDS = (UNIFIED_METAV3_ID, UNIFIED_CARRY_ID)
 LABEL = "AlphaArk · 经济 v0.3.2 / 摆位 v0.2.0 / 评分 v0.1.0"
 STABLE_LABEL = "AlphaArk · 原版低换位（原版权重 / 极小换位惩罚 + 防互换）"
 BLOODWOLF_LABEL = "AlphaArk · 血狼电表倒转超叠版（P2 速杀超叠 / 原版摆位+评分）"
@@ -229,7 +231,7 @@ def _resolve_choice_data_root(asset_root: Path | None = None) -> Path:
     if asset_root is not None:
         if (asset_root / "data" / "choices.json").is_file() and (asset_root / "data" / "items.json").is_file():
             return asset_root
-    return ROOT
+    return shared_data(ROOT.parent, "choices.json", "items.json").parent
 
 
 def _load_official_choice_tables(asset_root: Path | None = None) -> dict[str, dict[str, Any]]:
@@ -536,6 +538,11 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             self._asset_root = STABLE_ROOT
             default_runner = stable_runtime
             init_band = BAND
+        elif variant in CARRY_V4_PREFERRED:
+            self.variant = variant
+            self._asset_root = CARRY_V4_ROOTS[variant]
+            default_runner = carry_v4_runtimes[variant]
+            init_band = CARRY_V4_PREFERRED[variant][0]
         elif variant in NATIVE_CARRY_IDS:
             self.variant = variant
             v23 = variant == CARRY_V23_ID
@@ -547,6 +554,11 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             self._asset_root = RAIN_ROOT
             default_runner = rain_runtime
             init_band = BAND
+        elif variant in COMMUNITY_NATIVE_IDS:
+            self.variant = variant
+            self._asset_root = COMMUNITY_ROOTS[variant]
+            default_runner = community_runtimes[variant]
+            init_band = COMMUNITY_NATIVE_PREFERRED.get(variant, (BAND,))[0]
         elif variant in UNIFIED_IDS:
             self.variant = variant
             use_carry = variant == UNIFIED_CARRY_ID
@@ -686,10 +698,14 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             return DAMAZTIC_LABEL
         if self.variant == STABLE_ID:
             return STABLE_LABEL
+        if self.variant in CARRY_V4_PREFERRED:
+            return NATIVE_PROFILES[self.variant].display_name
         if self.variant in NATIVE_CARRY_IDS:
             return CARRY_V23_LABEL if self.variant == CARRY_V23_ID else CARRY_V2_LABEL
         if self.variant == RAIN_ID:
             return RAIN_LABEL
+        if self.variant in COMMUNITY_NATIVE_IDS:
+            return NATIVE_PROFILES[self.variant].display_name
         if self.variant == UNIFIED_CARRY_ID:
             return UNIFIED_CARRY_LABEL
         if self.variant == UNIFIED_METAV3_ID:
@@ -719,36 +735,60 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             return ()
         from env import OperatorSpec
 
-        table = json.loads((self._asset_root / "diy_v3_1_1.json").read_bytes())
+        diy_path = self._asset_root / "diy_v3_1_1.json"
+        if self.variant in COMMUNITY_NATIVE_IDS:
+            profile_path = self._asset_root / "runner_profile.json"
+            if profile_path.is_file():
+                try:
+                    prof = json.loads(profile_path.read_bytes())
+                    custom_diy = str(prof.get("diy_file") or "").strip()
+                    if custom_diy and (self._asset_root / custom_diy).is_file():
+                        diy_path = self._asset_root / custom_diy
+                except (OSError, ValueError):
+                    pass
+        table = json.loads(diy_path.read_bytes())
+        bond_map = {
+            "yanShip": "炎", "sargonShip": "萨尔贡", "victoriaShip": "维多利亚",
+            "kjeragShip": "谢拉格", "egirShip": "阿戈尔", "siracusaShip": "叙拉古",
+            "kazimierzShip": "卡西米尔", "ursusShip": "乌萨斯", "iberiaShip": "伊比利亚",
+            "lethaniaShip": "莱塔尼亚",
+        }
         catalog = copy(self.env.catalog)
         catalog.operators = dict(catalog.operators)
         added = []
-        for rec in table["tiers"]["5"]["cands"]:
-            name = rec["name"]
-            if name not in missing:
+        for tier_key, tier_obj in (table.get("tiers") or {}).items():
+            if not isinstance(tier_obj, dict):
                 continue
-            base = rec["forms"][0]["rec"]
-            covs = tuple({"victoriaShip": "维多利亚", "yanShip": "炎"}[k] for k in base["bonds"])
-            fields = {}
-            for form in rec["forms"]:
-                row = form["rec"]
-                stats = row["stats"]
-                prefix = "e_" if row["isGolden"] else "n_"
-                attrs = dict(atk=stats["atk"], hp=stats["maxHp"], res=stats["res"], block=stats["blockCnt"],
-                             aspd=stats["aspd"], interval=stats["bat"], range_id=row["rangeId"],
-                             range_offsets=tuple((c, -r) for r, c in row["rangeGrid"]), skill_factor=1.0,
-                             stack_rules=())
-                attrs["def"] = stats["def"]
-                fields.update({prefix+k: v for k, v in attrs.items()})
-            # This record is used for display and legality only. The original engine
-            # evaluates the equipped skills, attributes and placement of each form.
-            catalog.operators[name] = OperatorSpec(
-                name=name, tier=5, profession=base["profession"], sub_profession=base["subProfessionId"],
-                core_covenants=covs, additional_covenants=(), all_covenants=covs, is_diy=True,
-                is_melee=base["position"] == "MELEE", is_healer=False, is_arts=base["dmgType"] == "arts",
-                anti_air=base["canHitFly"], max_targets=1, normal_power=0, elite_power=0,
-                is_banker=False, **fields)
-            added.append(name)
+            tier_val = int(tier_key) if str(tier_key).isdigit() else 5
+            for rec in tier_obj.get("cands") or ():
+                name = rec.get("name")
+                if not name or name not in missing or name in catalog.operators:
+                    continue
+                forms = rec.get("forms") or ()
+                if not forms:
+                    continue
+                base = forms[0]["rec"]
+                covs = tuple(bond_map[k] for k in base["bonds"] if k in bond_map)
+                fields = {}
+                for form in forms:
+                    row = form["rec"]
+                    stats = row["stats"]
+                    prefix = "e_" if row["isGolden"] else "n_"
+                    attrs = dict(atk=stats["atk"], hp=stats["maxHp"], res=stats["res"], block=stats["blockCnt"],
+                                 aspd=stats["aspd"], interval=stats["bat"], range_id=row["rangeId"],
+                                 range_offsets=tuple((c, -r) for r, c in row["rangeGrid"]), skill_factor=1.0,
+                                 stack_rules=())
+                    attrs["def"] = stats["def"]
+                    fields.update({prefix+k: v for k, v in attrs.items()})
+                # This record is used for display and legality only. The original engine
+                # evaluates the equipped skills, attributes and placement of each form.
+                catalog.operators[name] = OperatorSpec(
+                    name=name, tier=tier_val, profession=base["profession"], sub_profession=base["subProfessionId"],
+                    core_covenants=covs, additional_covenants=(), all_covenants=covs, is_diy=True,
+                    is_melee=base["position"] == "MELEE", is_healer=False, is_arts=base["dmgType"] == "arts",
+                    anti_air=base["canHitFly"], max_targets=1, normal_power=0, elite_power=0,
+                    is_banker=False, **fields)
+                added.append(name)
         self.env.catalog = catalog
         return tuple(added)
 
@@ -852,8 +892,10 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         for pid in preferred_ids or ():
             if pid in cands:
                 return pid, 0.0
-        if BAND in cands:
-            return BAND, 0.0
+        preferred_defaults = COMMUNITY_NATIVE_PREFERRED.get(self.variant) or CARRY_V4_PREFERRED.get(self.variant, (BAND,))
+        for sid in preferred_defaults:
+            if sid in cands:
+                return sid, 0.0
         for bid in ALPHAARK_DEFAULT_BANDS:
             if bid in cands:
                 return bid, 0.0
@@ -880,6 +922,8 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         self.last_seat: Seat | None = None
         self.advice_limits = None
         self.last_layout: dict = {}
+        if getattr(self, "_strategy_skill_blocked_round", None) != rnd:
+            self._strategy_skill_blocked_round = None
 
     def reset_for_new_match(self):
         super().reset_for_new_match()
@@ -889,7 +933,8 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         if self.variant == DAMAZTIC_ID:
             self.set_strategy(DAMAZTIC_BAND)
         else:
-            self.set_strategy(BAND)
+            preferred_defaults = COMMUNITY_NATIVE_PREFERRED.get(self.variant) or CARRY_V4_PREFERRED.get(self.variant, (BAND,))
+            self.set_strategy(preferred_defaults[0])
 
     def plan_board_deployment(self, *args, **kwargs):
         return self._placed
@@ -1904,6 +1949,15 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         )
         self._read_roster(seat, owner, locked)
         self._read_shop(seat, st)
+        skill_blocked = (
+            getattr(self, "_strategy_skill_blocked_round", None) == rnd
+            or getattr(owner, "_strategy_skill_blocked_round", None) == rnd
+        )
+        q["strategy_skill_ready"] = bool(
+            not skill_blocked
+            and q["band"] == "band_gain"
+            and getattr(st, "strategy_skill_ready", None) is True
+        )
         q.update(froze=self.froze, fielded=sorted(self.fielded), benched=sorted(self.benched),
                  linked=sorted(self.links), links=[list(v) for v in sorted(self.links.items())])
         self.last_seat = seat
@@ -2877,7 +2931,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             raise AlphaArkError("地图尚未确认，请在工作台选择本局地图后继续")
         if incoming is not None:
             q["field_uid"] = incoming
-        if self.variant in (STABLE_ID, *NATIVE_CARRY_IDS, *UNIFIED_IDS):
+        if self.variant in (STABLE_ID, *NATIVE_CARRY_IDS, *UNIFIED_IDS, *COMMUNITY_NATIVE_IDS):
             q.update(
                 move_penalty=STABLE_MOVE_PENALTY,
                 turn_penalty=STABLE_TURN_PENALTY,
@@ -3033,6 +3087,26 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             if self.links.get(row["source"]) == row["target"]:
                 return "该摆位关联已建立"
             return Choice(kind, f"摆位关联「{src['name']}」→「{dst['name']}」", row)
+        if kind == "strategy_skill":
+            if "strategy_skill" in blocked or not q.get("strategy_skill_ready"):
+                return "本回合御守之力未就绪或已冷却"
+            target_uid = row.get("target_uid")
+            if not isinstance(target_uid, int) or isinstance(target_uid, bool):
+                return "主动技目标编号无效"
+            if ("unverified", target_uid) in blocked or ("strategy_skill", target_uid) in blocked:
+                return "主动技目标未核实或已屏蔽"
+            tgt = seat.identity(target_uid)
+            if "cell" in tgt:
+                if "board" in locked:
+                    return "棋盘已锁定"
+                loc = f"场上 {tuple(tgt['cell'])}"
+            elif "slot" in tgt:
+                if "bench" in locked:
+                    return "整备区已锁定"
+                loc = f"整备 #{tgt['slot']}"
+            else:
+                return "主动技目标位置无效"
+            return Choice(kind, f"对「{tgt['name']}」释放御守之力({loc})", row, slot=tgt.get("slot"))
         if kind == "end":
             return Choice(kind, "结束采购，规划站位", row)
         return f"当前客户端无法执行 {kind}"

@@ -116,10 +116,12 @@ def test_t2_f1_05_corrupt_zero_byte_onnx_safe_degradation(
     live_server_factory: Callable[..., dict[str, Any]],
 ) -> None:
     """T2-F1-05: 存在 0 字节损坏白名单 .onnx 时不导致模型扫描或服务闪退，且默认启动自动跳过损坏模型选中另一健康通用模型。"""
-    corrupt_name = "solo20_junge_tiny3.onnx"
-    healthy_name = "solo20_tiny3_facing.onnx"
+    from .harness import register_test_policy
+    corrupt_name = "local_corrupt.onnx"
+    healthy_name = "local_healthy.onnx"
 
-    corrupt_root = make_isolated_root(models_mode="corrupt", corrupt_filename=corrupt_name, corrupt_bytes=b"")
+    corrupt_root = make_isolated_root(models_mode="empty")
+    register_test_policy(corrupt_root, "corrupt").write_bytes(b"")
     srv = live_server_factory(corrupt_root)
     meta = srv["client"].get("/api/meta").json()
     broken = next((m for m in meta["models"] if m["name"] == corrupt_name), None)
@@ -127,8 +129,9 @@ def test_t2_f1_05_corrupt_zero_byte_onnx_safe_degradation(
     assert broken["obs_dim"] == 0
     assert broken["num_actions"] == 0
 
-    mixed_root = make_isolated_root(models_mode="subset", subset_models=(healthy_name,))
-    (mixed_root / "models" / corrupt_name).write_bytes(b"")
+    mixed_root = make_isolated_root(models_mode="empty")
+    register_test_policy(mixed_root, "corrupt").write_bytes(b"")
+    register_test_policy(mixed_root, "healthy")
     mixed_srv = live_server_factory(mixed_root)
     mixed_cli = mixed_srv["client"]
     mixed_meta = mixed_cli.get("/api/meta").json()
@@ -380,17 +383,21 @@ def test_t2_f4_04_switching_kjerag_to_kjerag2_has_no_stale_state() -> None:
 def test_t2_f4_05_mixed_v6_and_v7_models_distinguished_by_dim(live_server: dict[str, Any]) -> None:
     """T2-F4-05: 默认列表仅暴露通用 V8 与支持的 AlphaArk，且真实 inspect_model 准确区分磁盘 V6 (879/28)、V7 (1227/56) 与 V8 (2119/56) 维度。"""
     ensure_maa_import_paths()
-    from agent.coop_support import UNIVERSAL_ALPHAARK_IDS, UNIVERSAL_ONNX_FILENAMES
+    from agent.coop_support import UNIVERSAL_ALPHAARK_IDS
 
+    from policy_fixture import policy_bytes
+
+    models_dir = live_server["root_dir"] / "models"
+    (models_dir / "best.onnx").write_bytes(policy_bytes(879, 28))
+    (models_dir / "ursus_v7_grid.onnx").write_bytes(policy_bytes(1227, 56))
     meta = live_server["client"].get("/api/meta").json()
     for m in meta["models"]:
         if m.get("virtual"):
             assert m["id"] in UNIVERSAL_ALPHAARK_IDS and (m["obs_dim"], m["num_actions"]) == (0, 0)
         else:
-            assert m["name"] in UNIVERSAL_ONNX_FILENAMES and (m["obs_dim"], m["num_actions"]) == (2119, 56)
+            assert m["name"] == "local_e2e.onnx" and (m["obs_dim"], m["num_actions"]) == (2119, 56)
 
     wctrl = live_server["controller"]
-    models_dir = live_server["root_dir"] / "models"
     inspected = [wctrl.inspect_model(fp) for fp in sorted(models_dir.glob("*.onnx"))]
     dims = {(m["obs_dim"], m["num_actions"]) for m in inspected if m.get("exists")}
     assert (879, 28) in dims

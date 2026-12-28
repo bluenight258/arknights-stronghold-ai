@@ -8,7 +8,11 @@
 
 ### 模型与开局设置
 
-[下载 V8.3.5.4 完整安装包](https://github.com/bluenight258/arknights-stronghold-ai/releases/download/v8.3.5.4-2.8.01/StrongholdAI-V8.3.5.4-Setup-win64.exe) · [SHA-256 校验文件](https://github.com/bluenight258/arknights-stronghold-ai/releases/download/v8.3.5.4-2.8.01/StrongholdAI-V8.3.5.4-Setup-win64.exe.sha256) · [更新说明](https://github.com/bluenight258/arknights-stronghold-ai/releases/tag/v8.3.5.4-2.8.01)。请安装到空目录，首次使用从开始菜单运行「离线自检」。仅克隆源码不会安装推理模型和 OCR 权重。需要从源码启动时，可从同版安装目录复制 `stronghold_maa/models/` 和 `stronghold_maa/resource/base/model/ocr/` 到对应位置。
+0.8.37 测试版新增两套独立的 V4 模型。打开「模型库」，搜索「阿米娅」或「复奏」，选择 S62 IT64 或 S54 IT24。切换策略时所选权重保持不变。原有 MetaV3 保留上限版和 V6.1 兜底版。默认桌面启动使用兼容渲染，程序目录另有花屏兼容和硬件加速启动脚本。旧版 8.3.6.0 用户请从程序更新列表手选 0.8.37。
+
+[V0.8.37 安装版 EXE](https://github.com/bluenight258/arknights-stronghold-ai/releases/download/v0.8.37-2.8.01/StrongholdAI-V0.8.37-OnDemand-Setup-win64.exe) · [便携版 ZIP](https://github.com/bluenight258/arknights-stronghold-ai/releases/download/v0.8.37-2.8.01/StrongholdAI-V0.8.37-OnDemand-Portable-win64.zip) · [更新说明与 SHA-256](https://github.com/bluenight258/arknights-stronghold-ai/releases/tag/v0.8.37-2.8.01)
+
+使用新的空目录，先运行「离线自检」。在「模型库」点击「检查更新」，安装后选用。程序版本可从右上角的「程序更新」选择。老版本没有这些入口时，请先下载按需版。需要预装模型或实验性 Node.js 抓包后端时可保留 [V8.3.5.4 完整版](https://github.com/bluenight258/arknights-stronghold-ai/releases/tag/v8.3.5.4-2.8.01)。从源码运行请单独准备 OCR 资源，参阅[模型管理指南](MODEL_LIBRARY.md)。
 
 - 在「对局设置」中分别选择单人或联机模型。工作台会记住两种模式的模型、识别方式、设备和连打选项。重启不会自动执行上次的任务。
 - 选择「AlphaArk · 四策略兜底 V2.3 IT64（999 层）」即可启用 `alphaark_carry_v23`。经济和摆位均使用 IT64，联机默认顺位以复奏、阿米娅、私募基金（小贾斯汀）、重点监护（华法琳）开头。手动选择与自定义备选顺位仍然有效。
@@ -32,15 +36,11 @@
 
 转型接力本身包含规则阶段，固定使用规则辅助。Astra、奈奈和 AlphaArk 使用各自的引擎。可在原始模式下编辑阵容和避开名单，这些偏好在切到支持它们的辅助模式时才参与决策。
 
-### 单人 20 · 3M 自主朝向＋检索采购（实验）
+### 决策模型
 
-把 `solo20_tiny3_recruit.onnx`、`solo20_tiny3_recruit.facing.npz` 和 `solo20_tiny3_recruit.item.npz` 一起放到 `models/`，重新扫描模型。选择 **单人 20 · 3M 自主朝向＋检索采购（实验）** 和 **规则辅助**，在运行日志里确认「自主朝向」和「检索采购」均已加载。采购网络校验主模型和朝向权重的 SHA-256。缺失或不匹配时保留原采购动作。
+本分支的作战台自动检查 GitHub 模型目录，默认每 30 分钟一次。打开「模型库 → 可更新」查看正式包升级，或在「社区」查看收录动态。设置 `STRONGHOLD_OFFLINE=1` 可关闭自动检查。模型权重仍需手动安装。
 
-这版先由原 3M 决定动作。准备刷新或结束时，小网络结合余额、价格和目标盟约人数，判断是否值得先买简易通讯机或寻呼模块。人事部记录的购买样本较少，仍由原 3M 决定。要使用额外采购请保持自动穿装开启，并确保已有可确认的场上干员。模型不会替你决定随机抽到哪名干员。
-
-### 单人 20 · 3M 自主朝向（实验）
-
-将配套的 `solo20_tiny3_facing.onnx` 和 `solo20_tiny3_facing.facing.npz` 放入 `models/`，重新扫描模型后选择 **单人 20 · 3M 自主朝向（实验）**。主模型负责开局、商店与逐格选位，朝向网络在最终布阵上同时比较每个可调干员的上下左右。已有的锁格和锁定朝向会保留。若未加载配套权重或校验失败，查看运行日志中的回退提示。无需改动原模型和默认配置。
+作战台的「模型库」提供 AlphaArk 和 MetaV3，安装 MetaV3 后可选择上限或兜底配置。兼容的本地 ONNX 及同名朝向、采购网络请通过「本地导入」登记，再选用对应玩法。详见[模型管理指南](MODEL_LIBRARY.md)。
 
 ### 规则辅助下的检索道具
 
@@ -88,8 +88,11 @@
 3. 「演练预览」读取一帧，独立推演并在日志上方显示计划与预计余款。单回合辅助与自动托管会向游戏发送操作。
 4. 需要连续对局时，在启动自动托管前开启「自动连打」。开局策略选「自动」时，下一局优先沿用上局实选，包括纠错后确认的策略。找不到或被占用时照常选备选。手选、锁定和联机自定义顺位优先。关闭后本局结算即停止。切换到预设、校准或纠错页时，运行中的任务仍可从顶栏停止。
 
-### 联机选奖与拖动
+### 联机连打、选奖与拖动
 
+- 在游戏中选好「联合模拟」和难度，开启「自动连打」再启动自动托管。工作台会在大厅点「搜寻队友」，在难度页点「开始搜寻」，沿用当前难度和搜寻方式。结算后先点「下一步」和「返回主页」，再从大厅重新匹配。关闭连打时请手动匹配，托管在本局结算后停止。
+- 按钮被遮挡或画面不匹配时会等待重新识别。需要暂停匹配时，请在发起搜寻前暂停接管或停止托管。已发出的搜寻需在游戏内取消。
+- 工作台顶栏显示「联机重连中」时，客户端正在尝试恢复当前对局。显示「联机限制提示」时，请查看游戏通知，工作台不会替你确认或关闭该提示。
 - 联机六选一会核对顺位和队友已选的卡片。原生抓包用回执更新可选项，画面识别会过滤侧栏残字，并参考卡片说明区分同名悬赏。淘汰进入观战后等待结算。
 - 自动拖动干员和装备前会确认商店已收起。抓包模式可连续拖动，纯 OCR 需要展开商店重新看牌，开合次数会更多。
 
@@ -143,13 +146,13 @@ AlphaArk 按购买时应付的金额检查余额。至简和真理的购买价�
 
 ### 生成 Windows 发行文件
 
-本次发布完整安装程序和 SHA-256 校验文件。以下步骤先生成用于构建的 ZIP，再生成 Windows 安装程序。推理时无需运行训练和模型导出脚本。若要单独重建 MetaV3，请仅使用自己信任的权重文件，给 `build_unified_metav3.py --work` 指定空的专用目录，默认会在编译结束时删除该目录。
+V0.8.37 按需版的构建步骤见[按需版构建指南](MODEL_LIBRARY.md#构建按需版)。以下步骤供另行构建自带决策模型的完整版时使用。推理时无需运行训练和模型导出脚本。若要单独重建 MetaV3，请仅使用自己信任的权重文件，给 `build_unified_metav3.py --work` 指定空的专用目录，默认会在编译结束时删除该目录。
 
 在 Windows 64 位环境准备运行资源、Pillow、NSIS 3、npm 和 MinGW-w64。将 [Node.js v24.24.0 官方压缩包](https://nodejs.org/dist/v24.24.0/node-v24.24.0-win-x64.zip) 原样放到下例的 `node-inputs`，旁边放 `arknights-live` Git 仓库，须含[固定版本](https://github.com/c-x-b/arknights-live/tree/63375f884d2e2caddcffd923b1934e25c8174cbe)。构建脚本核对压缩包，只导出该提交的源码，不读参考仓的游戏数据、历史录制和本地构建产物。省略 `--node-release` 可构建纯原生抓包版。安装程序使用 NSIS 3.13，若编译器已在 PATH 中，可省略 `--makensis` 参数。
 
 ```powershell
-python -X utf8 stronghold_maa/scripts/build_portable_release.py --full-experience --node-release node-inputs --out-zip dist/StrongholdAI-V8.3.5.4-FullExperience-Portable-win64.zip
-python -X utf8 stronghold_maa/scripts/build_windows_installer.py dist/StrongholdAI-V8.3.5.4-FullExperience-Portable-win64.zip --makensis 'C:\Program Files (x86)\NSIS\makensis.exe'
+python -X utf8 stronghold_maa/scripts/build_portable_release.py --full-experience --node-release node-inputs --out-zip dist/StrongholdAI-V0.8.37-FullExperience-Portable-win64.zip
+python -X utf8 stronghold_maa/scripts/build_windows_installer.py dist/StrongholdAI-V0.8.37-FullExperience-Portable-win64.zip --makensis 'C:\Program Files (x86)\NSIS\makensis.exe'
 ```
 
 安装版使用同一份 ZIP。脚本会核对旁边的 SHA-256 文件并重新执行打包审计，然后在相同目录生成 EXE 和校验文件。安装程序面向当前用户，要求目标目录为空。卸载时按安装清单移除文件，保留后续创建的预设和日志。请在卸载前退出助手。

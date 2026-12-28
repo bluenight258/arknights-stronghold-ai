@@ -3,7 +3,7 @@
 联机改造全链路离线回归测试（test_coop_overhaul.py）
 ===============================================================================
 纯离线运行（绝不触碰设备、实机进程、在线配置与磁盘权重）：
-  1. 通用最新 AI 模型展示表（仅保留原版 AlphaArk、血狼多策略、3 款最新通用 tiny3；
+  1. 通用最新 AI 模型展示表（仅保留受支持的原生配置和已登记的通用 ONNX；
      旧十阵营联机策略、旧 generalist_v7、单人阵营专精与单策略专精移出展示表，磁盘权重保留）；
   2. 联机自动选策：复奏优先 -> 阿米娅第一备选 -> 已核实血狼兼容备选；抢选失败/确认键未亮/
      确认后仍留选策页时核实切换并热切真实支持备选的血狼多策略权重，权重缺失时安全暂停不硬跑；
@@ -162,7 +162,7 @@ class TestUniversalCatalogAndModeRouting(unittest.TestCase):
         self.assertTrue((ROOT / "models" / "best.onnx").is_file())
         self.assertTrue((ROOT / "models" / "coop" / "victoria_v7_sb.onnx").is_file())
 
-    def test_list_available_and_coop_models_share_exact_5_universal_models(self) -> None:
+    def test_solo_and_coop_omit_retired_profiles_without_deleting_files(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             (root / "models" / "coop").mkdir(parents=True)
@@ -193,12 +193,11 @@ class TestUniversalCatalogAndModeRouting(unittest.TestCase):
             expected = [
                 "alphaark",
                 "alphaark_bloodwolf",
-                "models/solo20_junge_tiny3.onnx",
-                "models/solo20_tiny3_recruit.onnx",
-                "models/solo20_tiny3_facing.onnx",
             ]
             self.assertEqual(solo_ids, expected)
             self.assertEqual(coop_ids, expected)
+            for filename in web_ui.MODEL_DISPLAY_CATALOG:
+                self.assertEqual((root / "models" / filename).read_bytes(), b"stub")
             self.assertNotIn("alphaark_stable", solo_ids)
             self.assertNotIn("alphaark_damaztic", solo_ids)
             self.assertNotIn("models/generalist_v7_2801.onnx", solo_ids)
@@ -220,9 +219,6 @@ class TestUniversalCatalogAndModeRouting(unittest.TestCase):
                 "alphaark",
                 "alphaark_stable",
                 "alphaark_bloodwolf",
-                "models/solo20_junge_tiny3.onnx",
-                "models/solo20_tiny3_recruit.onnx",
-                "models/solo20_tiny3_facing.onnx",
             ]
             self.assertEqual(solo_st, expected_st)
             self.assertEqual(coop_st, expected_st)
@@ -235,7 +231,7 @@ class TestUniversalCatalogAndModeRouting(unittest.TestCase):
             (root / "models" / "coop").mkdir(parents=True)
             (root / "models" / "alphaark_bloodwolf").mkdir(parents=True)
             (root / "models" / "alphaark_bloodwolf" / "manifest.json").write_text("{}", encoding="utf-8")
-            (root / "models" / "solo20_junge_tiny3.onnx").write_bytes(b"stub")
+            (root / "models" / "custom_policy.onnx").write_bytes(b"stub")
             wctrl = web_ui.StrongholdWebController(root_dir=root)
             stub_mod = _stub_alphaark_runtime(orig_ok=True, bw_ok=True)
             captured: list[list[str]] = []
@@ -273,11 +269,11 @@ class TestUniversalCatalogAndModeRouting(unittest.TestCase):
                 self.assertEqual(cmd2[cmd2.index("--play-mode") + 1], "coop")
                 self.assertNotIn("--decision-mode", cmd2)
 
-                # 3) 联机允许通用 tiny3 ONNX
+                # 3) 联机允许显式选择的通用 ONNX
                 ok3, msg3 = wctrl.start_task({
                     "mode": "auto",
                     "brain": "onnx",
-                    "model_path": "models/solo20_junge_tiny3.onnx",
+                    "model_path": "models/custom_policy.onnx",
                     "play_mode": "coop",
                 })
                 self.assertTrue(ok3, msg3)

@@ -11,6 +11,8 @@
   <link rel="stylesheet" href="/ui/console.css" />
   <link rel="stylesheet" href="/ui/exusiai.css" />
   <link rel="stylesheet" href="/ui/workbench.css" />
+  <link rel="stylesheet" href="/ui/model_library.css" />
+  <link rel="stylesheet" href="/ui/program_updates.css" />
 </head>
 <body>
   <a class="skip-link" href="#mainContent">跳至主内容</a>
@@ -37,6 +39,7 @@
         <span class="status-pill" role="status"><i id="statusDot" class="dot"></i><span id="statusText">连接中</span></span>
         <button id="btnQuickPause" class="btn btn-xs btn-warn" onclick="toggleManualPause()" style="display:none">暂停接管</button>
         <button class="btn btn-danger btn-sm" id="topStop" onclick="stopTask()" hidden>停止</button>
+        <button type="button" id="openProgramUpdates" class="btn btn-sm" title="从 GitHub 选择程序版本" aria-label="程序更新"><i data-icon="refresh"></i><span>程序更新</span></button>
         <button class="icon-btn" id="openSettings" title="设备和偏好设置" aria-label="打开设置" onclick="openSettingsPanel()"><i data-icon="settings"></i></button>
       </div>
     </div>
@@ -117,13 +120,14 @@
             <div class="field" id="fieldBrainEngine">
               <label for="selBrain">推理引擎</label>
               <select id="selBrain" onchange="onBrainChange()">
-                <option value="onnx">通用 AI 模型（AlphaArk / 3M）</option>
+                <option value="onnx">通用 AI 模型（AlphaArk / ONNX）</option>
                 <option value="astra">gpt6.3Astra规则脚本</option>
                 <option value="nana">奈奈纯规则脚本</option>
               </select>
             </div>
 
             <div class="field" id="fieldModel">
+              <button type="button" class="library-open" onclick="switchDockTab('model')">模型库</button>
               <label id="lblModelSelect" for="selModel">通用 AI 模型</label>
               <select id="selModel" onchange="onModelChange()">
                 <option value="">正在读取本地 AI 列表…</option>
@@ -377,6 +381,64 @@
     </div>
     <div id="dpaneModel" class="dock-pane-shell" role="tabpanel" aria-labelledby="dtabModel" hidden="until-found">
       <div class="dock-pane-inner">
+        <section id="modelLibrary" aria-label="模型下载与版本管理">
+          <div class="library-bar">
+            <div>
+              <b class="panel-head-title">模型下载与版本管理</b>
+              <div class="library-count" id="libraryCount"></div>
+            </div>
+            <div class="library-actions">
+              <button class="btn btn-sm" type="button" id="libraryImport" aria-expanded="false">本地导入</button>
+              <button class="btn btn-sm btn-primary" type="button" id="librarySync">检查更新</button>
+            </div>
+          </div>
+          <div class="library-import" id="libraryImportPanel" hidden>
+            <label for="libraryFile">选择一个 .shmodel 模型包，或一个 ONNX 和同名的 .facing.npz、.item.npz 配套文件。</label>
+            <input type="file" id="libraryFile" accept=".shmodel,.onnx,.npz" multiple />
+            <div id="libraryFields" hidden>
+              <label>显示名称<input id="libraryName" maxlength="80" autocomplete="off" /></label>
+              <label>模型 ID<input id="librarySlug" maxlength="46" placeholder="小写英文、数字、_ 或 -" autocomplete="off" /></label>
+              <label>版本号<input id="libraryVersion" maxlength="64" value="1" autocomplete="off" /></label>
+              <label>适用玩法
+                <select id="libraryMode" data-native-select>
+                  <option value="both">单人和联机</option>
+                  <option value="solo">仅单人</option>
+                  <option value="coop">仅联机</option>
+                </select>
+              </label>
+            </div>
+            <div id="libraryPreview" aria-live="polite"></div>
+            <div id="libraryTarget"></div>
+            <div class="library-bar">
+              <small>仅在本机处理。导入会运行一次推理检查，请确认来源可信。</small>
+              <div class="library-actions">
+                <button type="button" class="btn btn-sm" id="libraryCancel">取消</button>
+                <button type="button" class="btn btn-sm btn-primary" id="libraryConfirm" disabled>确认导入</button>
+              </div>
+            </div>
+          </div>
+          <div class="library-tools" id="libraryTools" hidden>
+            <input type="search" id="librarySearch" aria-label="搜索模型" placeholder="搜索名称、引擎或 ID" />
+            <div id="libraryFilters" role="group" aria-label="筛选模型">
+              <button type="button" data-filter="all" aria-pressed="true">模型包</button>
+              <button type="button" data-filter="local" aria-pressed="false">本机</button>
+              <button type="button" data-filter="updates" aria-pressed="false">可更新</button>
+              <button type="button" data-filter="community" aria-pressed="false" hidden>社区</button>
+            </div>
+          </div>
+          <div class="library-cloud" id="libraryCloud" hidden>
+            <div class="library-cloud-status" id="libraryCloudStatus" role="status" aria-live="polite"></div>
+            <button type="button" class="btn btn-xs" id="librarySeen" hidden>标为已读</button>
+          </div>
+          <div id="libraryNotice" role="status" aria-live="polite"></div>
+          <div id="libraryRows"></div>
+          <details class="library-help">
+            <summary>离线安装和命令行导入</summary>
+            <p>在源码根目录运行以下命令。离线目录需包含同一版的 catalog.json 和配套 ZIP。仅导入来源可信、符合卫戍接口的 ONNX。</p>
+            <code>python stronghold_maa/model_library.py install alphaark --from-dir D:\StrongholdModels</code>
+            <code>python stronghold_maa/model_library.py import-onnx D:\AI\agent.onnx --id demo --version 1</code>
+          </details>
+        </section>
         <div class="panel-head-row">
           <b class="panel-head-title">当前引擎与模型状态</b>
           <button type="button" class="btn btn-xs" onclick="loadMeta()">重新扫描模型</button>
@@ -556,9 +618,60 @@
       </div>
     </div>
   </div>
+  <dialog id="programUpdates" aria-labelledby="updatesTitle">
+    <div class="section-title">
+      <h2 id="updatesTitle">程序更新</h2>
+      <button type="button" id="closeProgramUpdates" class="icon-btn" aria-label="关闭程序更新"><i data-icon="close"></i></button>
+    </div>
+    <div class="update-source">
+      <div>
+        <strong id="updateCurrent">当前版本</strong>
+        <p>GitHub Releases · Windows x64</p>
+      </div>
+      <button class="btn btn-sm btn-primary" type="button" id="checkProgramUpdates">检查更新</button>
+    </div>
+    <p id="updateMessage" role="status" aria-live="polite">点击「检查更新」获取可选版本。不会自动下载或安装。</p>
+    <div id="updateChoices" hidden>
+      <div class="update-selects">
+        <label>程序版本<select id="updateVersion" data-native-select></select></label>
+        <label>下载内容<select id="updatePackage" data-native-select></select></label>
+      </div>
+      <div class="update-release">
+        <div class="update-release-meta"><span id="updateBadge"></span><time id="updateDate"></time></div>
+        <h3 id="updateName"></h3>
+        <div id="updateNotes" tabindex="0" aria-label="版本说明"></div>
+      </div>
+      <p id="updateCompatibility"></p>
+      <details id="updateFileInfo">
+        <summary id="updateFileName"></summary>
+        <div>SHA-256</div>
+        <code id="updateDigest"></code>
+      </details>
+      <p id="updateLocation" hidden></p>
+      <div id="updateConfirmBox" hidden>
+        <p id="updateWarning"></p>
+        <div class="update-actions">
+          <button class="btn btn-sm" type="button" id="updateBack">返回</button>
+          <button class="btn btn-sm btn-primary" type="button" id="updateConfirm">确认</button>
+        </div>
+      </div>
+    </div>
+    <div id="updateTransfer" hidden>
+      <progress id="updateProgress" max="100" value="0" aria-label="程序更新进度"></progress>
+      <span id="updatePercent"></span>
+    </div>
+    <div class="update-actions" id="updateActions">
+      <button class="btn btn-sm" type="button" id="updateCancel" hidden>取消操作</button>
+      <button class="btn btn-sm" type="button" id="updateFolder" hidden>打开下载目录</button>
+      <button class="btn btn-sm btn-primary" type="button" id="updateDownload" hidden>下载并校验</button>
+      <button class="btn btn-sm btn-primary" type="button" id="updateInstall" hidden>安装</button>
+    </div>
+  </dialog>
+
   <dialog id="settingsDialog" aria-labelledby="settingsTitle">
     <div class="section-title">
       <h2 id="settingsTitle">设备与偏好</h2>
+      <button type="button" id="settingsProgramUpdates" class="link"><i data-icon="refresh"></i>程序更新</button>
       <button class="icon-btn" aria-label="关闭设置" onclick="this.closest('dialog').close()"><i data-icon="close"></i></button>
     </div>
 
@@ -1001,6 +1114,8 @@
   <script src="/ui/state.js"></script>
   <script src="/ui/selects.js"></script>
   <script src="/ui/models.js"></script>
+  <script src="/ui/model_library.js"></script>
+  <script src="/ui/program_updates.js"></script>
   <script src="/ui/board.js"></script>
   <script src="/ui/presets.js"></script>
   <script src="/ui/editor.js"></script>

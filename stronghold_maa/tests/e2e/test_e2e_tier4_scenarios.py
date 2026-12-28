@@ -134,7 +134,7 @@ def test_t4_01_first_launch_out_of_box_desktop_defaults_and_shutdown(isolated_ro
     assert not data.get("error"), f"T4-01 探针未就绪: {data}"
     assert data.get("js_errors") == [], f"T4-01 页面存在 JS 报错: {data.get('js_errors')}"
     ensure_maa_import_paths()
-    from agent.coop_support import UNIVERSAL_ALPHAARK_IDS, UNIVERSAL_ONNX_FILENAMES
+    from agent.coop_support import UNIVERSAL_ALPHAARK_IDS
 
     assert "adb" in data["devices"] and "win32" in data["devices"]
     assert data["status"]["status"] == "idle"
@@ -142,7 +142,7 @@ def test_t4_01_first_launch_out_of_box_desktop_defaults_and_shutdown(isolated_ro
     assert len(onnx_models) >= 1
     assert all(
         m.get("exists")
-        and m.get("name") in UNIVERSAL_ONNX_FILENAMES
+        and m.get("name") == "local_e2e.onnx"
         and (m.get("obs_dim"), m.get("num_actions")) == (2119, 56)
         for m in onnx_models
     )

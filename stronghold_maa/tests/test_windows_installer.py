@@ -51,3 +51,26 @@ def test_installer_payload_must_be_complete(installer, tmp_path):
     with zipfile.ZipFile(tmp_path / "release.zip", "w") as zf:
         with pytest.raises(ValueError, match="Missing portable files"):
             installer.payload_paths(zf)
+
+@pytest.mark.parametrize("extra", [
+    "stronghold_maa/models/local_mine.onnx", "stronghold_maa/model_library/objects/private",
+    "stronghold_maa/model_library/models.sqlite3", "stronghold_maa/test.shmodel",
+])
+def test_on_demand_installer_has_separate_identity_and_protects_local_files(installer, tmp_path, extra):
+    prefix = installer.portable.ON_DEMAND_DIR
+    assert prefix != installer.portable.FULL_EXPERIENCE_DIR
+    assert installer.ON_DEMAND_SETUP != installer.SETUP_NAME
+    with zipfile.ZipFile(tmp_path / "test.zip", "w") as zf:
+        for name in installer.REQUIRED:
+            zf.writestr(f"{prefix}/{name}", b"")
+        with pytest.raises(ValueError, match="Missing portable files"):
+            installer.payload_paths(zf, on_demand=True)
+        for name in installer.LIBRARY_REQUIRED:
+            zf.writestr(f"{prefix}/{name}", b"")
+        files, _ = installer.payload_paths(zf, on_demand=True)
+        assert set(files) == installer.REQUIRED | installer.LIBRARY_REQUIRED
+        with pytest.raises(ValueError):
+            installer.payload_paths(zf)
+        zf.writestr(f"{prefix}/{extra}", b"private")
+        with pytest.raises(ValueError, match="Unexpected local"):
+            installer.payload_paths(zf, on_demand=True)

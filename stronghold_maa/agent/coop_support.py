@@ -4,7 +4,7 @@
 ===============================================================================
 集中维护单人/联机通用配置与联机专属能力，确保单人默认逻辑零回归：
   1. 玩法模式归一化（solo / coop）与联机管线低延时覆写（含禁进单人节点、禁盲点中心悬赏）；
-  2. 通用最新 AI 模型白名单（原版 AlphaArk、血狼多策略、三款最新通用 tiny3）与有序备选策略链；
+  2. 通用最新 AI 模型白名单（原版 AlphaArk、血狼多策略、本机登记的通用 ONNX）与有序备选策略链；
   3. 联机 6 选项悬赏/奖励动态布局聚类（自动适配 2x3 与 1x6，不猜造未确认坐标）与置灰/错位保护。
 """
 
@@ -16,26 +16,17 @@ from typing import Any
 
 import numpy as np
 
+from .model_registry import (
+    ALPHAARK_BLOODWOLF_ID, ALPHAARK_CARRY_V23_ID, CARRY_V4_PREFERRED, UNIVERSAL_ALPHAARK_IDS,
+)
+
+# Historical callers can still query the bundled ONNX whitelist. New ONNX
+# entries come from ModelStore.onnx_entries() and carry their own play mode.
+UNIVERSAL_ONNX_FILENAMES: tuple[str, ...] = ()
+
 PLAY_MODE_SOLO = "solo"
 PLAY_MODE_COOP = "coop"
 VALID_PLAY_MODES: tuple[str, str] = (PLAY_MODE_SOLO, PLAY_MODE_COOP)
-
-# 单人 / 联机共享展示的最新通用 AI 模型（旧十阵营与专精保留磁盘权重，仅移出展示表）
-UNIVERSAL_ALPHAARK_IDS: tuple[str, ...] = (
-    "alphaark",
-    "alphaark_stable",
-    "alphaark_bloodwolf",
-    "unified_metav3",
-    "unified_metav3_carry",
-    "alphaark_carry_v2",
-    "alphaark_carry_v23",
-    "alphaark_rain_hs5",
-)
-UNIVERSAL_ONNX_FILENAMES: tuple[str, ...] = (
-    "solo20_junge_tiny3.onnx",
-    "solo20_tiny3_recruit.onnx",
-    "solo20_tiny3_facing.onnx",
-)
 
 # 血狼多策略权重真实支持的 14 个非复奏策略（与 alphaark_policy.BLOODWOLF_BANDS 严格对齐）
 BLOODWOLF_SUPPORTED_STRATEGIES: tuple[str, ...] = (
@@ -100,7 +91,7 @@ COOP_BLOODWOLF_DEFAULT_FALLBACKS: tuple[str, ...] = (
     "band_bond",
 )
 
-# - 通用 tiny3 ONNX：复奏优先，阿米娅第一备选，随后为 V5 完整建模通用被动策略
+# - 通用 ONNX：复奏优先，阿米娅第一备选，随后为 V5 完整建模通用被动策略
 COOP_ONNX_DEFAULT_FALLBACKS: tuple[str, ...] = (
     "band_bonus",
     "band_amiya",
@@ -389,11 +380,14 @@ def parse_strategy_fallbacks(raw: Any) -> tuple[str, ...]:
 def default_coop_fallbacks_for_model(model_path: str) -> tuple[str, ...]:
     """返回指定模型在联机模式下的默认有序策略表（全为已核实可用策略）。"""
     low = str(model_path or "").strip().lower()
-    if low == "alphaark_carry_v23":
+    if low in CARRY_V4_PREFERRED:
+        preferred = CARRY_V4_PREFERRED[low]
+        return preferred + tuple(band for band in COOP_CARRY_V23_FALLBACKS if band not in preferred)
+    if low == ALPHAARK_CARRY_V23_ID:
         return COOP_CARRY_V23_FALLBACKS
-    if low == "alphaark_bloodwolf":
+    if low == ALPHAARK_BLOODWOLF_ID:
         return COOP_BLOODWOLF_DEFAULT_FALLBACKS
-    if low in ("alphaark", "alphaark_stable", "unified_metav3", "unified_metav3_carry", "alphaark_rain_hs5", "alphaark_carry_v2"):
+    if low in UNIVERSAL_ALPHAARK_IDS:
         return COOP_ALPHAARK_DEFAULT_FALLBACKS
     return COOP_ONNX_DEFAULT_FALLBACKS
 

@@ -53,21 +53,16 @@ desktop.ini
 /nana_placement/junge_ai/out/
 
 # 大体积 ONNX 模型与 OCR 权重（请从 GitHub Release 下载并解压到仓库根目录）
+/stronghold_maa/model_library/
+/stronghold_maa/models/
+/stronghold_rl_ai/unified_rust/checkpoints/
+*.econrs
+*.genrs
 *.onnx
+*.shmodel
 *.facing.npz
 *.item.npz
-/stronghold_maa/models/alphaark/
-/stronghold_maa/models/alphaark_stable/
-/stronghold_maa/models/alphaark_bloodwolf/
-/stronghold_maa/models/alphaark_damaztic/
-/stronghold_maa/models/unified_metav3/
-/stronghold_maa/models/alphaark_carry_v2/
-/stronghold_maa/models/alphaark_carry_v23/
-/stronghold_maa/models/alphaark_rain_hs5/
 *.chunkpart
-/stronghold_maa/models/staging_*/
-/stronghold_maa/models/coop_backup_*/
-/stronghold_maa/models/solo_backup_*/
 
 # 运行时调试截图、日志、记忆快照、自包含头像缓存与本地个人预设
 /stronghold_maa/debug/

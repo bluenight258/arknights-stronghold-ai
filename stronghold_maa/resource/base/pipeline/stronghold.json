@@ -18,6 +18,7 @@
       "Stronghold_FlowArkNotice",
       "Stronghold_FlowArknightsTerminal",
       "Stronghold_FlowEnterStrongholdEvent",
+      "Stronghold_FlowCoopSearch",
       "Stronghold_FlowSelectSoloTab",
       "Stronghold_FlowEnterSoloSim",
       "Stronghold_FlowStartSimulation",
@@ -347,6 +348,21 @@
       "label": "进入卫戍协议"
     },
     "post_delay": 3000,
+    "next": [
+      "Stronghold_AutoPlay"
+    ]
+  },
+  "Stronghold_FlowCoopSearch": {
+    "doc": "仅由联机自动连打启用，重新确认大厅或难度页后按当前选择搜寻队友",
+    "enabled": false,
+    "recognition": "OCR",
+    "expected": "^(搜寻队友|开始搜寻)$",
+    "roi": [1080, 631, 186, 75],
+    "threshold": 0.85,
+    "action": "Custom",
+    "custom_action": "Stronghold_MatchFlow",
+    "custom_action_param": {"step": "search_coop", "auto_next": false},
+    "post_delay": 1500,
     "next": [
       "Stronghold_AutoPlay"
     ]

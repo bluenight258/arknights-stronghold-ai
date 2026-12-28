@@ -1,4 +1,53 @@
 """用离屏工作台验证联机备选、开局策略下拉框和启动参数一致。"""
+import time
+from types import SimpleNamespace
+
+
+def test_coop_notice_only_shows_during_active_fresh_task(live_server, qt_browser, monkeypatch):
+    controller = live_server["controller"]
+    state = {"phase": "联机重连中", "ts": time.time()}
+    monkeypatch.setattr(controller, "get_ai_memory_state", lambda: state.copy())
+    with controller._lock:
+        monkeypatch.setattr(controller, "_proc", SimpleNamespace(poll=lambda: None))
+        controller._current_cfg = {"mode": "auto", "play_mode": "coop", "model_path": "alphaark"}
+        controller._task_started_at = time.time() - 90
+        controller._status = "running"
+    assert qt_browser.open(live_server["base_url"] + "/")
+    qt_browser.wait_for("byId('statusText').textContent === '联机重连中'")
+    state["phase"] = "联机限制提示"
+    qt_browser.wait_for("byId('statusText').textContent === '联机限制提示'")
+    state["ts"] = time.time() - 60
+    qt_browser.wait_for("byId('statusText').textContent === '运行中'")
+    state.update(ts=time.time(), phase="联机重连中")
+    qt_browser.wait_for("byId('statusText').textContent === '联机重连中'")
+    controller._current_cfg["play_mode"] = "solo"
+    qt_browser.wait_for("byId('statusText').textContent === '运行中'")
+    state["ts"] = time.time() - 3
+    controller._current_cfg["play_mode"] = "coop"
+    qt_browser.wait_for("byId('statusText').textContent === '联机重连中'")
+    controller._task_started_at = time.time()
+    qt_browser.wait_for("byId('statusText').textContent === '运行中'")
+    controller._proc = None
+    qt_browser.wait_for("byId('statusText').textContent === '待命中'")
+    assert controller.get_status()["task_started_at"] is None
+    assert not qt_browser.console_errors
+
+
+def test_coop_repeat_hint_tracks_mode_and_switch(live_server, qt_browser):
+    ui = qt_browser
+    assert ui.open(live_server["base_url"] + "/")
+    ui.wait_for("typeof metadataReady !== 'undefined' && metadataReady")
+    ui.eval_js("selectMode('auto')")
+    ui.eval_js("setBrainZone('coop', 'alphaark')")
+    assert ui.set_value("#chkAutoNext", True)
+    ui.wait_for("byId('repeatHint').textContent === '自动搜寻队友'")
+    assert ui.eval_js("byId('chkAutoNext').title.includes('当前难度')")
+    assert ui.set_value("#chkAutoNext", False)
+    ui.wait_for("byId('repeatHint').textContent === '结算后停止'")
+    assert ui.set_value("#chkAutoNext", True)
+    ui.eval_js("setBrainZone('solo', 'alphaark')")
+    ui.wait_for("byId('repeatHint').textContent === '优先沿用上局策略'")
+    assert not ui.console_errors
 
 
 def test_coop_disabled_strategy_stays_disabled(live_server, qt_browser):

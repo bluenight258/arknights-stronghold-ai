@@ -129,7 +129,7 @@ def test_t3_01_f1_x_f3_desktop_no_torch_and_default_no_avoid_aegir(isolated_root
     out = json.loads(line.split("OUT_JSON:", 1)[1])
     assert "timeout_stage" not in out, f"T3-01 探针超时: {out}"
     ensure_maa_import_paths()
-    from agent.coop_support import UNIVERSAL_ALPHAARK_IDS, UNIVERSAL_ONNX_FILENAMES
+    from agent.coop_support import UNIVERSAL_ALPHAARK_IDS
 
     meta = out["meta"]
     assert meta["default_avoid"] == []
@@ -137,7 +137,7 @@ def test_t3_01_f1_x_f3_desktop_no_torch_and_default_no_avoid_aegir(isolated_root
     assert len(onnx_models) >= 1
     assert all(
         m.get("exists")
-        and m.get("name") in UNIVERSAL_ONNX_FILENAMES
+        and m.get("name") == "local_e2e.onnx"
         and (m.get("obs_dim"), m.get("num_actions")) == (2119, 56)
         for m in onnx_models
     )
@@ -595,11 +595,11 @@ def test_t3_10_f2_x_f9_auto_next_false_and_override_do_not_clobber_each_other(
         "&& document.querySelectorAll('#selStrategy option').length > 16 "
         "&& document.querySelectorAll('#edStrategyId option').length > 16 "
         "&& document.querySelectorAll('#edMapId option').length > 5 "
-        "&& Boolean(document.querySelector('#selModel option[value=\"models/solo20_junge_tiny3.onnx\"]'))"
+        "&& Boolean(document.querySelector('#selModel option[value=\"models/local_e2e.onnx\"]'))"
     )
 
     assert qt_browser.set_value("#selBrain", "onnx")
-    assert qt_browser.set_value("#selModel", "models/solo20_junge_tiny3.onnx")
+    assert qt_browser.set_value("#selModel", "models/local_e2e.onnx")
     assert qt_browser.set_value("#chkAutoNext", False)
     assert qt_browser.click("#dtabEditor")
     assert qt_browser.set_value("#edRound", 6)
@@ -624,7 +624,7 @@ def test_t3_10_f2_x_f9_auto_next_false_and_override_do_not_clobber_each_other(
     )
     pred_txt = qt_browser.eval_js("document.getElementById('memPredictResult').textContent")
     board_txt = qt_browser.eval_js("document.getElementById('edMiniBoardGrid').textContent")
-    assert "即时决策重算完成" in pred_txt and "ONNX(solo20_junge_tiny3.onnx" in pred_txt
+    assert "即时决策重算完成" in pred_txt and "ONNX(local_e2e.onnx" in pred_txt
     assert "镜匠" in board_txt and "★" in board_txt and "←" in board_txt
     assert qt_browser.eval_js("document.getElementById('chkAutoNext').checked") is False
 

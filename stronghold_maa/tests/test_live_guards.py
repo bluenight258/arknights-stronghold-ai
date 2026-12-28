@@ -1,8 +1,10 @@
 """实机执行边界。只使用本地假控制器和隔离的状态文件。"""
+import json
 import os
 import subprocess
 import sys
 import threading
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import numpy as np
@@ -1653,6 +1655,121 @@ def test_solo_tab_never_uses_the_queue_box(game):
     assert not fake.clicks
     assert switch()["clicked"]
     assert fake.clicks == [(round(solo.cx), round(solo.cy))]
+
+
+def test_coop_reconnect_banner_is_status_only_and_clears_on_recovery(game, monkeypatch):
+    ctrl, _, fake = game
+    monkeypatch.delattr(ctrl, "_save_ai_memory_snapshot")  # 此处要验证真快照的状态切换。
+    ctrl.set_play_mode("coop")
+    ctrl.vision.read_state = lambda *a, **kw: screen(
+        is_rest_phase=False, shop_expanded=False, round_num=None, raw_ready="人", raw_banner="AV",
+    )
+    ocr = Mock(return_value=[OcrBox("等待重新连接中……", 565, 626, 159, 26)])
+    ctrl.vision._custom_ocr_fn = ocr
+    assert not ctrl.vision.coop_wait_notice(object(), fake.image)
+    ocr.assert_not_called()
+    fake.image[634:646, 565:720] = (36, 103, 235)
+    hit, detail = ctrl.check_rest_phase(object(), fake.image)
+    assert not hit and detail["source"] == "coop_reconnecting"
+    assert ctrl._last_phase_tag == "联机重连中"
+    for text, score in (("断线重连", 0.99), ("等待重新连接中", 0.62)):
+        ocr.return_value = [OcrBox(text, 565, 626, 159, 26, score)]
+        assert not ctrl.vision.coop_wait_notice(object(), fake.image)
+    ocr.side_effect = RuntimeError("OCR 暂不可用")
+    assert not ctrl.vision.coop_wait_notice(object(), fake.image)
+    fake.image[:] = 0
+    assert not ctrl.check_rest_phase(object(), fake.image)[0]
+    assert ctrl._last_phase_tag == "等待休整期"
+    assert not fake.clicks and not ctrl._matches_finished
+
+
+def test_coop_restriction_notice_requires_both_warning_and_red_bar(game, monkeypatch):
+    ctrl, _, fake = game
+    ctrl.set_play_mode("coop")
+    monkeypatch.delattr(ctrl, "_save_ai_memory_snapshot")
+    ctrl.vision.read_state = lambda *a, **kw: screen(is_rest_phase=False, shop_expanded=False)
+    boxes = [OcrBox("检测到多次违规行为，将限制联合模拟的使用", 380, 309, 520, 26)]
+    ctrl.vision._custom_ocr_fn = lambda *_: boxes
+    assert ctrl.vision.coop_wait_notice(object(), fake.image) is None
+    fake.image[450:520] = (56, 55, 153)
+    hit, detail = ctrl.check_rest_phase(object(), fake.image)
+    assert not hit and detail["source"] == "coop_restriction"
+    assert json.loads(ctrl._state_path.read_text("utf-8"))["phase"] == "联机限制提示"
+    boxes[:] = [OcrBox("是否退出本次模拟", 510, 309, 260, 26)]
+    assert ctrl.vision.coop_wait_notice(object(), fake.image) is None
+    assert not fake.clicks and not ctrl._matches_finished
+
+
+def test_coop_search_only_enabled_for_coop_repeat():
+    pipeline = json.loads((Path(run_live.__file__).parent / "resource/base/pipeline/stronghold.json").read_text("utf-8"))
+    name = "Stronghold_FlowCoopSearch"
+    steps = pipeline["Stronghold_AutoPlay"]["next"]
+    assert steps.index("Stronghold_FlowReconnect") < steps.index(name) < steps.index("Stronghold_WaitRestPhase")
+    assert pipeline[name]["expected"] == "^(搜寻队友|开始搜寻)$" and not pipeline[name]["enabled"]
+    for mode in ("coop", "solo"):
+        for repeat in (False, True):
+            for opening in (False, True):
+                nodes = run_live._build_auto_override(repeat, {}, play_mode=mode, at_opening=opening)
+                node = {**pipeline[name], **nodes.get(name, {})}
+                assert node["enabled"] is (mode == "coop" and repeat)
+                if node["enabled"]:
+                    assert not nodes["Stronghold_FlowSelectSoloTab"]["enabled"]
+                    assert node["custom_action_param"]["auto_next"] is True
+
+
+def test_coop_search_rechecks_lobby_and_manual_control(game):
+    ctrl, _, fake = game
+    cfg = run_live._auto_flow_override(True, {}, play_mode="coop")["Stronghold_FlowCoopSearch"]["custom_action_param"]
+    solo = OcrBox("个人模拟", 950, 548, 89, 30)
+    coop = OcrBox("联合模拟", 1129, 550, 77, 25)
+    queue = OcrBox("搜寻队友", 1091, 643, 145, 45)
+    labels = [solo, coop, queue]
+    ctrl.vision._custom_ocr_fn = lambda *_: labels
+
+    def search(**updates):
+        return ctrl.execute_match_flow(None, fake, {**cfg, **updates}, box=(816, 640, 140, 47))
+
+    assert search()["reason"] == "coop_search_disabled"
+    ctrl.set_play_mode("coop")
+    assert search(auto_next=False)["reason"] == "coop_search_disabled"
+    assert search(play_mode="solo")["reason"] == "coop_search_disabled"
+    with patch.object(ctrl, "_locked_runtime_cfg", {"play_mode": "solo"}):
+        assert search()["reason"] == "coop_search_disabled"
+    with patch.object(ctrl.vision, "_opening_labels", side_effect=RuntimeError("本帧 OCR 失败")):
+        assert search()["reason"] == "coop_lobby_unconfirmed"
+    assert search()["reason"] == "coop_lobby_unconfirmed"  # 遮罩下的文字
+    fake.image[640:695, 1080:1250] = (175, 200, 5)
+    for boxes in ([solo, queue], [coop, queue], [solo, coop, queue, queue],
+                  [solo, coop, OcrBox("搜寻队友", 1091, 643, 145, 45, 0.81)],
+                  [solo, coop, OcrBox("取消匹配", 1091, 643, 145, 45)],
+                  [solo, coop, OcrBox("继续搜寻", 1091, 643, 145, 45)]):
+        labels[:] = boxes
+        assert search()["reason"] == "coop_lobby_unconfirmed"
+    labels[:] = [solo, coop, queue]
+    for change in ({"paused": True}, {"pending_commands": ["click"]}, {"control_unavailable": True}):
+        with patch.object(ctrl, "read_manual_control", side_effect=[{"paused": False}, change]):
+            assert search()["reason"] == "manual_control"
+    assert not fake.clicks
+    ctrl._match_settled = True
+    ctrl._next_opening_strategy = ("coop", "band_bonus")
+    assert search()["clicked"]
+    assert fake.clicks == [(1164, 666)]
+    assert ctrl._next_opening_strategy == ("coop", "band_bonus")
+    assert search()["reason"] == "coop_search_pending"
+    assert len(fake.clicks) == 1
+    start = OcrBox("开始搜寻", 1080, 636, 146, 45)
+    labels[:] = [solo, coop, start]
+    assert not search()["clicked"]
+    labels[:] = [OcrBox("请选择模拟难度", 1021, 26, 182, 25), start]
+    assert ctrl.vision.solo_lobby_tab_point(None, fake.image) is None
+    assert search()["clicked"]
+    assert fake.clicks == [(1164, 666), (1153, 658)]
+    assert search()["reason"] == "coop_search_pending"
+    with patch("agent.main.time.monotonic", return_value=ctrl._coop_search_retry_after["开始搜寻"] + 1):
+        assert search()["clicked"]
+    labels.clear()
+    assert not search()["clicked"]
+    assert len(fake.clicks) == 3
 
 
 def test_single_match_recognizes_solo_button_by_ocr():

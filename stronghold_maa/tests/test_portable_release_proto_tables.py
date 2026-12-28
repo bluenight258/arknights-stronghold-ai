@@ -184,6 +184,40 @@ def test_packaging_rejects_missing_workbench_assets(
         bpr._stage_project_files(repo, tmp_path / "stage", full_experience=True)
 
 
+@pytest.mark.parametrize("with_local_models", [False, True])
+def test_on_demand_desktop_does_not_require_or_copy_decision_models(tmp_path, with_local_models):
+    licenses = tmp_path / "licenses"
+    for name in ALPHAARK_LICENSE_REL_PATHS:
+        _write_bytes(licenses / name, b"fixture")
+    repo = _build_minimal_repo(tmp_path / "repo", licenses, _synthetic_proto_payloads())
+    maa = repo / "stronghold_maa"
+    if not with_local_models:
+        (maa / "models").rename(maa / "unused")
+    _write_bytes(maa / "model_library" / "models.sqlite3", b"private")
+    _write_bytes(maa / "model_library" / "objects" / "trial", b"private")
+    stage = tmp_path / "stage" / bpr.ON_DEMAND_DIR
+    bpr._stage_project_files(repo, stage, full_experience=True, on_demand=True)
+    app = stage / "stronghold_maa"
+    assert (app / "desktop_app.py").is_file() and (app / "model_library.py").is_file()
+    assert (app / "models.on-demand").is_file()
+    assert (app / "resource/base/model/ocr/det.onnx").is_file()
+    assert not (app / "models").exists() and not (app / "model_library").exists()
+    assert not (app / "alphaark.only").exists()
+
+
+@pytest.mark.parametrize("name", [
+    "stronghold_maa/models/demo.onnx", "stronghold_maa/model_library/objects/private",
+    "stronghold_maa/model_library/models.sqlite3", "stronghold_maa/ui/mine.shmodel",
+])
+def test_on_demand_audit_blocks_personal_models_and_indexes(tmp_path, name):
+    stage = tmp_path / "stage"
+    _write_bytes(stage / bpr.ON_DEMAND_DIR / name, b"private")
+    output = tmp_path / "out" / bpr.ON_DEMAND_ZIP
+    bpr._pack_zip_and_sha256(stage, output, package=bpr.ON_DEMAND_DIR)
+    with pytest.raises(SystemExit):
+        bpr.audit_release_zip(output, package=bpr.ON_DEMAND_DIR, allow_desktop=True)
+
+
 def test_proto_runtime_whitelist_matches_exact_seven_tables() -> None:
     assert tuple(bpr.STRONGHOLD_PROTO_RUNTIME_FILES) == EXPECTED_PROTO_FILES
     assert len(set(bpr.STRONGHOLD_PROTO_RUNTIME_FILES)) == 7
@@ -221,6 +255,8 @@ def test_full_experience_stages_only_whitelisted_tables_and_ignores_extra_files(
 
     bpr._stage_project_files(fake_repo, stage_root, full_experience=True)
 
+    staged_models = stage_root / "stronghold_maa" / "models"
+    assert not any((staged_models / name).exists() for name in EXTRA_ONNX_MODELS)
     staged_proto_dir = stage_root / "stronghold_maa" / "data" / "stronghold_proto"
     assert staged_proto_dir.is_dir()
 
@@ -348,7 +384,10 @@ def test_non_full_experience_branches_do_not_stage_proto_tables(
     ):
         stage_root = tmp_path / f"stage_{label}"
         bpr._stage_project_files(fake_repo, stage_root, **kwargs)
-        assert not (stage_root / "stronghold_maa" / "data" / "stronghold_proto").exists()
+        app = stage_root / "stronghold_maa"
+        assert not (app / "data" / "stronghold_proto").exists()
+        assert not any((app / "models" / name).exists() for name in EXTRA_ONNX_MODELS)
+        assert (app / "models.on-demand").exists() == (label == "solo")
 
 
 def test_stage_portable_python_and_pack_exclude_case_insensitive_log_files(

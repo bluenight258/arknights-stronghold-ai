@@ -24,12 +24,12 @@ def test_facing_catalog_detects_absent_valid_and_broken_weights(tmp_path, monkey
     assert not ui.inspect_model(base)["model_facing"]
     policy = FacingPolicy({k: np.zeros(shape, np.float32) for k,shape in _shapes().items()})
     policy.save(head, base_path=base)
-    info, = ui.list_available_models()
+    info = ui.inspect_model(base)
     assert info["id"] == "models/solo20_tiny3_facing.onnx"
     assert info["model_facing"] and "自主朝向" in info["display_name"]
     assert "自主朝向" in info["arch_label"]
     head.write_bytes(b"PK\x03\x04broken")
-    info, = ui.list_available_models()
+    info = ui.inspect_model(base)
     assert not info["model_facing"] and "规则" in info["display_name"]
     assert "自主朝向" not in info["arch_label"]
 
@@ -58,7 +58,7 @@ def test_catalog_requires_compatible_base_facing_and_item_weights(tmp_path, monk
                    item_bias=np.zeros(N_ITEMS,np.float32), item_active=np.ones(N_ITEMS,np.uint8),
                    item_train_counts=np.full(N_ITEMS,100,np.int64))
     net.save(item,base_path=base,facing_path=face)
-    info, = ui.list_available_models()
+    info = ui.inspect_model(base)
     assert info["model_items"] and info["model_facing"] and "检索采购" in info["display_name"]
     assert "检索采购" in info["arch_label"] and info["preferred_strategies"] == []
     policy.weights["b1"][0] = 1

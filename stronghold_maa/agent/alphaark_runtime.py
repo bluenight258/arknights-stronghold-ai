@@ -13,6 +13,10 @@ import subprocess
 import threading
 from typing import Any
 
+from .model_registry import (
+    ALPHAARK_CARRY_V4_AMIYA_ID, ALPHAARK_CARRY_V4_BONUS_ID, NATIVE_PROFILES,
+)
+
 ROOT = Path(__file__).resolve().parents[1] / "models" / "alphaark"
 STABLE_ROOT = Path(__file__).resolve().parents[1] / "models" / "alphaark_stable"
 BLOODWOLF_ROOT = Path(__file__).resolve().parents[1] / "models" / "alphaark_bloodwolf"
@@ -20,6 +24,11 @@ DAMAZTIC_ROOT = Path(__file__).resolve().parents[1] / "models" / "alphaark_damaz
 UNIFIED_METAV3_ROOT = Path(__file__).resolve().parents[1] / "models" / "unified_metav3"
 CARRY_V2_ROOT = Path(__file__).resolve().parents[1] / "models" / "alphaark_carry_v2"
 CARRY_V23_ROOT = CARRY_V2_ROOT.with_name("alphaark_carry_v23")
+CARRY_V4_MANIFESTS = {
+    ALPHAARK_CARRY_V4_AMIYA_ID: "44d9ba0644c1474382d56406a2cd50a65d803bb9664b6362a340c2cf00d9a0e9",
+    ALPHAARK_CARRY_V4_BONUS_ID: "a53ccbb4fcdc764af718948d2699c33b0ad4d4d101f747919fab18f311fa704a",
+}
+CARRY_V4_ROOTS = {key: CARRY_V2_ROOT.with_name(key) for key in CARRY_V4_MANIFESTS}
 CARRY_V23_MANIFEST_SHA256 = "7d31bc211b34e9027451de40b2641aa6f8bbb08ed154b199472d5eda5aad994b"
 CARRY_V2_ENGINE_SHA256 = "91c43981889fa063cd17fcd31beeba2c991f7d7b377ce6099d6d1250e35b29fc"
 COMMIT = "7fe74d65d6de1d714be5e34b2bdf54d84c04758b"
@@ -85,10 +94,11 @@ def _original_version(meta: dict[str, Any]) -> dict[str, str]:
     return version
 
 
-def _check_install(*, force: bool = False) -> dict[str, str]:
+def _check_install(*, force: bool = False, root: Path | None = None) -> dict[str, str]:
+    root = ROOT if root is None else root
     if os.name != "nt" or platform.machine().lower() not in {"amd64", "x86_64"}:
         raise AlphaArkError("需要 Windows x64")
-    manifest = ROOT / "manifest.json"
+    manifest = root / "manifest.json"
     if not manifest.is_file():
         raise AlphaArkError("缺少 models/alphaark，需解压完整的 AlphaArk 版本")
     meta = json.loads(manifest.read_bytes())
@@ -98,7 +108,7 @@ def _check_install(*, force: bool = False) -> dict[str, str]:
         for name, expected in hashes.items():
             if any(x in name for x in ("..", "\\", ":")) or name.startswith("/"):
                 raise AlphaArkError("组件清单路径无效")
-            path = ROOT / name
+            path = root / name
             try:
                 st = path.stat()
             except OSError as exc:
@@ -129,10 +139,11 @@ def _stable_version(meta: dict[str, Any]) -> dict[str, str]:
     return _original_version({**meta, "variant": None})
 
 
-def _check_stable_install(*, force: bool = False) -> dict[str, str]:
+def _check_stable_install(*, force: bool = False, root: Path | None = None) -> dict[str, str]:
+    root = STABLE_ROOT if root is None else root
     if os.name != "nt" or platform.machine().lower() not in {"amd64", "x86_64"}:
         raise AlphaArkError("需要 Windows x64")
-    manifest = STABLE_ROOT / "manifest.json"
+    manifest = root / "manifest.json"
     if not manifest.is_file():
         raise AlphaArkError("缺少 models/alphaark_stable，未安装原版低换位衍生版")
     meta = json.loads(manifest.read_bytes())
@@ -142,7 +153,7 @@ def _check_stable_install(*, force: bool = False) -> dict[str, str]:
         for name, expected in hashes.items():
             if any(x in name for x in ("..", "\\", ":")) or name.startswith("/"):
                 raise AlphaArkError("组件清单路径无效")
-            path = STABLE_ROOT / name
+            path = root / name
             try:
                 st = path.stat()
             except OSError as exc:
@@ -165,10 +176,11 @@ def stable_status() -> dict[str, Any]:
     return {"available": True, "error": "", "variant": "stable", **version}
 
 
-def _check_bloodwolf_install(*, force: bool = False) -> None:
+def _check_bloodwolf_install(*, force: bool = False, root: Path | None = None) -> None:
+    root = BLOODWOLF_ROOT if root is None else root
     if os.name != "nt" or platform.machine().lower() not in {"amd64", "x86_64"}:
         raise AlphaArkError("需要 Windows x64")
-    manifest = BLOODWOLF_ROOT / "manifest.json"
+    manifest = root / "manifest.json"
     if not manifest.is_file():
         raise AlphaArkError("缺少 models/alphaark_bloodwolf，未安装血狼破军衍生版")
     meta = json.loads(manifest.read_bytes())
@@ -188,7 +200,7 @@ def _check_bloodwolf_install(*, force: bool = False) -> None:
         for name, expected in hashes.items():
             if any(x in name for x in ("..", "\\", ":")) or name.startswith("/"):
                 raise AlphaArkError("组件清单路径无效")
-            path = BLOODWOLF_ROOT / name
+            path = root / name
             try:
                 st = path.stat()
             except OSError as exc:
@@ -287,13 +299,14 @@ def _check_carry_v61(meta: dict) -> None:
             raise AlphaArkError(f"UnifiedBrain V6.1 组件清单不符 {name}")
 
 
-def _check_unified_metav3_install(*, force: bool = False, profile: str = "all") -> None:
+def _check_unified_metav3_install(*, force: bool = False, root: Path | None = None, profile: str = "all") -> None:
     """Full verification by default. A selected runner only reads its own weights."""
+    root = UNIFIED_METAV3_ROOT if root is None else root
     if profile not in ("all", "upper", "carry"):
         raise AlphaArkError("未知的 MetaV3 权重版本")
     if os.name != "nt" or platform.machine().lower() not in {"amd64", "x86_64"}:
         raise AlphaArkError("需要 Windows x64")
-    manifest = UNIFIED_METAV3_ROOT / "manifest.json"
+    manifest = root / "manifest.json"
     if not manifest.is_file():
         raise AlphaArkError("缺少 models/unified_metav3，未安装 UnifiedBrain-MetaV3 全合一版")
     meta = json.loads(manifest.read_bytes())
@@ -309,7 +322,7 @@ def _check_unified_metav3_install(*, force: bool = False, profile: str = "all") 
     ):
         raise AlphaArkError("UnifiedBrain-MetaV3 全合一版清单或评分器校验不符")
     if profile == "carry" or (profile == "all" and (
-            "profiles" in meta or (UNIFIED_METAV3_ROOT / "carry_v61").is_dir())):
+            "profiles" in meta or (root / "carry_v61").is_dir())):
         _check_carry_v61(meta)
     with _verify_lock:
         for name, expected in hashes.items():
@@ -319,7 +332,7 @@ def _check_unified_metav3_install(*, force: bool = False, profile: str = "all") 
                 continue
             if profile == "carry" and not name.startswith("carry_v61/") and name != "UnifiedBrain-MetaV3-source.zip":
                 continue
-            path = UNIFIED_METAV3_ROOT / name
+            path = root / name
             try:
                 st = path.stat()
             except OSError as exc:
@@ -344,15 +357,16 @@ def unified_metav3_status(*, carry: bool = False) -> dict[str, Any]:
 
 def _check_native_carry_install(root: Path, variant: str, *, force: bool) -> None:
     v23 = variant == "alphaark_carry_v23"
-    label = "V2.3 IT64" if v23 else "V2"
+    label = NATIVE_PROFILES[variant].display_name if variant in CARRY_V4_MANIFESTS else ("V2.3 IT64" if v23 else "V2")
     if os.name != "nt" or platform.machine().lower() not in {"amd64", "x86_64"}:
         raise AlphaArkError("需要 Windows x64")
     manifest = root / "manifest.json"
     if not manifest.is_file():
         raise AlphaArkError(f"缺少 models/{variant}，未安装原版 999 层兜底 {label}")
     raw = manifest.read_bytes()
-    if v23 and hashlib.sha256(raw).hexdigest() != CARRY_V23_MANIFEST_SHA256:
-        raise AlphaArkError("V2.3 IT64 组件清单与发布版本不符")
+    pinned = CARRY_V23_MANIFEST_SHA256 if v23 else CARRY_V4_MANIFESTS.get(variant)
+    if pinned and hashlib.sha256(raw).hexdigest() != pinned:
+        raise AlphaArkError(f"{label} 组件清单与发布版本不符")
     meta = json.loads(raw)
     hashes = meta["sha256"]
     if (
@@ -404,6 +418,12 @@ def carry_v2_status() -> dict[str, Any]:
 
 def carry_v23_status() -> dict[str, Any]:
     return _native_carry_status("alphaark_carry_v23", _check_carry_v23_install)
+
+
+def carry_v4_status(variant: str) -> dict[str, Any]:
+    return _native_carry_status(
+        variant, partial(_check_native_carry_install, CARRY_V4_ROOTS[variant], variant, force=False)
+    )
 
 
 def _read_frames(stream, inbox: queue.Queue) -> None:
@@ -543,6 +563,12 @@ carry_v23_runtime = AlphaArkRuntime(
     root=CARRY_V23_ROOT,
     checker=_check_carry_v23_install,
 )
+carry_v4_runtimes = {
+    key: AlphaArkRuntime(root=root, checker=partial(_check_native_carry_install, root, key))
+    for key, root in CARRY_V4_ROOTS.items()
+}
+for _runner in carry_v4_runtimes.values():
+    atexit.register(_runner.close)
 atexit.register(runtime.close)
 atexit.register(stable_runtime.close)
 atexit.register(bloodwolf_runtime.close)

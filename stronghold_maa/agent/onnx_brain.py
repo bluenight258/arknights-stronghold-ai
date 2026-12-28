@@ -26,6 +26,8 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from .coop_support import BLOODWOLF_SUPPORTED_SET
+from .model_registry import NATIVE_IDS
+from .onnx_adapter import load_policy
 from .decision import (
     ASSISTED, DECISION_LABELS, MODEL, DecisionUnavailable, decision_mode as resolve_decision_mode, infer_legal,
 )
@@ -227,17 +229,7 @@ def parse_pivot_model_mode(raw: str | Path | None) -> str | None:
 
 def route_decision_mode(brain: str, model_path: str, requested: Any = None) -> str:
     """Only ordinary ONNX models have a selectable decision mode."""
-    if brain != "onnx" or model_path in (
-        "alphaark",
-        "alphaark_stable",
-        "alphaark_bloodwolf",
-        "alphaark_damaztic",
-        "unified_metav3",
-        "unified_metav3_carry",
-        "alphaark_carry_v2",
-        "alphaark_carry_v23",
-        "alphaark_rain_hs5",
-    ):
+    if brain != "onnx" or model_path in NATIVE_IDS:
         return ASSISTED
     return resolve_decision_mode(requested, pivot=parse_pivot_model_mode(model_path) is not None)
 
@@ -914,21 +906,7 @@ class OnnxStrongholdBrain:
             self._reset_onnx_model_state()
             return
         try:
-            import onnxruntime as ort
-
-            try:
-                sess = ort.InferenceSession(str(resolved), providers=["CPUExecutionProvider"])
-            except Exception:
-                # 兼容 Windows 中文目录路径下 onnxruntime C++ 无法直接按路径打开文件的问题
-                sess = ort.InferenceSession(resolved.read_bytes(), providers=["CPUExecutionProvider"])
-            obs_dim = OBS_DIM
-            num_actions = NUM_ACTIONS
-            inp_shape = sess.get_inputs()[0].shape
-            if len(inp_shape) >= 2 and isinstance(inp_shape[1], int):
-                obs_dim = int(inp_shape[1])
-            mask_shape = sess.get_inputs()[1].shape if len(sess.get_inputs()) > 1 else []
-            if len(mask_shape) >= 2 and isinstance(mask_shape[1], int):
-                num_actions = int(mask_shape[1])
+            sess, obs_dim, num_actions = load_policy(resolved, OBS_DIM, NUM_ACTIONS)
             self.model_obs_dim = obs_dim
             self.model_num_actions = num_actions
             self.session = sess
@@ -1065,21 +1043,7 @@ class OnnxStrongholdBrain:
             return False
 
         try:
-            import onnxruntime as ort
-
-            try:
-                sess = ort.InferenceSession(str(resolved), providers=["CPUExecutionProvider"])
-            except Exception:
-                # 兼容 Windows 中文目录路径下 onnxruntime C++ 无法直接按路径打开文件的问题
-                sess = ort.InferenceSession(resolved.read_bytes(), providers=["CPUExecutionProvider"])
-            obs_dim = OBS_DIM
-            num_actions = NUM_ACTIONS
-            inp_shape = sess.get_inputs()[0].shape
-            if len(inp_shape) >= 2 and isinstance(inp_shape[1], int):
-                obs_dim = int(inp_shape[1])
-            mask_shape = sess.get_inputs()[1].shape if len(sess.get_inputs()) > 1 else []
-            if len(mask_shape) >= 2 and isinstance(mask_shape[1], int):
-                num_actions = int(mask_shape[1])
+            sess, obs_dim, num_actions = load_policy(resolved, OBS_DIM, NUM_ACTIONS)
             self._pivot_sess_cache[faction] = {
                 "session": sess,
                 "obs_dim": obs_dim,

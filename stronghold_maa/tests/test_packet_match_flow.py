@@ -181,9 +181,22 @@ def test_coop_records_own_result_before_team_page_and_counts_once(tmp_path, titl
     assert result["clicked"] and device.clicks == [(1136, 657)]
     assert core._match_results == [title] and core._matches_finished == 1
     assert core._next_opening_strategy == ("coop", "band_ioleta")
-    core.vision._run_ocr = lambda *a: []
-    result = core.execute_match_flow(None, device, {"step": "settlement"}, box=SETTLEMENT_BOX)
-    assert result["clicked"] and len(device.clicks) == 2
+    nodes = _auto_flow_override(True, {}, play_mode="coop")
+    home = nodes["Stronghold_FlowReturnHomeOcr"]["custom_action_param"]
+    search = nodes["Stronghold_FlowCoopSearch"]["custom_action_param"]
+    boxes = [OcrBox("返回主页", 860, 650, 110, 40), OcrBox("继续搜寻", 1115, 650, 110, 40)]
+    core.vision._run_ocr = lambda *a: boxes
+    result = core.execute_match_flow(None, device, home, box=SETTLEMENT_BOX)
+    assert result["clicked"] and device.clicks[-1] == (915, 670)
+    assert not core.execute_match_flow(None, device, search)["clicked"]
+    device.image[630:695, 1080:1250] = (175, 200, 5)
+    boxes[:] = [OcrBox("个人模拟", 950, 548, 89, 30), OcrBox("联合模拟", 1129, 550, 77, 25),
+                OcrBox("搜寻队友", 1091, 643, 145, 45)]
+    assert core.execute_match_flow(None, device, search)["clicked"]
+    boxes[:] = [OcrBox("请选择模拟难度", 1021, 26, 182, 25), OcrBox("开始搜寻", 1080, 636, 146, 45)]
+    assert core.execute_match_flow(None, device, search)["clicked"]
+    assert device.clicks == [(1136, 657), (915, 670), (1164, 666), (1153, 658)]
+    assert core._next_opening_strategy == ("coop", "band_ioleta")
     assert core._match_results == [title] and core._matches_finished == 1
 
 

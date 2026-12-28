@@ -351,14 +351,17 @@ def test_r2_battle_advisor_boundaries_and_cache_max_waves_key() -> None:
     assert len(p_mw4.wave_outcomes) > 1
 
 
-def test_r2_battle_advisor_multithreaded_no_deadlock_no_pollution() -> None:
+def test_r2_battle_advisor_multithreaded_no_deadlock_no_pollution(tmp_path) -> None:
+    from importlib.util import find_spec
+    from policy_fixture import policy_bytes
+
     rule_brain = OnnxStrongholdBrain(model_path=None, data_dir=DATA_DIR, brain_mode="rule")
-    onnx_model = _MAA_DIR / "models" / "solo20_tiny3.onnx"
-    onnx_brain = (
-        OnnxStrongholdBrain(model_path=onnx_model, data_dir=DATA_DIR, brain_mode="onnx")
-        if onnx_model.is_file()
-        else None
-    )
+    onnx_brain = None
+    if find_spec("onnxruntime") is not None:
+        onnx_model = tmp_path / "policy.onnx"
+        onnx_model.write_bytes(policy_bytes())
+        onnx_brain = OnnxStrongholdBrain(model_path=onnx_model, data_dir=DATA_DIR, brain_mode="onnx")
+        assert onnx_brain.session is not None
 
     class _MockRunner:
         def __init__(self) -> None:
