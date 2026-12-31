@@ -12247,19 +12247,32 @@ class StrongholdAgentController:
             pass
         return None
 
-    def _read_settlement_result(self, context: Any, image: Any) -> str:
-        """只承认本帧左侧明确的本人结算标题，不能把「操作完成」算作通关。"""
+    def _read_settlement_result(self, context: Any, image: Any) -> str | None:
+        """空串表示未见个人标题，None 表示有歧义，不能以队伍结果覆盖。"""
         labels = self.vision.settlement_labels(context, image, "title")
         titles = ("模拟完成", "模拟中断")
         hits = [(text, b) for text, b in labels if text in titles]
         if hits:
-            return hits[0][0] if len(hits) == 1 and hits[0][1].score >= .85 else ""
+            return hits[0][0] if len(hits) == 1 and hits[0][1].score >= .85 else None
         # OCR may have split a single title across adjacent boxes.
         joined = "".join(text for text, _ in labels)
-        if (joined in titles and all(b.score >= .85 for _, b in labels)
-                and self.vision._opening_button(labels, joined)):
-            return joined
+        if joined in titles:
+            if all(b.score >= .85 for _, b in labels) and self.vision._opening_button(labels, joined):
+                return joined
+            return None
         return ""
+
+    def _can_credit_team_clear(self, image: Any) -> bool:
+        # 只有本局确认过休整回合才清零启动保护。等待超时本身不能证明参与了本局。
+        if (self._initial_report_until or self._last_turn_round != 15
+                or self._watching_teammate(image, is_coop=True)):
+            return False
+        bridge = self._packet_bridge
+        state = (getattr(getattr(bridge, "pf", None), "state", None)
+                 if bridge is not None else self._last_live_state)
+        hp = getattr(state, "hp", None)
+        return (getattr(state, "round_num", None) == 15 and type(hp) is int and hp > 0
+                and not getattr(state, "is_spectating", False))
 
     def _record_settlement(self, res_label: str, play_mode: str, hold_report: bool) -> None:
         """一局只记一次，战报按钮晚到时允许下一帧重试。"""
@@ -12300,14 +12313,18 @@ class StrongholdAgentController:
             return "", None, "not_coop"
         # After the personal report the team screen has no reliable personal title.
         team_page = team and self._match_settled
+        button = None
         if team_page:
             result = self._match_results[-1] if self._match_results else ""
         else:
             result = self._read_settlement_result(context, image)
+            if team and result == "" and self._can_credit_team_clear(image):
+                button = self.vision.team_clear_home(context, image)
+                if button is not None:
+                    result = "模拟完成"
         if not team_page and not result:
             return "", None, "personal_report_unconfirmed" if personal else "settlement_unconfirmed"
-        button = None
-        if auto_next or team_page:
+        if button is None and (auto_next or team_page):
             label = "下一步" if personal else "返回主页"
             button = self.vision.settlement_button(context, image, label)
             if button is None and (personal or team):
@@ -14697,7 +14714,7 @@ class StrongholdAgentController:
                     "source": "packet_fast_decision_active",
                 }
             if image is not None and hasattr(bridge, "clear_stale_ready_if_visible"):
-                bridge.clear_stale_ready_if_visible(image, self.vision)
+                bridge.clear_stale_ready_if_visible(image, self.vision, context=context)
             if hasattr(bridge, "waiting_for_manual_ready") and bridge.waiting_for_manual_ready() is True:
                 self._live_waiting("手动就绪")
                 return False, {

@@ -364,6 +364,32 @@ class Roster:
     unknown_item_ids: tuple[int, ...] = ()
 
 
+def _single_equipped_item(before: Roster | None, after: Roster | None) -> tuple[int, int] | None:
+    """Return the loose item and wearer IDs only for a single unambiguous transfer."""
+    if (not before or not after or before.unknown_char_ids or after.unknown_char_ids
+            or before.unknown_item_ids or after.unknown_item_ids
+            or len(before.chars) != len(after.chars) or len(before.items) != len(after.items)
+            or set(before.items) != set(after.items)):
+        return None
+    prior = {u.entity_id: u for u in before.chars}
+    items = {item.entity_id for item in before.items}
+    ids = items | prior.keys()
+    if (len(ids) != len(before.chars) + len(before.items) or any(uid <= 0 for uid in ids)
+            or prior.keys() != {u.entity_id for u in after.chars}):
+        return None
+    changed = [u for u in after.chars if prior[u.entity_id] != u]
+    if len(changed) != 1:
+        return None
+    new = changed[0]
+    old = prior[new.entity_id]
+    if new.chess != old.chess or not new.equips or new.equips[:-1] != old.equips:
+        return None
+    bound = [uid for u in after.chars for uid in u.equips]
+    if len(set(bound)) != len(bound) or not items.issuperset(bound):
+        return None
+    return new.equips[-1], new.entity_id
+
+
 def _single_removed_item(before: Roster | None, after: Roster | None) -> int | None:
     """Identify a single removed loose item, even if a hidden item fills its slot."""
     if (not before or not after or len(before.items) != len(after.items) + 1
@@ -5972,6 +5998,10 @@ class StrongholdBinaryDecoder:
             removed_id = _single_removed_item(previous_roster, roster)
             if removed_id is not None:
                 payload["removed_unbound_item_id"] = removed_id
+            else:
+                worn = _single_equipped_item(previous_roster, roster)
+                if worn is not None:
+                    payload["equipped_item_id"], payload["equipped_recipient_id"] = worn
         if self.my_seat is not None:
             payload["my_seat"] = self.my_seat
         if self.mode_id:
@@ -5985,6 +6015,9 @@ class StrongholdBinaryDecoder:
         covenant_layers = self._covenant_layers_dict()
         if self.bond_rows:
             payload["covenant_layers"] = covenant_layers
+            if bond_table is None:
+                # Cached stacks can still be displayed, but cannot prove an item effect.
+                payload["covenant_layers_observed"] = False
         if self._wave_enemy_key or self._wave_extra_enemies:
             payload["wave_enemy_key"] = self._wave_enemy_key
             payload["wave_enemies"] = [*self._wave_enemies, *self._wave_extra_enemies]

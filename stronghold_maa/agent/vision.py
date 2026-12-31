@@ -1237,6 +1237,7 @@ class StrongholdVision:
         """Read a report region on this frame only. Pipeline boxes may belong to a previous frame."""
         x, y, w, h = {
             "title": (65, 156, 450, 160),
+            "team_title": (0, 593, 415, 127),
             "下一步": (988, 607, 289, 103),
             "返回主页": (735, 576, 545, 144),
         }[region]
@@ -1248,24 +1249,43 @@ class StrongholdVision:
         except Exception:
             return []
 
-    def settlement_button(self, context: Any, image: np.ndarray, label: str) -> PixelPoint | None:
+    def settlement_button(self, context: Any, image: np.ndarray, label: str, *,
+                          require_pair: bool = False) -> PixelPoint | None:
         boxes = self.settlement_labels(context, image, label)
         if not boxes or any(b.score < .85 for _, b in boxes):
             return None
         text = "".join(t for t, _ in boxes)
         # The two team buttons can each be split into contiguous OCR fragments.
-        if label == "返回主页" and text == label + "继续搜寻":
+        if label == "返回主页" and text in (label + "继续搜寻", label + "回到同盟"):
             split = next((i for i in range(1, len(boxes))
                           if "".join(t for t, _ in boxes[:i]) == label), None)
-            if not split or not self._opening_button(boxes[split:], "继续搜寻"):
+            if not split or not self._opening_button(boxes[split:], text[len(label):]):
                 return None
             home, search = boxes[split - 1][1], boxes[split][1]
             if home.x + home.w >= search.x or abs(home.cy - search.cy) > .35 * min(home.h, search.h):
                 return None
             boxes = boxes[:split]
-        elif text != label:
+        elif text != label or require_pair:
             return None
         return self._opening_button(boxes, label)
+
+    def team_clear_home(self, context: Any, image: np.ndarray) -> PixelPoint | None:
+        """未读到个人报告时，左下结果、回合数与右下双按钮须在同一帧出现。"""
+        fields = {}
+        for text, box in self.settlement_labels(context, image, "team_title"):
+            if text == "模拟中断":
+                return None
+            if text in ("模拟完成", "同盟通过回合", "15"):
+                if text in fields or box.score < .85:
+                    return None
+                fields[text] = box
+        if len(fields) != 3:
+            return None
+        win, title, count = (fields[k] for k in ("模拟完成", "同盟通过回合", "15"))
+        if (win.cx >= title.x or title.cy >= count.cy or not title.x <= count.cx <= title.x + title.w
+                or abs(win.cy - count.cy) > max(win.h, count.h)):
+            return None
+        return self.settlement_button(context, image, "返回主页", require_pair=True)
 
     def coop_wait_notice(self, context: Any, image: np.ndarray) -> str | None:
         """识别需要等待或人工查看的提示，不返回点击位置。"""

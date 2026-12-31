@@ -64,6 +64,40 @@ def attempt(g):
     )
 
 
+@pytest.mark.parametrize("fields,source", [({}, "缺失"), ({"free_refreshes": 0}, "0")])
+@pytest.mark.parametrize("screen_money", [12, None])
+def test_free_label_on_full_shelf_is_diagnostic_only(roll, fields, source, screen_money):
+    from agent.packet_ocr_review import read_shop_observation
+
+    g, st = roll, roll.pf.state
+    cards = [dict(slot=i, name=name, price=2) for i, name in enumerate(
+        ("陨星", "卡达", "温蒂", "伊桑", "空弦", "华法琳"))]
+    st.apply_event(r15(629, 12, "伊桑", shop_cards=cards, seat=3, my_seat=3, **fields))
+    st.refresh_cost = None
+    st.shop_capacity = 6
+    g.receipt = PendingReceipt(st, "refresh")
+    g.frame = replace(st.to_live_screen_state(), theme="closure", shop_expanded=True,
+                      money=screen_money, free_refreshes=1, refresh_cost=0)
+
+    def review():
+        return read_shop_observation(g.receipt, owner=g.owner, actor=g.actor,
+                                     context=g.pf._receipt_context, trace=g.pf.trace)
+
+    assert review() is None
+    detail = g.receipt.describe(st)
+    assert f"货架免费字段={source}" in detail and "免费次数=0→0" in detail
+    assert "画面免费次数=1" in detail
+    if screen_money is None:
+        assert "画面余额=未知" in detail and "货架核对=未确认" in detail
+    else:
+        assert "画面余额=12" in detail and "货架核对=一致 已售=0" in detail
+    assert st.money == 12 and st.free_refreshes == 0 and st.refresh_cost is None
+    assert not g.receipt.refresh_retry_sent
+    g.vis.has_detail_panel.return_value = True
+    assert review() is None
+    assert "画面免费次数=1" not in g.receipt.describe(st)
+
+
 @pytest.mark.parametrize("ack_at,reads", [(.07, 0), (.174, 0), (1.2, 0), (1.6, 0), (1.7, 1),
                                            (2.85, 1), (4.4, 1), (5.2, 1), (6., 2), (7.2, 2)])
 def test_real_ack_preempts_passive_refresh_reads(roll, ack_at, reads):

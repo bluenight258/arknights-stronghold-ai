@@ -233,6 +233,8 @@ class PacketMatchState:
     upgrade_cost: int | None = None
     refresh_cost: int | None = None
     free_refreshes: int = 0
+    # 诊断用。账本默认值 0 无法区分最近一帧货架未报价和明确为零。
+    shop_free_field: str = field(default="未知", compare=False, repr=False)
     frozen: bool | None = None
     remaining_deploy: int | None = None
     deploy_cap: int | None = None
@@ -281,6 +283,8 @@ class PacketMatchState:
     match_epoch: int = 0
     ready_cancel: tuple[int, int, int, int] | None = None  # epoch, round, seat, first cancel seq
     ready_cancel_until: float = 0.0
+    manual_ready_turn: tuple[int, int, int] | None = None
+    submitted_ready_layout: tuple | None = field(default=None, repr=False, compare=False)
     strategy_explicit_in_match: bool = False
     strategy_update_seq: int = 0
     banned_core_seq: int = 0
@@ -383,12 +387,36 @@ class PacketMatchState:
                 self.roster_known, self.board_entity_ids.copy(), self.bench_entity_ids.copy(),
                 self.summon_board_cells.copy(), deepcopy(self.board_units), deepcopy(self.bench_units))
 
+    def record_ready_submission(self) -> None:
+        # Record the click before the ACK poll can consume a cancellation or a new layout.
+        self.submitted_ready_layout = self.layout_snapshot() if self.is_coop_mode else None
+
+    @property
+    def current_ready_submission(self) -> tuple | None:
+        key = self.match_epoch, self.round_num, self.my_seat, self.mode_id, self.map_id
+        previous = self.submitted_ready_layout
+        return previous if previous and previous[:5] == key else None
+
+    @property
+    def can_retry_submitted_ready(self) -> bool:
+        return bool(self.current_ready_submission and self.is_rest_phase and self.roster_known
+                    and not (self.is_ready or self.is_battle or self.is_spectating or self.decision_active
+                             or self.is_question_round or self.in_promo_pick or self.yielding_after_cancel))
+
+    def yield_changed_ready_layout(self) -> bool:
+        previous = self.current_ready_submission
+        if previous and previous[5] and self.roster_known and previous != self.layout_snapshot():
+            self.manual_ready_turn = previous[:3]
+            return True
+        return False
+
     def _observe_ready(self, ev: PacketEvent) -> None:
         """Only a new Ready arms another cancel. Repeated 307s do not extend the hold."""
         p = ev.payload or {}
         if (ev.kind != "round_sync" or p.get("source_msg") != 307
                 or not self.round_num or not self.my_seat or not self.is_rest_phase
                 or self.is_battle or self.is_spectating or self.decision_active
+                or p.get("restored_from_cache") or p.get("view_seat") not in (None, self.my_seat)
                 or p.get("round_num") != self.round_num or p.get("my_seat") != self.my_seat
                 or p.get("seat", self.my_seat) != self.my_seat):
             return
@@ -398,13 +426,16 @@ class PacketMatchState:
         elif p.get("is_ready") is False and (not self.ready_cancel or self.ready_cancel[:3] != key):
             self.ready_cancel = (*key, ev.seq)
             self.ready_cancel_until = time.monotonic() + 3.0
+            if self.current_ready_submission:
+                self.manual_ready_turn = key
 
     @property
     def yielding_after_cancel(self) -> bool:
-        return bool(self.is_coop_mode and self.ready_cancel and self.is_rest_phase
-                    and not (self.is_ready or self.is_battle or self.is_spectating)
-                    and self.ready_cancel[:3] == (self.match_epoch, self.round_num, self.my_seat)
-                    and time.monotonic() < self.ready_cancel_until)
+        if not self.is_coop_mode or not self.is_rest_phase or self.is_ready or self.is_battle or self.is_spectating:
+            return False
+        key = self.match_epoch, self.round_num, self.my_seat
+        return self.manual_ready_turn == key or bool(
+            self.ready_cancel and self.ready_cancel[:3] == key and time.monotonic() < self.ready_cancel_until)
 
     def _observe_prep(self, p: dict[str, Any]) -> None:
         # R3/9/11 的六选一同样叫 prep，必须等本人的 code=3 休整帧。
@@ -468,6 +499,8 @@ class PacketMatchState:
         self.round_num = None
         self.round_started_mono = None
         self.prep_budget = None
+        self.ready_cancel = self.manual_ready_turn = self.submitted_ready_layout = None
+        self.ready_cancel_until = 0.0
         self.is_rest_phase = False
         self.is_ready = False
         self.is_battle = False
@@ -485,6 +518,7 @@ class PacketMatchState:
         self.upgrade_cost = None
         self.refresh_cost = None
         self.free_refreshes = 0
+        self.shop_free_field = "未知"
         self.frozen = None
         self.remaining_deploy = None
         self.deploy_cap = None
@@ -801,6 +835,11 @@ class PacketMatchState:
         if rfv is not None:
             self.refresh_cost = max(0, rfv)
         frv = _safe_int(p.get("free_refreshes"))
+        if isinstance(p.get("shop_cards"), list):
+            value = p.get("free_refreshes")
+            self.shop_free_field = ("缓存" if p.get("restored_from_cache") else
+                                    "缺失" if "free_refreshes" not in p else
+                                    str(value) if type(value) is int and value >= 0 else "无效")
         if frv is not None:
             self.free_refreshes = max(0, frv)
         dcv = _safe_int(p.get("deploy_cap"))
@@ -957,6 +996,7 @@ class PacketMatchState:
             return
         if ev.kind == "round_sync" and p.get("source_msg") == 307 and (
                 ev.seq <= self.last_seq
+                or p.get("restored_from_cache") or p.get("view_seat") not in (None, self.my_seat)
                 or (self.round_num and p.get("round_num", self.round_num) != self.round_num)
                 or (self.my_seat and any(p.get(k, self.my_seat) != self.my_seat for k in ("my_seat", "seat")))):
             self.last_seq = max(self.last_seq, int(ev.seq))
@@ -990,14 +1030,21 @@ class PacketMatchState:
         )
         if is_new_match:
             prior = self.prep_budget
+            resume_manual = (
+                self.is_coop_mode and not self.is_spectating and not p.get("restored_from_cache")
+                and self.manual_ready_turn == (self.match_epoch, prev_round, prev_seat)
+                and prior is not None and prior.epoch == self.match_epoch and prior.round_num == prev_round
+                and p.get("mode_id") == self.mode_id and p.get("map_id") == self.map_id)
             self.reset_for_new_match()
             prev_round = None
-            # 重连 300 仍重置全部动作与回执。只为原席原轮同一截止标记继承计时和次数。
+            # 重连 300 仍重置动作与回执。只为原席原轮同一截止标记继承计时、次数与手动保护。
             if (prior is not None and p.get("source_msg") == 300 and prior.deadline_id
                     and p.get("resume_prep_deadline_s") == prior.deadline_id
                     and p.get("resume_prep_round") == prior.round_num
                     and p.get("my_seat") == prior.seat == prev_seat):
                 self.prep_budget = replace(prior, epoch=self.match_epoch)
+                if resume_manual:
+                    self.manual_ready_turn = self.match_epoch, prior.round_num, prior.seat
 
         if kind == "round_sync" and p.get("is_spectating") is True:
             if self.is_spectating and (self.hp == 0 or (prev_round and incoming_round and incoming_round < prev_round)):
@@ -8222,6 +8269,7 @@ class PacketFastController:
         # Reserve before dispatch. Even an input channel exception cannot authorize a replay.
         gate.submitted = True
         actor.click_ready()
+        st.record_ready_submission()
         self.trace.actions_executed += 1
         if on_status:
             on_status(f"[回执保护] R{st.round_num} 两帧确认已有部署及准备按钮，保留阵容，仅点击一次就绪")
@@ -8303,6 +8351,8 @@ class PacketFastController:
             raise packet_shadow.ShadowSync()
         if self._shadow is not None and not self._shadow_enabled():
             raise packet_shadow.ShadowStop("人工接管或影子已关闭")
+        if state.yield_changed_ready_layout():
+            return False
         if state.layout_snapshot() != before:
             self._alphaark_layout_seen.clear()
             self._emit_status("[抓包摆位] 准备前收到新的站位或朝向，取消旧操作并重新读盘")
@@ -9475,6 +9525,7 @@ class PacketFastController:
                 on_status(f"[抓包动作] R{st.round_num} 准备就绪")
             ready_receipt = PendingReceipt(self.state, "ready")
             self.actor.click_ready()
+            self.state.record_ready_submission()
             self.trace.actions_executed += 1
             actions_log.append("准备就绪")
             ready_clicked = True
@@ -10482,6 +10533,7 @@ class BackgroundPacketBridge:
             if self.recovery_current(turn):
                 self._last_ready_round = turn[1]
                 self._last_ready_ts = time.monotonic()
+                self.pf.state.record_ready_submission()
 
     def _honor_ready_cancel(self) -> None:
         """The action poll can consume a cancellation with no later event to wake the bridge."""
@@ -10502,6 +10554,8 @@ class BackgroundPacketBridge:
                     setattr(self.owner, name, None)
             if self.on_status is not None:
                 suffix = "，留出 3 秒手动调整" if st.yielding_after_cancel else ""
+                if st.manual_ready_turn == st.ready_cancel[:3]:
+                    suffix = "，本轮请手动就绪，下回合恢复托管"
                 self.on_status(f"[抓包恢复] R{st.round_num} 本机取消准备已确认{suffix}")
 
     def _handle_round_or_match_transition(self, events: list[PacketEvent]) -> None:
@@ -10863,15 +10917,12 @@ class BackgroundPacketBridge:
         image: Any,
         vision: Any,
         *,
+        context: Any = None,
         k: float | None = None,
         stale_sec: float = 8.0,
         clock_fn: Callable[[], float] = time.monotonic,
     ) -> bool:
-        """
-        假就绪死锁自愈（零 OCR）：
-        若点击「准备就绪」后因吞触控或确认弹窗被取消导致服务端始终未收到就绪/开战报文，
-        超过 `stale_sec` 秒且右上角青绿或玫红「准备就绪」按钮仍在画面中，则解除 `_last_ready_round` 锁定重新接管。
-        """
+        """就绪超时后检查按钮。联机时额外核对阵容与拖动遮罩，只允许补点就绪。"""
         with self._lock:
             if k is None:
                 k = self.pf.state.ui_scale or 1.0
@@ -10894,12 +10945,28 @@ class BackgroundPacketBridge:
                 return False
             if not ready_vis:
                 return False
+            if st.is_coop_mode:
+                if (not st.can_retry_submitted_ready or self.pf._receipt_wait is not None
+                        or self.pf._finishing_receipt()):
+                    return False
+                if st.yield_changed_ready_layout():
+                    if self.on_status:
+                        self.on_status(f"[抓包保护] R{rd} 提交就绪后阵容已变，本轮请手动就绪，下回合恢复托管")
+                    return False
+                try:
+                    if context is None or vision.is_sell_overlay_visible(context, image):
+                        return False
+                except Exception:
+                    return False
+                self._held_rest_turn = (st.match_epoch, rd)
+                if self._recovery_turn == self._held_rest_turn:
+                    # An already submitted OCR turn must not restart its recovery plan.
+                    self._clear_recovery()
             self._last_ready_round = None
             self._last_ready_ts = 0.0
             if self.on_status is not None:
-                self.on_status(
-                    f"[抓包自愈] R{rd} 点击准备就绪已超过 {stale_sec:.0f}s 仍未开战且「准备就绪」仍在画面，解除假就绪锁定并重新接管！"
-                )
+                action = "仅复核就绪，不重新摆位" if st.is_coop_mode else "解除假就绪锁定并重新接管"
+                self.on_status(f"[抓包自愈] R{rd} 提交就绪 {stale_sec:.0f}s 后按钮仍可见，{action}")
             return True
 
     def check_client_ui_gate(
@@ -11038,6 +11105,10 @@ class BackgroundPacketBridge:
             st = self.pf.state
             turn = (st.match_epoch, st.round_num)
             self._honor_ready_cancel()
+            if self._held_rest_turn == turn and st.submitted_ready_layout and st.submitted_ready_layout[:2] == turn:
+                # A delayed move or promotion can land between the UI check and this final drain.
+                if not st.can_retry_submitted_ready or st.yield_changed_ready_layout():
+                    return {"ok": True, "actions": [], "ready_clicked": False, "round": st.round_num}
             if st.is_spectating or st.decision_active or st.is_ready or st.is_battle or st.yielding_after_cancel or (
                 st.round_num is not None and self._last_ready_round == st.round_num
             ):

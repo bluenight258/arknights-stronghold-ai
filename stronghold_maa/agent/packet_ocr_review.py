@@ -494,6 +494,15 @@ def pending_buy_button(r: PendingReceipt, *, owner: Any, actor: Any, context: An
         return point
 
 
+def _refresh_screen_detail(st, shelf_status="未确认") -> str:
+    """仅供日志使用。未读到免费标记不能当成明确的零次。"""
+    count = st.free_refreshes
+    free = (count if type(count) is int and count > 0 and st.refresh_cost == 0
+            and not getattr(st, "refresh_read_incomplete", False) else "未确认")
+    money = st.money if type(st.money) is int else "未知"
+    return f" 画面免费次数={free} 画面余额={money} 货架核对={shelf_status}"
+
+
 def read_free_refresh(r: PendingReceipt, *, owner, actor, context, trace) -> tuple[Shelf, tuple[int, int]] | None:
     """Only fill a missing roll quote. The packet wallet and shelf must already match."""
     job = actor.ctrl.post_screencap().wait()
@@ -520,6 +529,8 @@ def read_free_refresh(r: PendingReceipt, *, owner, actor, context, trace) -> tup
 def read_shop_observation(r: PendingReceipt, *, owner: Any, actor: Any, context: Any,
                           trace: PacketFastTrace) -> ShopObservation | None:
     """Reconcile a missing shop update using the unselected shelf, wallet and new bench slot."""
+    if r.kind == "refresh":
+        r.refresh_review_detail = " 画面=未能核实"
     vis = owner.vision
     job = actor.ctrl.post_screencap().wait()
     img = job.get() if job.succeeded else None
@@ -536,8 +547,12 @@ def read_shop_observation(r: PendingReceipt, *, owner: Any, actor: Any, context:
                 or st.money is None
                 or st.shop_layout_conflict or st.uncertain_shop_slots or st.level is None
                 or vis.has_facing_prompt(context, img, include_sell=True, skip_mid_if_expanded=True)):
+            if r.kind == "refresh":
+                r.refresh_review_detail = _refresh_screen_detail(st)
             return None
     cards = st.shop_cards
+    if r.kind == "refresh":
+        r.refresh_review_detail = _refresh_screen_detail(st)
     if any(c.uncertain or c.bought or c.confidence < .85 or not c.name or c.slot != i
            for i, c in cards.items()):
         return None
@@ -568,6 +583,11 @@ def read_shop_observation(r: PendingReceipt, *, owner: Any, actor: Any, context:
 
     same_credits = st.free_refreshes == r.free
     same_freeze = r.frozen is None or st.frozen == r.frozen
+    if (r.kind == "refresh" and not any(c.get("uncertain") for c in r.shop.values())
+            and all(type(c.get("price")) is int for c in offers.values())
+            and all(type(c.price) is int for c in cards.values())):
+        status = "一致" if same_shelf() else "不一致"
+        r.refresh_review_detail = _refresh_screen_detail(st, status) + f" 已售={len(sold)}"
     if (st.level == r.level and st.money == r.money and same_credits and same_freeze and same_shelf()
             and (r.kind != "freeze" or r.frozen is not None)
             and (r.kind != "buy" or r.slot in offers)):

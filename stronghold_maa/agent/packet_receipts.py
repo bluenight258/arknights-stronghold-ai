@@ -365,6 +365,8 @@ class PendingReceipt:
         self.gear_seq = getattr(state, "last_seq", 0)
         self.gear_overflow = bool(getattr(state, "overflow_bench", ()))
         self.communicator_pool: frozenset[str] | None = None
+        self.badge_layers: dict[str, int] | None = None
+        self.badge_bonds: frozenset[str] = frozenset()
         self.bag = state.equip_bag.copy()
         self.equip_entity_ids = (getattr(state, "equip_entity_ids", {}).copy()
                                  if self.kind in ("equip", "buy", "sell") else {})
@@ -382,6 +384,8 @@ class PendingReceipt:
         self.refresh_progress = False
         if self.kind == "refresh":
             # The shadow is the pre-click packet ledger. Never replace it with an OCR read.
+            self.shop_free_field = getattr(state, "shop_free_field", "未知")
+            self.refresh_review_detail = ""
             self.refresh_seq = state.last_seq
             self.refresh_capacity = state.shop_capacity
             self.refresh_entities = self._refresh_entities(state)
@@ -788,6 +792,9 @@ class PendingReceipt:
                     target = self.board if isinstance(self.recipient, tuple) else self.bench
                     if (target.get(self.recipient) or {}).get("elite"):
                         return self._mimic_elite_gifts(event, state)
+                if (self.kind == "equip" and self.bag.get(self.slot, {}).get("name") == "随身身份牌"
+                        and state.is_coop_mode):
+                    return self._badge_consumed(event, state)
                 if self.kind == "equip" and self.slot in state.equip_bag:
                     if self.bag.get(self.slot, {}).get("name") == "盟约之币":
                         return self._coin_refill(event, state)
@@ -1070,8 +1077,17 @@ class PendingReceipt:
         item = self.bag.get(self.slot) or {}
         replacement = state.equip_bag.get(self.slot) or {}
         name = item.get("name")
-        if not name or not replacement.get("name") or replacement["name"] == name:
+        if not name or not replacement.get("name"):
             return False
+        if replacement["name"] == name:
+            # 同名补位时，目标新增同名装备仍不足以区分两件物品。
+            ids = self.board_entity_ids if isinstance(self.recipient, tuple) else self.bench_entity_ids
+            if (type(p.get("equipped_item_id")) is not int
+                    or p["equipped_item_id"] != self.equip_entity_ids.get(self.slot)
+                    or type(p.get("equipped_recipient_id")) is not int
+                    or p["equipped_recipient_id"] != ids.get(self.recipient)
+                    or not self._identified_refill(event, state)):
+                return False
         if isinstance(self.recipient, tuple):
             before, after = self.board, state.board_units
             recipients = [u for u in p["units"] if isinstance(u, dict)
@@ -1131,10 +1147,10 @@ class PendingReceipt:
 
     @classmethod
     def for_equip(cls, state: PacketMatchState, slot: int, recipient: int | Cell, brain) -> PendingReceipt:
-        """记录普通通讯机目标第一盟约内、当前等级可招募的干员、晋升和赠品。"""
+        """记录身份牌目标的盟约，或通讯机、信标可招募的干员及赠品。"""
         receipt = cls(state, "equip", slot=slot, recipient=recipient)
         item = receipt.bag.get(slot) or {}
-        if (item.get("name") not in ("简易通讯机", "信标") or item.get("elite") is not False
+        if (item.get("name") not in ("简易通讯机", "信标", "随身身份牌") or item.get("elite") is not False
                 or not state.roster_known or not state.is_rest_phase
                 or state.is_spectating or state.decision_active or state.is_ready or state.is_battle
                 or not receipt.level or receipt.promo or state.is_question_round or state.overflow_bench):
@@ -1152,6 +1168,11 @@ class PendingReceipt:
             return receipt
         bonds = getattr(operators.get(_rule_name(target)), "all_covenants", ())
         if not bonds:
+            return receipt
+        if item["name"] == "随身身份牌":
+            if state.is_coop_mode and state.covenant_layers_known:
+                receipt.badge_bonds = frozenset(bonds)
+                receipt.badge_layers = state.covenant_layers.copy()
             return receipt
         if not state.is_coop_mode:
             if receipt.gear_mode.startswith("mode_single"):
@@ -1226,6 +1247,51 @@ class PendingReceipt:
             if not isinstance(rows, list) or len(rows) != len(slots):
                 return False
         return True
+
+    def _identified_refill(self, event: PacketEvent, state: PacketMatchState) -> bool:
+        """满袋原格补入新编号，其他格与干员编号均不变。调用方另验穿戴或消耗效果。"""
+        from .packet_wait import _identified_inventory
+
+        p = event.payload
+        before, after = self.equip_entity_ids, state.equip_entity_ids
+        return (self.before_seq < event.seq == state.last_seq
+                and self.mode_id == state.mode_id == p.get("mode_id")
+                and p.get("action") in (None, "", "receipt", "equip") and p.get("slot", self.slot) == self.slot
+                and not self.gear_overflow and p.get("overflow_bench") == []
+                and not state.overflow_bench and not state.overflow_entity_ids
+                and self._refill_snapshot(event, state, gold_delta=0, worn_gift=True)
+                and self.board_entity_ids == state.board_entity_ids and self.bench_entity_ids == state.bench_entity_ids
+                and self.summons == state.summon_board_cells
+                and before.keys() == self.bag.keys() == after.keys() == set(range(5))
+                and len(set(before.values())) == 5 and after[self.slot] not in before.values()
+                and before[self.slot] not in self.board_entity_ids.values()
+                and before[self.slot] not in self.bench_entity_ids.values()
+                and all(before[i] == after[i] for i in before if i != self.slot)
+                and _identified_inventory(event, state, allow_summons=True))
+
+    def _badge_consumed(self, event: PacketEvent, state: PacketMatchState) -> bool:
+        """身份牌使用即销毁。原槽仍有物品时，须证明原编号消失且目标盟约增加三层。"""
+        p = event.payload
+        removed = p.get("removed_unbound_item_id")
+        if (self.board != state.board_units or self.bench != state.bench_units
+                or self.board_entity_ids != state.board_entity_ids or self.bench_entity_ids != state.bench_entity_ids
+                or self.summons != state.summon_board_cells):
+            return False
+        if self.slot not in state.equip_bag:
+            # 等待期间可能已手动清包或换装，不能只凭原格空了确认。
+            return (state.equip_bag == {i: v for i, v in self.bag.items() if i != self.slot}
+                    and state.equip_entity_ids == {i: v for i, v in self.equip_entity_ids.items() if i != self.slot}
+                    and ("removed_unbound_item_id" not in p or removed == self.equip_entity_ids.get(self.slot)))
+        layers, old = p.get("covenant_layers"), self.badge_layers
+        if (old is None or p.get("covenant_layers_observed") is False
+                or not isinstance(layers, dict) or layers != state.covenant_layers
+                or any(type(n) is not int or n < 0 for n in layers.values())
+                or type(removed) is not int or removed != self.equip_entity_ids.get(self.slot)
+                or not self._identified_refill(event, state)):
+            return False
+        changed = {k for k in old.keys() | layers.keys() if layers.get(k, 0) != old.get(k, 0)}
+        return bool(changed and changed <= self.badge_bonds
+                    and all(layers.get(k, 0) == old.get(k, 0) + 3 for k in changed))
 
     def _coin_refill(self, event: PacketEvent, state: PacketMatchState) -> bool:
         """满包使用盟约之币时，未显示的道具会被补入原格。余额变化不足以单独确认。"""
@@ -1581,7 +1647,8 @@ class PendingReceipt:
         if self.kind == "refresh":
             info += (f" 余额={self.money}→{state.money} 免费次数={self.free}→{state.free_refreshes}"
                      f" 货架={'有变化' if self.shop != state.shop_cards else '未变'}"
-                     f" 已补点={self.refresh_retry_sent}")
+                     f" 已补点={self.refresh_retry_sent} 货架免费字段={self.shop_free_field}"
+                     f"{self.refresh_review_detail}")
         if self.slot is not None:
             info += f" 槽位=#{self.slot}"
         if self.kind == "sell":
