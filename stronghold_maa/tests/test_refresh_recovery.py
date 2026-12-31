@@ -2,13 +2,16 @@
 from copy import deepcopy
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 
+from agent import classic_shop
 from agent.alphaark_runtime import AlphaArkError
-from agent.geometry import PixelPoint
+from agent.geometry import PixelPoint, StrongholdGeometry
+from agent.onnx_brain import resolve_data_dir
 from agent.packet_capture import PacketEvent
 from agent.packet_receipts import PendingReceipt
-from agent.vision import ShopSlotReading
+from agent.vision import OcrBox, ShopSlotReading, StrongholdVision, _clean_text
 from test_alphaark_receipts import demo, game, make_turn
 from test_packet_ocr_review import game as packet_game, r15
 
@@ -126,6 +129,60 @@ def _attempt(g, retries=1):
     return g.pf._wait_ack_with_retry(628, "刷新商店", g.retry, retries=retries, receipt=g.receipt,
                                      stop_event=g.stop, is_shop_action=True, on_status=g.log.append,
                                      pause_on_timeout=True)
+
+
+@pytest.mark.parametrize("fault", [None, "conflict", "missing", "money", "free", "classic", "complete"])
+def test_closure_partial_price_review(packet_game, monkeypatch, fault):
+    g = packet_game
+    frame = _packet(g, monkeypatch)
+    frame.theme = "classic" if fault == "classic" else "closure"
+    if fault != "complete":
+        frame.shop_cards[2].price = None
+    if fault == "money":
+        frame.money -= 1
+    if fault == "free":
+        frame.free_refreshes += 1
+    g.vis.read_state.side_effect = lambda *a, **kw: deepcopy(frame)
+    g.vis.closure_review_prices.return_value = {
+        None: {2: 2}, "conflict": {2: 2, 3: 3}, "missing": {3: 2},
+    }.get(fault, {})
+    g.actor.refresh_shop.side_effect = lambda **kw: g.batches.append([g.event])
+    ok, _ = _attempt(g)
+    assert ok == (fault in (None, "complete"))
+    assert g.actor.refresh_shop.call_count == int(ok)
+    if fault is None:
+        assert g.vis.closure_review_prices.call_count == 3
+    elif fault in ("money", "free", "classic", "complete"):
+        g.vis.closure_review_prices.assert_not_called()
+
+
+def test_closure_refresh_card_name():
+    assert _clean_text("青积") == "青枳"
+    assert _clean_text("聚合急救箱") == "聚合急救箱"
+
+
+@pytest.mark.parametrize("w,h", [(960, 540), (1280, 720)])
+def test_closure_prices_keep_slot_numbers_and_skip_obscured_tag(w, h):
+    data = resolve_data_dir()
+    vision = StrongholdVision(StrongholdGeometry(data, roi_config_path=None), data)
+    image = np.zeros((h, w, 3), np.uint8)
+    # Price centres from the 90% shop, with one tag completely obscured.
+    for x in (258, 368, 588, 698, 808):
+        col, row = round(x * w / 960), round(410 * h / 540)
+        image[row-4:row+4, col-2:col+2] = 230
+
+    def prices(strip, roi):
+        pitch = classic_shop.TAG_PITCH
+        assert [bool(part.any()) for part in np.hsplit(strip, 7)] == [
+            False, True, True, False, True, True, True,
+        ]
+        return [OcrBox("3", int((i + .5) * pitch) - 12, 11, 24, 43)
+                for i in (1, 2, 4, 5, 6)]
+
+    vision._custom_ocr_fn = prices
+    assert vision.closure_review_prices(object(), image, .9, range(6)) == {
+        0: 3, 1: 3, 3: 3, 4: 3, 5: 3,
+    }
 
 
 @pytest.mark.parametrize("free", [0, 1])

@@ -480,8 +480,94 @@ def read_free_refresh(r: PendingReceipt, *, owner, actor, context, trace) -> tup
     return None
 
 
+def _closure_refresh_round(vis, context, img):
+    """只读回合文字和紧邻的数字牌，裁掉右侧耐久与中间倒计时。"""
+    import cv2
+    from .geometry import PixelRect
+
+    vx, vy, vw, vh = vis.geo.resolve_viewport(img.shape[1], img.shape[0])
+    patch = img[vy + round(9*vh/540):vy + round(34*vh/540),
+                vx + round(344*vw/960):vx + round(405*vw/960)]
+    if not patch.size:
+        return None
+    zoom = cv2.resize(patch, (244, 100), interpolation=cv2.INTER_CUBIC)
+    boxes = sorted(vis._run_ocr(context, zoom, PixelRect(0, 0, 244, 100)), key=lambda b: b.x)
+    if len(boxes) != 2:
+        return None
+    label, digit = boxes
+    value = digit.text.strip()
+    if (label.text.strip() == "回合" and value in {str(i) for i in range(1, 15)}
+            and min(label.score, digit.score) >= .95 and 20 <= label.cx <= 95
+            and 130 <= digit.cx <= 190 and abs(label.cy - digit.cy) <= 12
+            and -5 <= digit.x - label.x - label.w <= 42):
+        return int(value)
+    return None
+
+
+def _closure_refresh_sold(vis, img, k, st, r):
+    """指针可能停在刚买过的格底。只接受与另一已售格同图案的空位。"""
+    import cv2
+
+    if st.level not in (4, 5, 6) or not st.sold_shop_slots or st.shop_layout_conflict:
+        return
+    offers = {i for i, card in r.shop.items() if not card.get("bought") and card.get("name")}
+    sold = set(st.sold_shop_slots)
+    missing = set(range(6)) - sold - offers
+    if len(missing) != 1 or offers != set(st.shop_cards) or offers & sold:
+        return
+    slot = missing.pop()
+    if set(st.uncertain_shop_slots) - {slot}:
+        return
+
+    def tile(index):
+        h, w = img.shape[:2]
+        rect = vis.geo.shop_card_rect(index, w, h, k, theme="closure")
+        crop = vis._crop_rect(img, rect)
+        if crop.size and crop.shape[:2] == (rect.h, rect.w):
+            return cv2.resize(crop, (116, 144), interpolation=cv2.INTER_AREA)
+        return None
+
+    candidate = tile(slot)
+    if candidate is None:
+        return
+    head = cv2.inRange(candidate[16:39, 10:106], (36, 10, 6), (81, 53, 49))
+    badge = cv2.inRange(candidate[42:66, 33:83], (82, 20, 8), (200, 105, 85))
+    if ((head > 0).mean() < .95 or (badge > 0).mean() < .25
+            or (candidate[93:115, 10:106].max(axis=2) <= 36).mean() < .97):
+        return
+    for i in sold:
+        other = tile(i)
+        if other is not None and cv2.absdiff(candidate[16:114, 10:106], other[16:114, 10:106]).mean() <= 5:
+            st.sold_shop_slots.append(slot)
+            st.uncertain_shop_slots = [i for i in st.uncertain_shop_slots if i != slot]
+            return
+
+
+def _closure_free_button(vis, context, img, count):
+    """Verify both the free count and the actual refresh label in the control strip."""
+    import cv2
+    from .geometry import PixelRect
+
+    vx, vy, vw, vh = vis.geo.resolve_viewport(img.shape[1], img.shape[0])
+    x, y = vx + round(851*vw/960), vy + round(331*vh/540)
+    roi = img[y:vy + round(379*vh/540), x:vx + round(953*vw/960)]
+    if not roi.size or type(count) is not int or count <= 0:
+        return None
+    zoom = cv2.resize(roi, (408, 192), interpolation=cv2.INTER_CUBIC)
+    boxes = sorted(vis._run_ocr(context, zoom, PixelRect(0, 0, 408, 192)), key=lambda b: b.cy)
+    if len(boxes) != 2:
+        return None
+    free, label = boxes
+    if (free.text.strip().upper().replace("×", "X") != f"FREEX{count}" or label.text.strip() != "刷新"
+            or not (free.score >= .95 and label.score >= .95)
+            or not (150 <= free.cx <= 255 and 30 <= free.cy <= 85
+                    and 218 <= label.cx <= 300 and 100 <= label.cy <= 165)):
+        return None
+    return round(x + label.cx * roi.shape[1] / 408), round(y + label.cy * roi.shape[0] / 192)
+
+
 def read_shop_observation(r: PendingReceipt, *, owner: Any, actor: Any, context: Any,
-                          trace: PacketFastTrace) -> ShopObservation | None:
+                          trace: PacketFastTrace, missing_quote=False) -> ShopObservation | None:
     """Reconcile a missing shop update using the unselected shelf, wallet and new bench slot."""
     vis = owner.vision
     job = actor.ctrl.post_screencap().wait()
@@ -492,6 +578,24 @@ def read_shop_observation(r: PendingReceipt, *, owner: Any, actor: Any, context:
     trace.ocr_calls += 1
     with vis.same_frame_ocr(context, img):
         st = vis.read_state(context, img, read_shop=True, k=actor.k, read_covenants=False, read_hp=False)
+        free_quote = (missing_quote and r.kind == "refresh" and st.theme == "closure"
+                      and r.refresh_cost is None and r.free == 0 and r.frozen is False
+                      and st.refresh_cost == 0 and st.free_refreshes > 0 and st.money == r.money
+                      and st.level == r.level and not st.sold_shop_slots)
+        if free_quote:
+            from .refresh_recovery import same_button
+            point = _closure_free_button(vis, context, img, st.free_refreshes)
+            if not point or (st.refresh_button_center and not same_button(st.refresh_button_center, point)):
+                return None
+            st.refresh_button_center = point
+        if (r.kind == "refresh" and st.theme == "closure" and st.money == r.money
+                and (st.free_refreshes == r.free or free_quote) and st.level == r.level and st.is_rest_phase
+                and st.shop_expanded and not st.is_battle and not st.is_ready
+                and not st.is_question_round and not st.in_promo_pick and not st.shop_layout_conflict):
+            if st.round_num is None:
+                st.round_num = _closure_refresh_round(vis, context, img)
+            if st.round_num == r.round:
+                _closure_refresh_sold(vis, img, actor.k, st, r)
         if (not st.is_rest_phase or not st.shop_expanded or st.is_battle or st.is_ready
                 # A complete "回合 ??" is parsed as (15, True). A lone "?" is
                 # (None, True) and must not identify a round on its own.
@@ -500,6 +604,16 @@ def read_shop_observation(r: PendingReceipt, *, owner: Any, actor: Any, context:
                 or st.shop_layout_conflict or st.uncertain_shop_slots or st.level is None
                 or vis.has_facing_prompt(context, img, include_sell=True, skip_mid_if_expanded=True)):
             return None
+        if (r.kind == "refresh" and st.theme == "closure" and st.money == r.money
+                and (st.free_refreshes == r.free or free_quote) and any(c.price is None for c in st.shop_cards.values())):
+            prices = vis.closure_review_prices(context, img, actor.k, st.shop_cards)
+            for slot, card in st.shop_cards.items():
+                price = prices.get(slot)
+                if price is None:
+                    continue
+                if card.price is not None and card.price != price:
+                    return None
+                card.price = price
     cards = st.shop_cards
     if any(c.uncertain or c.bought or c.confidence < .85 or not c.name or c.slot != i
            for i, c in cards.items()):
@@ -518,6 +632,13 @@ def read_shop_observation(r: PendingReceipt, *, owner: Any, actor: Any, context:
             and (offers[i].get("price") is None or cards[i].price == offers[i]["price"])
             for i in visible))
 
+    if free_quote:
+        before = shelf(st)
+        center = button(st, actor)
+        if (not before or not center or before.sold or before.capacity != r.refresh_capacity
+                or len(cards) != before.capacity or not same_shelf()):
+            return None
+        return ShopObservation(st.money, evidence, unchanged=True, refresh=before, center=center)
     same_credits = st.free_refreshes == r.free
     same_freeze = r.frozen is None or st.frozen == r.frozen
     if (st.level == r.level and st.money == r.money and same_credits and same_freeze and same_shelf()

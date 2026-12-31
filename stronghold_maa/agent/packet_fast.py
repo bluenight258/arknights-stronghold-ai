@@ -3108,6 +3108,8 @@ class PacketFastController:
                     confirmed_layout = progress = inventory = None
                     self._alphaark_layout_seen.clear()
                     continue
+                reviewed_retry = (receipt.kind == "refresh" and receipt.reviewed_free_roll
+                                  and receipt.refresh_retry_sent)
                 if matched and (
                     # A typed ACK can precede the board update in this very poll.
                     # Only freeze a position once we actually observe the board.
@@ -3115,6 +3117,8 @@ class PacketFastController:
                      and ("units" in data or "bench" in data))
                     or (receipt.kind == "sell" and any(key in data for key in ("units", "bench", "overflow_bench", "money")))
                     or (receipt.kind in ("equip", "buy", "refresh") and full_snapshot(ev))
+                    or (reviewed_retry and any(k in data for k in (
+                        "money", "free_refreshes", "refresh_cost", "frozen", "shop_cards", "units", "bench", "equip_bag")))
                 ):
                     # Re-evaluate against a newer inventory, never against a heartbeat alone.
                     matched = False
@@ -3132,6 +3136,8 @@ class PacketFastController:
                         or receipt.shop != self.state.shop_cards or receipt.frozen != self.state.frozen
                         or not receipt.refresh_origin_matches(self.state))
                 if receipt.matches(ev, self.state):
+                    if reviewed_retry and not full_snapshot(ev):
+                        continue
                     if receipt.kind in ("layout", "bench") and probe is None and "units" in data:
                         confirmed_layout = self.state.layout_snapshot()
                     # A partial 306 with only a different card cannot settle a zero-debit roll.
@@ -4921,6 +4927,29 @@ class PacketFastController:
         args = dict(owner=self.owner, actor=self.actor, context=self._receipt_context, trace=self.trace)
         late_ack = False
 
+        inventory = self._inventory_trail.snapshot
+
+        def quote_omitted():
+            state = self.state
+            return (receipt.kind == "refresh" and can_repeat and state.is_coop_mode
+                    and inventory is not None and inventory is self._inventory_trail.snapshot
+                    and inventory.seq == receipt.before_seq and inventory.payload.get("source_msg") == 306
+                    and "free_refreshes" not in inventory.payload and "refresh_cost" not in inventory.payload
+                    and receipt.refresh_cost is None and state.refresh_cost is None and receipt.free == 0
+                    and not state.decision_active and not state.is_spectating and self._force_continue_enabled()
+                    and inventory.payload.get("in_promo_pick") is False and not inventory.payload.get("is_question_round")
+                    and not inventory.payload.get("duplicate_ack") and not inventory.payload.get("overflow_bench")
+                    and complete_shop_inventory(inventory, state)
+                    and len(receipt.shop) == len(state.shop_cards) == state.shop_capacity
+                    and all(card.get("kind") in ("operator", "equipment")
+                            and not state.shop_cards.get(card["slot"], {}).get("uncertain")
+                            and all(card.get(k) == state.shop_cards.get(card["slot"], {}).get(k)
+                                    for k in ("kind", "name", "price"))
+                            for card in inventory.payload["shop_cards"]))
+
+        if quote_omitted():
+            args["missing_quote"] = True
+
         def current() -> bool:
             nonlocal late_ack
             if self._retry_interrupted(stop_event):
@@ -5035,13 +5064,20 @@ class PacketFastController:
                             or {"money", "shop", "free_refreshes", "refresh_cost"} & set(
                                 getattr(self.owner, "_override_locked_fields", ()) or ())):
                         return False
+                    supplemental = final.refresh.free != receipt.free
                     if on_status:
-                        on_status(f"[刷新恢复] R{receipt.round} 已核对操作前影子记忆，卡位、余额和免费次数均未变，按当前刷新按钮补点一次")
+                        evidence = ("报文未给刷新报价，三帧确认免费次数、完整货架和余额一致" if supplemental
+                                    else "已核对操作前影子记忆，卡位、余额和免费次数均未变")
+                        on_status(f"[刷新恢复] R{receipt.round} {evidence}，按当前刷新按钮补点一次")
                     if not current():
                         return late_ack
+                    if supplemental and (not quote_omitted() or self._check_source_unreadable() is not None):
+                        return False
                     if receipt.refresh_ack_only:
                         return False
                     receipt.refresh_retry_sent = True
+                    if supplemental:
+                        receipt.reviewed_free_roll = True
                     seq = self.state.last_seq
                     self.actor.refresh_shop(shop_expanded=True, button_center=final.center, force_pointer=True)
                     self.trace.actions_executed += 1

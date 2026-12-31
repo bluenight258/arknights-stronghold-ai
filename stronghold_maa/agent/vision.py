@@ -288,6 +288,7 @@ OCR_TEXT_CORRECTIONS: dict[str, str] = {
     "野繫": "野鬃",
     "野紫": "野鬃",
     "云边": "云迹",
+    "青积": "青枳",
 }
 
 OCR_DIGIT_CORRECTIONS: dict[str, str] = {
@@ -5669,6 +5670,26 @@ class StrongholdVision:
             return mv_join
         return None
 
+    def closure_review_prices(self, context: Any, img: np.ndarray, k: float, slots) -> dict[int, int]:
+        """可露希尔刷新复核。按槽分隔右上角数字，避开左侧罗马数字和价签外圈。"""
+        h, w = img.shape[:2]
+        pitch = classic_shop.TAG_PITCH
+        strip = np.zeros((66, 7 * pitch, 3), np.uint8)
+        for slot in slots:
+            rect = self.geo.shop_card_rect(slot, w, h, k, theme="closure")
+            x, y = round(rect.x + rect.w * .74), round(rect.y + rect.h * .05)
+            dx, dy = round(rect.w * .055), round(rect.h * .045)
+            if min(dx, dy) < 4 or x - dx < 0 or y - dy < 0 or x + dx > w or y + dy > h:
+                continue
+            patch = img[y - dy:y + dy, x - dx:x + dx]
+            if patch.max() < 135 or np.ptp(patch.max(axis=2)) < 70:
+                continue
+            center = (slot + 1) * pitch + pitch // 2
+            strip[9:57, center - 22:center + 22] = cv2.resize(
+                patch, (44, 48), interpolation=cv2.INTER_CUBIC,
+            )
+        return self._classic_prices(context, strip)
+
     def _classic_prices(self, context: Any, strip: np.ndarray) -> dict[int, int]:
         """一次识别整排价签。拒绝跨槽、低置信及同一价签的冲突读数，-1 为升级费。"""
         pitch = classic_shop.TAG_PITCH
@@ -6525,6 +6546,15 @@ class StrongholdVision:
                             if prev_ai is not None and prev_ai[5] >= float(hit_ai["confidence"]):
                                 continue
                             rect_ai = card_rects[s_ai]
+                            # 装备图案可能被头像分类器当作干员。只保留同格名称行的装备全名精确命中。
+                            if (prev_ai is not None and eff_theme == "closure" and not st.in_promo_pick
+                                    and prev_ai[3] == "equipment" and prev_ai[5] >= .90
+                                    and hit_ai["kind"] == "operator"
+                                    and rect_ai.y + .73 * rect_ai.h <= prev_ai[1] < rect_ai.y + .91 * rect_ai.h
+                                    and any(b.cx == prev_ai[0] and b.cy == prev_ai[1] and b.score >= .90
+                                            and rect_ai.x <= b.x and b.x + b.w <= rect_ai.x + rect_ai.w
+                                            and b.text.strip() == prev_ai[2] for b in strip_boxes)):
+                                continue
                             price_ai = prev_ai[4] if prev_ai is not None else classic_prices.get(s_ai)
                             if price_ai is None and price_boxes:
                                 near_ai = [

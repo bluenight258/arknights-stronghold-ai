@@ -568,6 +568,11 @@ class ReceiptWait:
                         self.confirmed = False
                     return
             elif not full_snapshot(event):
+                r = self.receipt
+                if (r is not None and r.kind == "refresh" and r.reviewed_free_roll and r.refresh_retry_sent
+                        and any(k in p for k in ("money", "free_refreshes", "refresh_cost", "frozen",
+                                                 "shop_cards", "units", "bench", "equip_bag"))):
+                    self.confirmed = False
                 return
             self.confirmed = False
         if (p.get("seat") != seat or p.get("my_seat") != seat or p.get("view_seat") not in (None, seat)
