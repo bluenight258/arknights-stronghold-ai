@@ -55,7 +55,8 @@ class Bridge:
             x[0,:n] = np.frombuffer(buf, '<f4').reshape(n,d)
             bias = np.zeros((1,1,1,self.limit), np.float32)
             bias[:,:,:,n:] = -1e9
-            out = self.session.run(None, {"x":x,"bias":bias})[0][0,:n]
+            with gpu.DML_RUN_LOCK:
+                out = self.session.run(None, {"x":x,"bias":bias})[0][0,:n]
             if out.shape != (n,d) or not np.isfinite(out).all():
                 raise ValueError("编码结果异常")
             frame = b"\x01" + out.astype('<f4',copy=False).tobytes()

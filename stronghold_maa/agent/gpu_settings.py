@@ -15,8 +15,12 @@ ROOT = Path(__file__).resolve().parents[1]
 GPU = ROOT / 'gpu'
 FILE = Path(os.environ.get('STRONGHOLD_TEST_RUNTIME') or ROOT) / 'config' / 'gpu_settings.json'
 DEFAULT = dict(enabled=False, device=-1, ocr=True, vision=False, policy=True, native=True)
-LABELS = dict(native='原生经济', ocr='Maa OCR', vision='视觉识别', policy='ONNX 策略')
+LABELS = dict(native='原生经济', ocr='Maa OCR', vision='视觉识别', policy='ONNX 策略',
+              uabq_econ='啊噗噜派经济', uabq_place='啊噗噜派摆位', uabq_head='啊噗噜派落点打分')
 _LOCK = threading.RLock()
+# The bundled DirectML provider shares a command recorder across sessions.
+# Serialize only one GPU dispatch, never a placement search or packet action.
+DML_RUN_LOCK = threading.Lock()
 _TEST = threading.Lock()
 _active = None
 
@@ -185,7 +189,10 @@ class Guarded:
     def run(self, *args, **kwargs):
         with self.lock:
             try:
-                return self.session.run(*args, **kwargs)
+                if self.cpu is None:
+                    return self.session.run(*args, **kwargs)
+                with DML_RUN_LOCK:
+                    return self.session.run(*args, **kwargs)
             except Exception as e:
                 if self.cpu is None:
                     raise

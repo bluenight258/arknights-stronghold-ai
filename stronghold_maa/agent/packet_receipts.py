@@ -130,10 +130,10 @@ def _identity(unit):
     return name, stand_in, unit.get("canonical_name") if stand_in else name
 
 
-def _ordinary(unit):
+def _ordinary(unit, *, returned_gear=False):
     return bool(unit.get("name") and _identity(unit)[2] and not unit.get("elite")
                 and not unit.get("is_summon") and not unit.get("uncertain")
-                and not unit.get("equips") and not unit.get("equip_items"))
+                and (returned_gear or not unit.get("equips") and not unit.get("equip_items")))
 
 
 def _free_page(shop):
@@ -144,6 +144,7 @@ def _free_page(shop):
 
 
 def _full_frame(r, event, st):
+    """Check frame completeness. Callers must also account for every bag change."""
     p = event.payload
     if (r.rejected or p.get("restored_from_cache") or r.interrupted(st) or not r.trade_mode or st.mode_id != r.trade_mode
             or p.get("mode_id", st.mode_id) != st.mode_id or event.seq <= r.before_seq or event.seq != st.last_seq
@@ -158,7 +159,6 @@ def _full_frame(r, event, st):
             or type(r.money) is not int or type(p.get("money")) is not int or p["money"] != st.money
             or type(p.get("level")) is not int or r.level != st.level or r.level != p["level"]
             or r.free != st.free_refreshes or st.overflow_entity_ids
-            or r.bag != st.equip_bag or r.equip_entity_ids != st.equip_entity_ids
             or r.summons != st.summon_board_cells):
         return False
     if r.kind == "buy":
@@ -224,13 +224,79 @@ def _fresh_unit(r, event, st, pos, unit):
                 and r.inventory_id(event, group, pos, unit) == uid)
 
 
+def _promotion_gear(r, event, st, old, new, copies, worn, name):
+    """Account for returned items and acquisition rewards in the same personal frame."""
+    from .packet_gear import _ids
+    from env import SPECIAL_VICTORIA_HAMMERS
+
+    p = event.payload
+    ack = p.get("ack_seq")
+    if (st.overflow_bench or st.is_question_round or p.get("duplicate_ack")
+            or (r.kind == "buy" and (type(ack) is not int or ack <= r.shop_ack_floor
+                                     or ack != st.shop_ack_seq or p.get("incremental") is not False))):
+        return False
+    prior = _ids(r.board, r.bench, r.bag, r.board_entity_ids, r.bench_entity_ids, r.equip_entity_ids)
+    current = _ids(st.board_units, st.bench_units, st.equip_bag,
+                   st.board_entity_ids, st.bench_entity_ids, st.equip_entity_ids)
+    if (not prior or not current or any(st.equip_bag.get(i) != item
+            or st.equip_entity_ids.get(i) != r.equip_entity_ids[i] for i, item in r.bag.items())):
+        return False
+    extra = Counter()
+    for slot in st.equip_bag.keys() - r.bag.keys():
+        item = st.equip_bag[slot]
+        uid = st.equip_entity_ids[slot]
+        if (uid in prior or r.inventory_id(event, "equip_bag", slot, item) != uid
+                or item.get("kind") != "equipment" or type(item.get("elite")) is not bool):
+            return False
+        extra[item["name"], item["elite"]] += 1
+    for pos in copies:
+        unit = old[pos]
+        items = unit.get("equip_items") or []
+        if (len(items) > 2 or any(not isinstance(i, dict) or not i.get("name")
+                                  or type(i.get("elite")) is not bool for i in items)
+                or (unit.get("equips") or []) != [i["name"] for i in items]):
+            return False
+        for item in items:
+            key = item["name"], item["elite"]
+            if extra[key] <= 0:
+                return False
+            extra[key] -= 1
+    # A third copy can award one special hammer or two items from Greyy's pool.
+    if name == "凯瑟琳":
+        return (not worn and extra.total() == 1
+                and any(extra[item, False] == 1 for item in (*SPECIAL_VICTORIA_HAMMERS, "终极维式重锤")))
+    if name != "承曦格雷伊":
+        return not worn and extra.total() == 0
+    for pos in worn:
+        group = "bench" if isinstance(pos, int) else "units"
+        if not r.inventory_id(event, group, pos, new[pos]):
+            return False
+        matches = [item for (item, elite), count in extra.items()
+                   if elite and count and _unit_lost_one_normal_equip(old[pos], new[pos], item)]
+        if len(matches) != 1:
+            return False
+        item = matches[0]
+        extra[item, True] -= 1
+        extra[item, False] += 1
+    return (sum(count * (2 if elite else 1) for (_, elite), count in extra.items()) == 2
+            and all(_matches_acquisition_gift(name, "精准狙击镜", item)
+                    for (item, _), count in extra.items() if count))
+
+
 def promotion_confirmed(r, event, st):
-    """两个普通副本和第三张来牌只生成一个新实体，原位以外的库存必须逐格一致。"""
+    """核对三连的新实体、两个普通副本、原库存和同帧返还或赠送的装备。"""
     if (r.promo or not st.in_promo_pick or not _full_frame(r, event, st) or not _free_page(st.shop_cards)):
         return False
     old = {**r.board, **r.bench}
     new = {**st.board_units, **st.bench_units}
     changed = {i for i in old if old[i] != new.get(i)}
+    bag_changed = r.bag != st.equip_bag or r.equip_entity_ids != st.equip_entity_ids
+    worn = set()
+    if bag_changed:
+        before_ids = {**r.board_entity_ids, **r.bench_entity_ids}
+        after_ids = {**st.board_entity_ids, **st.bench_entity_ids}
+        worn = {i for i in changed & new.keys() if before_ids.get(i) == after_ids.get(i)}
+        changed -= worn
     kept = changed.intersection(new)
     added = new.keys() - old.keys()
     if added:
@@ -275,12 +341,18 @@ def promotion_confirmed(r, event, st):
                     or other.get("chess") != card.get("chess") or type(other.get("price")) is not int
                     or other["price"] != price):
                 return False
-    return len(changed) == 2 and all(_ordinary(old[i]) and _identity(old[i]) == identity for i in changed)
+    if len(changed) != 2 or not all(_ordinary(old[i], returned_gear=bag_changed)
+                                    and _identity(old[i]) == identity for i in changed):
+        return False
+    if bag_changed or identity[2] in ("凯瑟琳", "承曦格雷伊"):
+        return _promotion_gear(r, event, st, old, new, changed, worn, identity[2])
+    return True
 
 
 def free_pick_confirmed(r, event, st):
     """核对满员前最后一个空位和领到的干员。同页重排仍然算同一页。"""
     if (not r.promo or r.kind != "buy" or not _free_page(r.shop) or r.money != st.money
+            or r.bag != st.equip_bag or r.equip_entity_ids != st.equip_entity_ids
             or len(r.bench) != 9 or set(st.bench_units) != set(range(10)) or r.board != st.board_units
             or not _full_frame(r, event, st)):
         return False

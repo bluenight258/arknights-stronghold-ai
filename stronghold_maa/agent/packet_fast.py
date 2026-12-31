@@ -35,6 +35,7 @@ from .drag_shop import closure_drawer_observation, pc_closure_camera, wait_for_d
 from . import classic_shop
 from .board_swap import select_next_board_reposition_move
 from .diy_slots import LocalDiySlots
+from .parallel_advice import ParallelAdvice
 from .coop_support import CoopPrepBudget
 from .alphaark_policy import AlphaArkOfferFull, AlphaArkPriceMismatch, equip_capacity
 from .alphaark_ready import live_ready_threshold
@@ -1513,6 +1514,7 @@ class PacketFastController:
         self._source_gap: tuple[int, int | None, int | None, str | None] | None = None
         self.last_prediction: Any = None
         self.last_advice: Any = None
+        self._advice_worker: ParallelAdvice | None = None
         self.last_live_state: LiveScreenState | None = None
         self._calibration_ledger = BattleCalibrationLedger.from_env()
         self._announced_status: set[str] = set()
@@ -2139,6 +2141,33 @@ class PacketFastController:
         return ({code for code, key in self._held_shop_actions.items() if key == turn},
                 {slot for slot, key in self._held_equip_slots.items() if key == turn})
 
+    def _advice_key(self):
+        s = self.state
+        if (self._shadow is not None or s.is_spectating or s.is_battle or s.is_ready
+                or s.decision_active or s.yielding_after_cancel or not (s.is_rest_phase or s.in_promo_pick)):
+            return None
+        return id(self.brain), id(s), s.match_epoch, s.round_num, s.my_seat, s.last_seq
+
+    def _invalidate_hand_advice(self):
+        if self._advice_worker is not None:
+            self._advice_worker.invalidate()
+            self.last_advice = None
+            if self.owner is not None:
+                self.owner._last_hand_advice = None
+
+    def _publish_hand_advice(self):
+        # Called under the bridge lock. No waits on inference, including on the input path.
+        if self._advice_worker is None or self.owner is None:
+            return
+        result = self._advice_worker.take(self._advice_key())
+        if result is None or getattr(self.owner, "_perception_mode", None) != "packet_fast":
+            return
+        self.last_advice = result
+        self.owner._last_hand_advice = _to_plain_dict(result)
+        if hasattr(self.owner, "_save_ai_memory_snapshot"):
+            self.owner._save_ai_memory_snapshot(min_interval=0.0, ui_scale=self._actor_scale())
+            self.trace.snapshots_saved += 1
+
     def _refresh_advisor(
         self, owner: Any, brain: Any, st: LiveScreenState, *,
         formation: tuple[Any, tuple[Any, ...]] | None = None,
@@ -2183,6 +2212,11 @@ class PacketFastController:
                     held.add("sell")
                 if held or held_equips:
                     limits = dict(blocked=held, rejected_equips={(i, None) for i in held_equips})
+                if self._advice_worker is not None:
+                    key = self._advice_key()
+                    if key is None:
+                        return
+                    limits["submit"] = lambda work: self._advice_worker.submit(key, work)
                 self.last_advice = advisor.advise_hand_play(brain, owner, st_adv, **limits)
                 updated = updated or (self.last_advice is not None)
             except Exception:
@@ -2284,6 +2318,7 @@ class PacketFastController:
             save_snapshot = refresh_advisor = False
         eff_owner = owner if owner is not None else self.owner
         eff_brain = brain if brain is not None else self.brain
+        self._invalidate_hand_advice()
         self._sync_play_mode_from_packet(eff_owner)
         self._sync_ui_scale(owner=eff_owner)
         geo = getattr(eff_owner, "geo", None) if eff_owner is not None else None
@@ -4017,6 +4052,7 @@ class PacketFastController:
         height: int,
     ) -> None:
         """统一执行单步抓包棋盘换位/转向手势（优先使用绕行定朝向 reposition_board_unit）。"""
+        self._publish_hand_advice()
         geo = getattr(self.owner, "geo", None) or getattr(self.actor, "geo", None)
         if hasattr(self.actor, "reposition_board_unit"):
             self.actor.reposition_board_unit(
@@ -4645,6 +4681,7 @@ class PacketFastController:
         """Choose the actual camera before acting. Discard plans invalidated during a toggle."""
         if self._retry_interrupted(stop_event):
             return False
+        self._publish_hand_advice()
         if self.state.in_promo_pick != bool(getattr(st, "in_promo_pick", False)):
             return False
         if shop and self.state.in_promo_pick:
@@ -9868,6 +9905,7 @@ class BackgroundPacketBridge:
         with self._lock:
             prev = self._projection_suspended
             self._projection_suspended = True
+            self.pf._invalidate_hand_advice()
         try:
             if not prev and self.pf._verified_move is not None:
                 with self._lock:
@@ -9901,6 +9939,7 @@ class BackgroundPacketBridge:
                 return
             self._started = True
             self.source.open()
+            self.pf._advice_worker = ParallelAdvice()
             self._stop_event.clear()
             # 原生启动器此时就可能显示 listening，管理员确认和实际监听还没完成。
             self._opening_capture_deadline = (time.monotonic() + 20.0
@@ -9940,11 +9979,16 @@ class BackgroundPacketBridge:
         with self._lock:
             self._thread = None
             self._started = False
+            worker = self.pf._advice_worker
+            self.pf._invalidate_hand_advice()
+            self.pf._advice_worker = None
             self.pf._settle_battle_calibration(final=True)
             try:
                 self.source.close()
             except Exception:
                 pass
+        if worker is not None:
+            worker.close()
 
     def _clear_recovery(self) -> None:
         if self._recovery_turn is not None:
@@ -10574,6 +10618,7 @@ class BackgroundPacketBridge:
     def set_match_brain(self, brain: Any) -> None:
         """Switch both packet paths together while projection is idle."""
         with self._lock:
+            self.pf._invalidate_hand_advice()
             self.brain = brain
             self.pf.brain = brain
 
@@ -10665,6 +10710,8 @@ class BackgroundPacketBridge:
 
         self._check_stream_loss(cur_st)
         if not events and not self._stop_event.is_set():
+            if not self._projection_suspended and unreadable is None:
+                self.pf._publish_hand_advice()
             self.pf._recover_silent_reader(self.on_status)
 
     def _poll_loop(self) -> None:

@@ -15,6 +15,11 @@ TEMPLATES = {
     "128-4-6-gelu": "790458172037cb5d08c78637053b6ae054d52c6138df53d99f93d02a940d8c7c",
     "192-6-4-relu": "c687f2ca0425a3ad3e7d6c87e87931497da18e153ce2cf8fb0bf0d4b3820d964",
 }
+UABQ_TEMPLATES = {
+    "econ": "16b46a4b652718e5e6aa35431e8ed6ee1d1dd28dfebd49d2c276dc565039ee1c",
+    "place": "ddbbd3de84541b2c37fce2323c5ffd90aa08d50e8d2ac3f74b45752523128692",
+    "head": "fd030db64f79874885f9a8de0370f87e9d7479de1ce77a668d7c1fc65ddce67e",
+}
 
 
 def _json(path: Path, expected: str) -> dict:

@@ -21,7 +21,9 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
-from copy import copy
+from copy import copy, deepcopy
+from functools import partial
+from types import SimpleNamespace
 from dataclasses import asdict, dataclass, fields, is_dataclass, replace
 import math
 from pathlib import Path
@@ -571,6 +573,11 @@ class BattleAdvisor:
     DEFAULT_SEEDS = 3
     REFERENCE_ID = "uabq_gf_split"
     REFERENCE_NAME = "啊噗噜派 0.6"
+    _PREVIEW_FIELDS = (
+        "counts", "fielded", "benched", "links", "froze", "advice_limits", "avoid_covenants",
+        "_match_banned_core", "_match_banned_add", "_equipment_slot", "upgrade_blocked_round",
+        "_strategy_skill_blocked_round", "stand_in_map", "stand_in_variants",
+    )
 
     def __init__(self, *, cache_size: int = 256, default_seeds: int = DEFAULT_SEEDS,
                  use_reference: bool = False) -> None:
@@ -605,9 +612,7 @@ class BattleAdvisor:
             preview = copy(self._reference)
         # No preview writes to the runner's match ledger. Preserve safety vetoes
         # and the observed card order without importing an unrelated model's plans.
-        for key in ("counts", "fielded", "benched", "links", "froze", "advice_limits", "avoid_covenants",
-                    "_match_banned_core", "_match_banned_add", "_equipment_slot", "upgrade_blocked_round",
-                    "_strategy_skill_blocked_round", "stand_in_map", "stand_in_variants"):
+        for key in self._PREVIEW_FIELDS:
             if hasattr(active, key):
                 setattr(preview, key, copy(getattr(active, key)))
         return preview
@@ -1977,6 +1982,18 @@ class BattleAdvisor:
             )
         return rec_list, move_arrows
 
+    def _advise_reference(self, active, view, st, rnd, blocked, rejected_equips):
+        try:
+            reference = self._reference_preview(active)
+            if reference is None:
+                return HandPlayAdvice(rnd, self.REFERENCE_NAME, [], [],
+                                      notice="未安装啊噗噜派 0.6。含模型完整版提供战斗建议。")
+            return self._advise_alphaark(reference, view, st, rnd, self.REFERENCE_NAME,
+                                         blocked=blocked, rejected_equips=rejected_equips)
+        except Exception:
+            return HandPlayAdvice(rnd, self.REFERENCE_NAME, [], [],
+                                  notice="啊噗噜派 0.6 暂时无法给出建议，等待下一次局面更新。")
+
     def advise_hand_play(
         self,
         brain: Any,
@@ -1986,7 +2003,8 @@ class BattleAdvisor:
         locked_board: dict[tuple[int, int], str] | None = None,
         blocked=(),
         rejected_equips=(),
-    ) -> HandPlayAdvice:
+        submit=None,
+    ) -> HandPlayAdvice | None:
         """
         为玩家手操提供 Top-3 可执行动作建议与棋盘落位指引。
         保证对传入的 brain / owner_or_snapshot / live_state 严格只读、零副作用。
@@ -1999,21 +2017,21 @@ class BattleAdvisor:
         engine_name = str(getattr(brain, "active_engine_name", type(brain).__name__))
 
         if self._use_reference:
-            try:
-                reference = self._reference_preview(brain)
-                if reference is None:
-                    return HandPlayAdvice(rnd, self.REFERENCE_NAME, [], [],
-                                          notice="未安装啊噗噜派 0.6。含模型完整版提供战斗建议。")
-                # A freshly loaded reference has never seen this match. Inherit
-                # the live cap, covenant layers and any missing HUD values.
-                view["match_env"] = brain.env
-                return self._advise_alphaark(reference, view, st, rnd, self.REFERENCE_NAME,
-                                             blocked=blocked, rejected_equips=rejected_equips)
-            except Exception:
-                # Missing components or a new unsupported card should not stop
-                # the user's selected execution policy or invent a Ready action.
-                return HandPlayAdvice(rnd, self.REFERENCE_NAME, [], [],
-                                      notice="啊噗噜派 0.6 暂时无法给出建议，等待下一次局面更新。")
+            if submit is not None and getattr(brain, "variant", None) != self.REFERENCE_ID:
+                # Copy only plain constraint/HUD data. The worker never receives the
+                # live controller, policy, executor, or a mutable match environment.
+                active = SimpleNamespace(**{k: getattr(brain, k) for k in self._PREVIEW_FIELDS
+                                             if hasattr(brain, k)})
+                env = brain.env
+                fields = ("level", "money", "hp", "upgrade_cost", "frozen", "layers", "strategy_id", "deploy_cap")
+                view["match_env"] = SimpleNamespace(
+                    map_data=SimpleNamespace(map_id=getattr(getattr(env, "map_data", None), "map_id", "")),
+                    **{k: getattr(env, k) for k in fields if hasattr(env, k)})
+                args = deepcopy((active, view, st, rnd, blocked, rejected_equips))
+                submit(partial(self._advise_reference, *args))
+                return None
+            view["match_env"] = brain.env
+            return self._advise_reference(brain, view, st, rnd, blocked, rejected_equips)
         if getattr(brain, "is_alphaark", False):
             return self._advise_alphaark(brain, view, st, rnd, engine_name,
                                          blocked=blocked, rejected_equips=rejected_equips)

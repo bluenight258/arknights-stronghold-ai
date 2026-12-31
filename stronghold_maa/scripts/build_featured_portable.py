@@ -10,18 +10,21 @@ import tempfile
 import zipfile
 
 if __package__:
-    from . import build_full_portable as full, build_portable_release as portable, release_check
+    from . import build_full_portable as full, build_portable_release as portable, featured_uabq, release_check
 else:
     import build_full_portable as full
     import build_portable_release as portable
+    import featured_uabq
     import release_check
 
 from agent.build_identity import stamp_build
+from agent.gpu_assets import UABQ_TEMPLATES
 from agent.model_catalog import digest, require
 
 
 INVENTORY = "模型许可/预装模型校验.json"
 MARKER = "stronghold_maa/models.preinstalled"
+GRAPHS = {f"stronghold_maa/agent/uabq_graphs/{name}.json": sha for name, sha in UABQ_TEMPLATES.items()}
 
 # The 0.8.41 supply archive has two hardcoded version labels. Accept only those
 # exact originals for conversion, and always verify the final pinned bytes.
@@ -74,7 +77,20 @@ def stage_models(archive: zipfile.ZipFile, stage: Path, pins: dict[str, str]) ->
                 raw = target.read_bytes()
                 require(raw.count(old.encode()) == 1, f"版本标签与原包不符 {name}")
                 target.write_bytes(raw.replace(old.encode(), new.encode()))
+        if name in featured_uabq.ORIGINAL and digest(target) == featured_uabq.ORIGINAL[name]:
+            target.write_bytes(featured_uabq.enable_gpu(name, target.read_bytes()))
         require(digest(target) == pins[name], f"预装资源校验失败 {name}")
+
+
+def stage_graphs(stage: Path) -> None:
+    """Only the featured edition ships the verified 0.6 graph templates."""
+    for name, sha in GRAPHS.items():
+        raw = (full.MAA.parent / name).read_bytes()
+        require(hashlib.sha256(raw).hexdigest() == sha, f"计算图模板校验失败 {name}")
+        target = stage / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("xb") as dst:
+            dst.write(raw)
 
 
 def verify_files(path: Path, pins: dict[str, str]) -> None:
@@ -89,7 +105,7 @@ def verify_files(path: Path, pins: dict[str, str]) -> None:
         expected = json.loads(raw)
         require(all(name not in pins or sha == pins[name] for name, sha in expected.items()),
                 "预装资源清单相互矛盾")
-        for name, sha in (expected | pins).items():
+        for name, sha in (expected | pins | GRAPHS).items():
             require(hashlib.sha256(read(name)).hexdigest() == sha, f"发行包文件不符 {name}")
         require(read(MARKER).strip() == b"1" and read("60个策略技能表.md").replace(b"\r\n", b"\n")
                 == (full.MAA / "docs/策略技能表.md").read_bytes().replace(b"\r\n", b"\n"), "预装标记或技能表不符")
@@ -158,6 +174,7 @@ def build(program: Path, models: Path, out: Path) -> Path:
                     shutil.copyfileobj(src, dst, 1024 * 1024)
         with zipfile.ZipFile(models) as source:
             stage_models(source, stage, pins)
+        stage_graphs(stage)
         (stage / MARKER).write_bytes(b"1\n")
         text = guide(version)
         (stage / "先读我.txt").write_text(text, encoding="utf-8-sig", newline="\r\n")
