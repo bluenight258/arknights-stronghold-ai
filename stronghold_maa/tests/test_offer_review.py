@@ -192,7 +192,9 @@ def test_handoff_only_when_that_slot_is_verified_empty(packet_game, case, mode_i
     proof = {"no-proof": None, "wrong-piece": (2, "云迹", 2, 3), "different-slot": (1, "寒檀", 2, 3),
              "wrong-amount": (2, "赫德雷", 2, 4), "old-balance": (2, "赫德雷", 1, 3),
              "no-amount": (2, "赫德雷", 2, None)}.get(case, (2, "赫德雷", 2, 3))
-    accepted = case in ("ok", "peer-status")
+    # In co-op, the complete personal 306 and the same three free cards can
+    # establish a manual vacancy without an assistant-issued sale.
+    accepted = case in ("ok", "peer-status") or (case == "no-proof" and mode_id == "mode_multi_abyss")
     assert b.resume_from_ocr(turn, frame, promo_sale=proof) == accepted
     assert b.pf.project_to_controller.call_count == int(accepted)
     assert not b.resume_from_ocr(turn, frame)
