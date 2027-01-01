@@ -7,6 +7,7 @@ pre-input values needed to validate this action and decide whether retry is safe
 from __future__ import annotations
 
 from collections import Counter
+from copy import copy
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -215,7 +216,19 @@ def _fresh_unit(r, event, st, pos, unit):
     old = {**r.board_entity_ids, **r.bench_entity_ids}
     new = {**st.board_entity_ids, **st.bench_entity_ids}
     # 旧版 306 的未变棋盘格可能没有编号。参与交易的每一格必须有编号。
-    prior = [*old.values(), *r.equip_entity_ids.values()]
+    prior = [*r.board_entity_ids.values(), *r.equip_entity_ids.values()]
+    owners = {uid: cell for cell, uid in r.board_entity_ids.items()}
+    for slot, token in r.bench_entity_ids.items():
+        row = r.bench.get(slot, {})
+        cell = owners.pop(token, None)
+        if cell is not None and _owner_summon(row, token, r.board.get(cell, {}).get("name")):
+            # 只有未移动、未改变的本体和整备区召唤物能共用编号。
+            if (st.board_entity_ids.get(cell) != token or st.board_units.get(cell) != r.board[cell]
+                    or st.bench_entity_ids.get(slot) != token or st.bench_units.get(slot) != row
+                    or _inventory_count(event.payload, token, r.board[cell]["name"]) != 1):
+                return False
+            continue
+        prior.append(token)
     uid = new.get(pos)
     group = "bench" if isinstance(pos, int) else "units"
     return bool(uid and uid not in prior and len(prior) == len(set(prior))
@@ -228,7 +241,7 @@ def _fresh_unit(r, event, st, pos, unit):
 def _promotion_gear(r, event, st, old, new, copies, worn, name):
     """Account for returned items and acquisition rewards in the same personal frame."""
     from .packet_gear import _ids
-    from env import SPECIAL_VICTORIA_HAMMERS
+    from env import ACQUIRE_EQUIP_BY_OP, NON_ELITE_EQUIPS, SPECIAL_VICTORIA_HAMMERS
 
     p = event.payload
     ack = p.get("ack_seq")
@@ -262,7 +275,11 @@ def _promotion_gear(r, event, st, old, new, copies, worn, name):
             if extra[key] <= 0:
                 return False
             extra[key] -= 1
-    # A third copy can award one special hammer or two items from Greyy's pool.
+    # 普通赠装干员三连时，两件同名普通赠品直接合成一件精锐装。
+    gift = ACQUIRE_EQUIP_BY_OP.get(name)
+    if (extra.total() and gift and gift != "盟约之币" and gift not in NON_ELITE_EQUIPS
+            and name not in ("凯瑟琳", "承曦格雷伊")):
+        return not worn and extra == Counter({(gift, True): 1})
     if name == "凯瑟琳":
         return (not worn and extra.total() == 1
                 and any(extra[item, False] == 1 for item in (*SPECIAL_VICTORIA_HAMMERS, "终极维式重锤")))
@@ -284,9 +301,83 @@ def _promotion_gear(r, event, st, old, new, copies, worn, name):
                     for (item, _), count in extra.items() if count))
 
 
+def _board_ethan_worn_gift(r, event, st):
+    """场上伊桑离场补人，赠品与另一名干员身上的普通装备合成后入包。"""
+    from .packet_gear import _ids
+    from env import ACQUIRE_EQUIP_BY_OP, NON_ELITE_EQUIPS
+
+    sold = r.board.get(r.origin, {})
+    if (_rule_name(sold) != "伊桑" or not _ordinary(sold) or (r.name and r.name != sold["name"])
+            or r.promo or st.in_promo_pick or st.is_question_round or st.overflow_bench
+            or event.payload.get("duplicate_ack")
+            or not _full_frame(r, event, st, allow_bag_change=True)
+            or st.money != r.money + 1 or r.shop != st.shop_cards
+            or st.board_units.keys() != r.board.keys() - {r.origin}
+            or not r.bench.keys() < st.bench_units.keys() or len(st.bench_units) != len(r.bench) + 1
+            or len(st.equip_bag) != len(r.bag) + 1
+            or any(st.equip_bag.get(i) != v or st.equip_entity_ids.get(i) != r.equip_entity_ids.get(i)
+                   for i, v in r.bag.items())):
+        return False
+    before = _ids(r.board, r.bench, r.bag, r.board_entity_ids, r.bench_entity_ids, r.equip_entity_ids)
+    after = _ids(st.board_units, st.bench_units, st.equip_bag,
+                 st.board_entity_ids, st.bench_entity_ids, st.equip_entity_ids)
+    if not before or not after or before - after != {r.board_entity_ids[r.origin]}:
+        return False
+    pos, = st.bench_units.keys() - r.bench.keys()
+    slot, = st.equip_bag.keys() - r.bag.keys()
+    recruit, gear = st.bench_units[pos], st.equip_bag[slot]
+    name = _rule_name(recruit)
+    gift = gear.get("name")
+    if (not _ordinary(recruit) or not _fresh_unit(r, event, st, pos, recruit)
+            or gear.get("kind") != "equipment" or gear.get("elite") is not True
+            or gift in NON_ELITE_EQUIPS or st.equip_entity_ids[slot] in before
+            or not _matches_acquisition_gift(name, ACQUIRE_EQUIP_BY_OP.get(name), gift)):
+        return False
+    prior = r.board | r.bench
+    changed = [(prior[i], u) for i, u in (st.board_units | st.bench_units).items()
+               if i != pos and prior[i] != u]
+    return (len(changed) == 1 and not changed[0][0].get("is_summon")
+            and _unit_lost_one_normal_equip(*changed[0], gift))
+
+
+def _promotion_inventory(r, event, st):
+    """A consumed field operator retires its own tokens in the same purchase."""
+    cells = r.summons.keys() - st.summon_board_cells.keys()
+    slots = {i for i in r.bench.keys() - st.bench_units.keys() if r.bench[i].get("is_summon")}
+    if not cells and not slots:
+        return r
+    p = event.payload
+    ack = p.get("ack_seq")
+    if (r.kind != "buy" or type(ack) is not int or ack <= r.shop_ack_floor or ack != st.shop_ack_seq
+            or p.get("incremental") is not False or p.get("duplicate_ack")
+            or any(not isinstance(p.get(k), list) for k in ("units", "bench", "equip_bag"))):
+        return None
+    owners = {r.board_entity_ids.get(cell): row.get("name") for cell, row in r.board.items()
+              if row != st.board_units.get(cell) and _ordinary(row, returned_gear=True)}
+    retired = [r.summon_owner_ids.get(cell) for cell in cells] + [r.bench_entity_ids.get(i) for i in slots]
+    if (any(type(uid) is not int or uid <= 0 or not owners.get(uid)
+            or _inventory_count(p, uid) for uid in retired)
+            or len(set(retired)) != len(retired)
+            or any(r.summons[c] != f"{owners[r.summon_owner_ids[c]]}·召唤物" for c in cells)
+            or any(not _owner_summon(r.bench[i], r.bench_entity_ids[i], owners[r.bench_entity_ids[i]])
+                   for i in slots)):
+        return None
+    # Keep the receipt intact for late frames. Every owner must still pass
+    # the normal merge, identity, price, equipment and full-frame checks.
+    inv = copy(r)
+    inv.summons = {c: v for c, v in r.summons.items() if c not in cells}
+    inv.bench = {i: v for i, v in r.bench.items() if i not in slots}
+    inv.bench_entity_ids = {i: v for i, v in r.bench_entity_ids.items() if i not in slots}
+    return inv
+
+
 def promotion_confirmed(r, event, st):
-    """核对三连的新实体、两个普通副本、原库存和同帧返还或赠送的装备。"""
-    if (r.promo or not st.in_promo_pick or not _full_frame(r, event, st, allow_bag_change=True)
+    """按干员合成规则核对晋升实体、原库存和同帧返还或赠送的装备。"""
+    from env import TWO_MERGE_ELITE_OPS
+    if r.promo or not st.in_promo_pick:
+        return False
+    r = _promotion_inventory(r, event, st)
+    if (r is None or not _full_frame(r, event, st, allow_bag_change=True)
             or not _free_page(st.shop_cards)):
         return False
     old = {**r.board, **r.bench}
@@ -343,8 +434,14 @@ def promotion_confirmed(r, event, st):
                     or other.get("chess") != card.get("chess") or type(other.get("price")) is not int
                     or other["price"] != price):
                 return False
-    if len(changed) != 2 or not all(_ordinary(old[i], returned_gear=bag_changed)
-                                    and _identity(old[i]) == identity for i in changed):
+    needed = 1 if identity[2] in TWO_MERGE_ELITE_OPS else 2
+    if needed == 1 and r.kind == "buy":
+        ack = event.payload.get("ack_seq")
+        if (type(ack) is not int or ack <= r.shop_ack_floor or ack != st.shop_ack_seq
+                or event.payload.get("incremental") is not False or event.payload.get("duplicate_ack")):
+            return False
+    if len(changed) != needed or not all(_ordinary(old[i], returned_gear=bag_changed)
+                                        and _identity(old[i]) == identity for i in changed):
         return False
     if bag_changed or identity[2] in ("凯瑟琳", "承曦格雷伊"):
         return _promotion_gear(r, event, st, old, new, changed, worn, identity[2])
@@ -424,6 +521,8 @@ class PendingReceipt:
                                  if moving or self.kind in ("buy", "sell", "equip") else {})
         self.summons = (getattr(state, "summon_board_cells", {}).copy()
                         if moving or self.kind in ("buy", "sell", "equip") else {})
+        self.summon_owner_ids = (getattr(state, "summon_owner_ids", {}).copy()
+                                 if self.kind == "buy" and self.summons else {})
         self.trade_mode = (self.mode_id if self.kind in ("buy", "sell") and state.is_coop_mode
                            and state.roster_known and state.is_rest_phase and not self.overflow_before
                            and not (state.is_ready or state.is_battle or state.is_spectating or state.decision_active)
@@ -797,7 +896,8 @@ class PendingReceipt:
             if not self.promo and (state.in_promo_pick or p.get("in_promo_pick")):
                 return promotion_confirmed(self, event, state)
             if self.origin is not None:
-                return self.origin not in state.board_units and self.sale_departed(state)
+                return self.origin not in state.board_units and (
+                    self.sale_departed(state) or _board_ethan_worn_gift(self, event, state))
             if self.slot not in state.bench_units:
                 return self.sale_departed(state)
             # 伊桑的离场奖励可以在同一帧填回原位。只接受完整的本席快照、

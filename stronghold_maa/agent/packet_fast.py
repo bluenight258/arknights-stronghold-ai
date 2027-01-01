@@ -274,6 +274,7 @@ class PacketMatchState:
     shop_cards: dict[int, dict[str, Any]] = field(default_factory=dict)
     board_units: dict[tuple[int, int], dict[str, Any]] = field(default_factory=dict)
     summon_board_cells: dict[tuple[int, int], str] = field(default_factory=dict)
+    summon_owner_ids: dict[tuple[int, int], int] = field(default_factory=dict, init=False)
     bench_units: dict[int, dict[str, Any]] = field(default_factory=dict)
     stand_in_map: dict[str, str] = field(default_factory=dict)
     stand_in_variants: dict[str, tuple[str, ...]] = field(default_factory=dict)
@@ -566,6 +567,7 @@ class PacketMatchState:
         self.board_units.clear()
         self.board_entity_ids.clear()
         self.summon_board_cells.clear()
+        self.summon_owner_ids.clear()
         self.bench_units.clear()
         self.bench_entity_ids.clear()
         self.overflow_bench.clear()
@@ -623,6 +625,7 @@ class PacketMatchState:
             self.board_units.clear()
             self.board_entity_ids.clear()
             self.summon_board_cells.clear()
+            self.summon_owner_ids.clear()
         for u in units:
             if not isinstance(u, dict):
                 continue
@@ -635,6 +638,7 @@ class PacketMatchState:
                 continue
             cell = (col, row)
             self.board_entity_ids.pop(cell, None)
+            self.summon_owner_ids.pop(cell, None)
             if u.get("removed"):
                 self.board_units.pop(cell, None)
                 self.summon_board_cells.pop(cell, None)
@@ -647,6 +651,9 @@ class PacketMatchState:
             if bool(u.get("is_summon", False)):
                 self.board_units.pop(cell, None)
                 self.summon_board_cells[cell] = nm
+                uid = u.get("entity_id")
+                if type(uid) is int and uid > 0 and u.get("owner_entity_id", uid) == uid:
+                    self.summon_owner_ids[cell] = uid
                 continue
             self.summon_board_cells.pop(cell, None)
             entity_id = u.get("entity_id")
@@ -705,6 +712,8 @@ class PacketMatchState:
                         eq_items.append({"name": en, "elite": False})
             self.bench_units[slot] = {
                 **operator_identity(b),
+                **({"owner_entity_id": b["owner_entity_id"]}
+                   if b.get("is_summon") and "owner_entity_id" in b else {}),
                 **({"uncertain": True} if b.get("uncertain") else {}),
                 "slot": slot,
                 "name": nm,

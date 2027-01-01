@@ -4737,11 +4737,19 @@ class StrongholdBinaryDecoder:
         # (e.g. the last of several contradictory rows would win).
         if "_diy" in base_key and not self._diy_by_seat.get(eff_seat):
             loadout = None
-        name = self.catalog.chess_name(
-            chess,
-            loadout_char_id=loadout.char_id if loadout else None,
-            loadout_char_type=loadout.char_type if loadout else None,
-        )
+        diy = _RE_DIY_ANY.search(base_key)
+        if diy and eff_seat is not None and eff_seat != self.my_seat:
+            # The catalog's mutable DIY table belongs to our seat. A missing or
+            # conflicting foreign mapping must remain unknown to the simulator.
+            slots = self._diy_by_seat.get(eff_seat, {})
+            char_id = slots.get(f"{diy[1]}:{diy[2]}")
+            name = self.catalog.char_names.get(char_id) or f"自选{diy[2]}"
+        else:
+            name = self.catalog.chess_name(
+                chess,
+                loadout_char_id=loadout.char_id if loadout else None,
+                loadout_char_type=loadout.char_type if loadout else None,
+            )
         if eff_seat == self.my_seat and base_key in self._stand_in_ids:
             # On reconnect we have the saved type-1 slots but no complete player loadout.
             name = self.catalog.char_names.get(self._stand_in_ids[base_key]) or f"#{chess}"
@@ -5558,6 +5566,8 @@ class StrongholdBinaryDecoder:
             chars = {ch.entity_id: ch for ch in seg.chars}
             items = {it.entity_id: it for it in seg.items}
             board = []
+            sim_board = []
+            loadout = self.player_loadout_by_key.get(seat, {})
             for unit in seg.units:
                 if unit.f != 0 or unit.e not in chars:
                     continue
@@ -5573,6 +5583,14 @@ class StrongholdBinaryDecoder:
                         gear.append(dict(name=item, elite=golden))
                 board.append(dict(uid=101+len(board), cell=list(cell), dir=proto_dir_to_facing(unit.d),
                                   name=name, elite=elite, items=gear))
+                # Stand-ins can share a display name across slots. As for the local
+                # seat, model the exact base piece while keeping its display name.
+                key = self.catalog.base_chess_key(char.chess)
+                entry = loadout.get(key)
+                piece = board[-1]
+                if entry and entry.char_type == 1 and "_diy" not in key and self.catalog.names.get(key):
+                    piece = dict(piece, name=self.catalog.names[key])
+                sim_board.append(piece)
             teammates_info.append(dict(
                 seat=seat, nick=nick, initial_band_id=init_band, round=rnd,
                 hp=h.hp, level=h.level, board=board, layers=layers,
@@ -5580,7 +5598,7 @@ class StrongholdBinaryDecoder:
             ))
             if seg.unknown_char_ids or seg.unknown_item_ids:
                 continue
-            mates.append(dict(round=rnd, hp=h.hp, level=h.level, cap=min(12, max(8, len(board))), board=board, layers=layers))
+            mates.append(dict(round=rnd, hp=h.hp, level=h.level, cap=min(12, max(8, len(board))), board=sim_board, layers=layers))
         result = {"mates": mates, "teammates_info": teammates_info}
         if len(rows) == 4:
             result["team_lp"] = sum(x.head.hp for x in rows.values())
