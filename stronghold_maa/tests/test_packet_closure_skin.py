@@ -317,6 +317,66 @@ def test_closure_pager_matches_right_aligned_zero_tags_and_names(vision, count):
         assert read(offer).shop_layout_conflict
 
 
+def _beacon_screen(vision, *, missing=(), detail=None, score=.99, paid=False,
+                   label="回合12", zoom=None, confirm=None):
+    from agent.vision import OcrBox
+
+    img = closure(vision.geo, .9, height=540)
+    offer = {4: "蓝毒", 5: "锏"}
+    boxes = [OcrBox("收起", 874, 500, 31, 13), OcrBox("准备就绪", 880, 68, 53, 15),
+             OcrBox("升级", 117, 493, 30, 13), OcrBox("IV", 132, 442, 14, 18),
+             OcrBox(label, 340, 12, 166, 19)]
+    if paid:
+        boxes.append(OcrBox("3", 800, 405, 10, 12))
+    for i, name in offer.items():
+        rect = vision.geo.shop_card_rect(i, 960, 540, .9, theme="closure")
+        center = round(rect.x + rect.w * .72), round(rect.y + rect.h * .05)
+        cv2.ellipse(img, center, (3, 5), 0, 0, 360, (245, 242, 24), 1)
+        if i not in missing:
+            boxes.append(OcrBox(name, rect.x + 21, 505, len(name) * 12, 13))
+
+    def ocr(im, r):
+        if zoom and r.y < 10 and 100 < r.w < 130:
+            return [OcrBox(zoom, 341, 12, 50, 17, score)]
+        if detail and r.y > 480 and r.w < 100 and 620 < r.x < 770:
+            return [OcrBox(detail, r.x + 5, 505, len(detail) * 11, 13, score)]
+        return [b for b in boxes if r.x <= b.cx < r.x + r.w and r.y <= b.cy < r.y + r.h]
+
+    vision._custom_ocr_fn = ocr
+    return vision.read_state(object(), img, k=.9, theme="closure", read_covenants=False,
+                             packet_short_offer=offer, confirming_short_slot=confirm)
+
+
+@pytest.mark.parametrize("slot,text", [(4, "蓝毒"), (5, "锏"), (5, "铜")])
+def test_beacon_missing_name_must_be_read_in_its_column(vision, slot, text):
+    st = _beacon_screen(vision, missing=[slot], detail=text)
+    assert st.in_promo_pick and not st.shop_layout_conflict
+    assert [(i, c.name, c.price, c.uncertain) for i, c in st.shop_cards.items()] == [
+        (4, "蓝毒", 0, False), (5, "锏", 0, False)]
+
+
+@pytest.mark.parametrize("kwargs", [
+    dict(missing=[4, 5], detail="蓝毒"), dict(missing=[4], detail="真理"),
+    dict(missing=[4], detail="蓝毒", score=.89), dict(missing=[5], detail="锏", paid=True),
+    dict(missing=[4]), dict(missing=[5], detail="锏", confirm=5),
+])
+def test_beacon_does_not_fill_cards_from_packet(vision, kwargs):
+    st = _beacon_screen(vision, **kwargs)
+    assert st.shop_layout_conflict and not st.shop_cards
+
+
+@pytest.mark.parametrize("label,zoom,score,expected", [
+    ("回合2休息一下", "回合??", .99, (15, True)),
+    ("回合2休息一下", "回合2", .99, (2, False)),
+    ("回合2休息一下", "回合??", .80, (2, False)),
+    ("回合2休息一下", "回合?", .99, (2, False)),
+    ("回合2", "回合??", .99, (2, False)),
+])
+def test_beacon_merged_round_label_needs_two_visible_question_marks(vision, label, zoom, score, expected):
+    st = _beacon_screen(vision, label=label, zoom=zoom, score=score)
+    assert (st.round_num, st.is_question_round) == expected
+
+
 @pytest.mark.parametrize("labels", [("拖拽至此售出",), ("售", "出"), ("拖拽", "展开"), ("收起", "售出")])
 def test_visible_sell_zone_overrides_faded_level_tile(vision, labels):
     from agent.vision import OcrBox

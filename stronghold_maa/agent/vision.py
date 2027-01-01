@@ -6144,6 +6144,12 @@ class StrongholdVision:
 
         st.round_num, st.is_question_round = self._read_banner_round(
             context, img, sorted_top, retry_label=eff_theme == "closure")
+        # 隐藏回合的「??」与休息提示连在同一个 OCR 框时会读成「2」。
+        # 只接受同帧独立标签明确读回的双问号，不能用协议回合覆盖画面。
+        if (packet_short_offer and eff_theme == "closure" and st.round_num == 2
+                and any("回合2休息" in "".join(b.text.split()) for b in sorted_top)
+                and self._read_round_label(context, img) == (15, True)):
+            st.round_num, st.is_question_round = 15, True
 
         if not controls_only:
             if read_hp:
@@ -6669,20 +6675,30 @@ class StrongholdVision:
                     if physical is None:
                         st.shop_layout_conflict = "免费选牌位置与卡框不符"
                         return st
-                if full_closure_offer and len(physical) < 3:
-                    missing = sorted(set(boxes) - set(physical))
+                pair = (eff_theme == "closure" and packet_short_offer is not None
+                        and st.short_free_slots == {4, 5} and confirming_short_slot is None)
+                slots = st.short_free_slots if pair else set(boxes)
+                if (full_closure_offer or pair) and len(physical) < len(slots):
+                    missing = sorted(slots - set(physical))
                     if (len(missing) != 1 or any(c[3] != "operator" or c[5] < .85 for c in deduped_cards)):
                         st.shop_layout_conflict = f"晋升候选未核实，缺少槽位 {missing}"
                         return st
                     slot = missing[0]
                     band = self._closure_name_band(boxes[slot])
-                    precise = self._closure_card_name(context, img, band, self.matcher.shop_clean_to_entry,
+                    catalog = self.matcher.shop_clean_to_entry
+                    if pair and len(packet_short_offer[slot]) == 1:
+                        # 单字保留整行宽度，增加上下留白，沿用整排识别的单字纠错表。
+                        pad = max(1, round(band.h / 8))
+                        band = PixelRect(band.x, band.y - pad, band.w, band.h + 2 * pad)
+                        catalog = {alias: catalog[name] for alias, name in OCR_TEXT_CORRECTIONS.items()
+                                   if len(alias) == len(name) == 1 and name in catalog} | catalog
+                    precise = self._closure_card_name(context, img, band, catalog,
                                                       all_cov_set, min_score=.90, isolated_glyph=True)
                     if precise is None or precise[1] != "operator":
                         st.shop_layout_conflict = f"晋升槽位 #{slot} 干员姓名未核实"
                         return st
                     # 与整排读数一起走下方相同的卡片、视觉记录和点击坐标生成流程。
-                    index = slot - 3
+                    index = slot - min(slots)
                     physical.insert(index, slot)
                     deduped_cards.insert(index, (band.center.x, band.center.y, precise[0], precise[1], 0, precise[2]))
 
