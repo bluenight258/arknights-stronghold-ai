@@ -11,7 +11,7 @@
     "test": "node --experimental-strip-types --test tests/*.test.mjs"
   },
   "dependencies": {
-    "vue": "3.5.18",
+    "vue": "3.5.48",
     "pinia": "3.0.3"
   },
   "devDependencies": {
