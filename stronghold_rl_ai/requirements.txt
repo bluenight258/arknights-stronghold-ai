@@ -1,4 +1,4 @@
-numpy>=1.24
+numpy>=2.5.5
 torch>=2.6
 onnx>=1.16
 scipy>=1.10
