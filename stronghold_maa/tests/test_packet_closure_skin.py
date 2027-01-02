@@ -247,6 +247,55 @@ def _level_tile(vision, *, width=960, missing=None):
     return cv2.resize(img, (width, width * 9 // 16))
 
 
+def _sand_near_drawer(vision, width, missing=None):
+    # On a 90% layout the 100% refresh sample can fall on the yellow board.
+    img = _level_tile(vision, width=width, missing=missing)
+    h, w = img.shape[:2]
+    rp = vision.geo.refresh_btn(w, h, 1.)
+    scale = vision.geo.base_scale(w, h)
+    img[rp.y - round(16 * scale):rp.y + round(18 * scale),
+        rp.x - round(84 * scale):rp.x + round(40 * scale)] = (74, 176, 228)
+    return img
+
+
+@pytest.mark.parametrize("width", [960, 1280, 1920])
+def test_closure_closed_tile_scales_button_samples(vision, width):
+    img = _sand_near_drawer(vision, width)
+    assert vision._closure_badge_scale(img, vision.geo) == .9
+    assert vision.has_lit_refresh(img, 1.) and not vision.has_lit_refresh(img, .9)
+    assert vision.is_rest_ui_ready_fast(img, 1.) == (True, False)
+    assert vision.is_rest_ui_ready_fast(img, .9) == (True, False)
+
+
+@pytest.mark.parametrize("missing", ["left", "right", "level", "dark", "ready", "theme", "open"])
+def test_closure_does_not_force_closed_on_incomplete_or_conflicting_badge(vision, missing):
+    img = _sand_near_drawer(vision, 1280, missing)
+    if missing == "theme":
+        img[:70, 350:940] = 24
+    if missing == "open":
+        assert vision.has_lit_refresh(img, .9)
+    else:
+        assert not vision._closure_collapsed_badge(img)
+    assert vision.is_shop_expanded_fast(img, 1.)
+
+
+def test_packet_confirms_closed_closure_drawer_over_yellow_board(shop, monkeypatch):
+    monkeypatch.setattr("agent.packet_fast.time.sleep", lambda _: None)
+    pf, image = shop
+    v = pf.owner.vision = StrongholdVision(pf.owner.geo, resolve_data_dir())
+    pf.state.theme, pf.state.shop_expanded = "closure", True
+    pf._receipt_context = object()
+    st = pf.state.to_live_screen_state(pf.owner.geo)
+    image[:] = closure(v.geo, 1.)
+    assert v.is_shop_expanded_fast(image, 1.)
+    pf.actor.ensure_shop_closed.side_effect = lambda _: np.copyto(image, _sand_near_drawer(v, 1280))
+    assert pf._ensure_live_shop_closed_if_needed(st)
+    assert not st.shop_expanded and not pf.state.shop_expanded
+    assert pf._ensure_live_shop_closed_if_needed(st)
+    pf.actor.ensure_shop_closed.assert_called_once_with(True)
+    assert pf.actor.k == 1.
+
+
 @pytest.mark.parametrize("width", [960, 1280, 1920])
 @pytest.mark.parametrize("missing", [None, "left", "right", "level", "dark", "ready", "open", "detail"])
 def test_closure_faded_toggle_requires_complete_badge(vision, width, missing):
